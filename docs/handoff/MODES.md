@@ -59,7 +59,7 @@ node_modules\electron\dist\electron.exe . --quick=stunt --stunt=<longjump|highju
 node_modules\electron\dist\electron.exe . --menuShot=main --shot=scratch/attract.png --shotAt=10 --exitAfter=12 --timeout=40       # attract
 ```
 Extra flags (MODES): `--hudDump=<sec>` logs `getHudState()` JSON once; `--modeTest=wreck|eject|takeover` 6 s after GO wrecks the local car / ejects its driver / hands an AI car to a fake peer and back after 3 s (tests WRECKED→repaired respawn, derby knock-out → spectate, ejection chase cam → respawn, ownership migration → AI removed/re-created).
-Scoring unit test (node, no electron): `node scratch/scoretest.mjs` style harness — see git history of this doc; the ScoreKeeper only needs `{cars: Map, localCar, isAttract}` and car-shaped objects.
+Scoring smoke test (node, no electron): `node src/modes/scoring.test.mjs` (jump+roll, drift, near miss, slam→takedown, props/spree, blast radius, pinball, bank, bail).
 Stunt autoplay (`--autodrive`): drives the runway straight with nitro, ejects at the lip and solves the launch angle for the event's target (±1.25° error), so every scoring path gets exercised (verified: strikes, dunks, trebles, skips, bar clears).
 Key transitions are logged with `[mode] ...`.
 
