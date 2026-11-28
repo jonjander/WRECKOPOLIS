@@ -48,15 +48,16 @@ function createLongJump(mode) {
   const B = baseEvent(mode);
   return {
     reset() {}, onLaunch() {}, step() {},
-    done(R) { return !!R.touchdown && R.t - R.touchdownT > 3.0; },
+    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.4; },
     result(R) {
       const p = R.touchdown || R.pos;
       const d = Math.max(0, mode.frameOf(p).s);
       const score = Math.round(d * 10) / 10;
       return { score, text: `${score.toFixed(1)} M`, sub: d > 120 ? 'POSTAGE PAID!' : d > 95 ? 'Special delivery!' : d > 60 ? 'Return to sender' : 'Insufficient postage', landing: landingOf(R), great: d > 100 };
     },
+    liveLabel(R) { const d = Math.max(0, mode.frameOf(R.touchdown || R.pos).s); return R.touchdown ? `LANDED ${d.toFixed(1)} M` : `${d.toFixed(1)} M`; },
     aiAttempt(rng, skill) {
-      const d = clamp(72 + skill * 60 + rng.gauss() * 14, 30, 150);
+      const d = clamp(85 + skill * 55 + rng.gauss() * 12, 30, 158);
       return { score: Math.round(d * 10) / 10, s: d, lat: rng.gauss() * 8 };
     },
     update() {},
@@ -151,11 +152,12 @@ function createHighJump(mode) {
     },
     aiAttempt(rng, skill) {
       if (rng.next() > 0.45 + skill * 0.35) return { score: 0, s: S_BAR - rng.range(5, 25), lat: rng.gauss() * 6 };
-      const h = clamp(18 + skill * 28 + rng.gauss() * 6, 12.5, 52);
+      const h = clamp(14 + skill * 24 + rng.gauss() * 5, 12.5, 50);
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
-    aimTarget() { return { s: S_BAR, y: st.barH + 2.5 }; },
+    liveLabel() { return st.crossed ? (st.cleared ? `CLEARED ${st.crossed.y.toFixed(1)} M!` : 'BONK!') : null; },
+    aimTarget() { return { s: S_BAR, y: st.barH + 3.4 + Math.random() * 14 }; },
     update() {
       const t = barBody.translation(), r = barBody.rotation();
       barMesh.position.set(t.x, t.y, t.z); barMesh.quaternion.set(r.x, r.y, r.z, r.w);
@@ -209,7 +211,7 @@ function createBowling(mode) {
       const s = S_PINS + row * SP * 0.87, lat = (i - row / 2) * SP;
       const home = mode.toWorld(s, lat, H / 2 + 0.13, new THREE.Vector3());
       const body = mode.ctx.physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(home.x, home.y, home.z).setCanSleep(true).setAngularDamping(0.3));
-      const col = mode.ctx.physics.world.createCollider(RAPIER.ColliderDesc.cylinder(H / 2, 0.62).setMass(30).setFriction(0.5).setRestitution(0.35).setCollisionGroups(DEFAULT_GROUPS.prop), body);
+      const col = mode.ctx.physics.world.createCollider(RAPIER.ColliderDesc.cylinder(H / 2, 0.62).setMass(16).setFriction(0.45).setRestitution(0.45).setCollisionGroups(DEFAULT_GROUPS.prop), body);
       mode.ctx.physics.register(col, { kind: 'prop', ref: { kind: 'pin', index: k++ }, material: 'wood' });
       body.sleep();
       const mesh = new THREE.Mesh(pinGeo, pinMat); mesh.castShadow = true; mesh.position.copy(home);
@@ -256,6 +258,7 @@ function createBowling(mode) {
       return { score: n * 10 + (n === 10 ? 100 : 0), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
     },
     aimTarget() { return { s: S_PINS - 1.5, y: 2.2 }; },
+    liveLabel(R) { if (!R.touchdown) return null; const n = countDown(); return n ? `PINS DOWN: ${n}` : 'ROLLING...'; },
     update() {
       for (const p of pins) {
         if (p.body.isSleeping()) continue;
@@ -324,9 +327,23 @@ function createDarts(mode) {
   B.place(board, S_C, 0, 0.05, Math.PI);
   const sign = mode.makeLabel(['BULLSEYE BLAST'], '#1f9e3c', 16);
   B.place(sign.sprite, S_C + DART_R.board + 6, 0, 7);
+  const st = { stuck: false, stickT: 0 };
   return {
-    reset() {}, onLaunch() {}, step() {},
-    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.2; },
+    reset() { st.stuck = false; st.stickT = 0; }, onLaunch() {},
+    step(dt, R) {
+      if (!R.touchdown) return;
+      if (!st.stuck) {
+        const f = mode.frameOf(R.touchdown);
+        if (Math.hypot(f.s - S_C, f.lat) > DART_R.doubleOut + 1) return;
+        st.stuck = true; st.stickT = 0;
+        mode.flashSmall('THUNK!');
+        try { mode.ctx.audio.play('thump', { position: R.touchdown, volume: 1 }); mode.ctx.audio.play('wood', { position: R.touchdown, volume: 0.8 }); } catch {}
+        mode.ctx.fx?.dust?.(R.touchdown.clone(), 0.5, '#f4e6c4');
+      }
+      st.stickT += dt;
+      if (st.stickT < 1.2) for (const b of mode.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x * 0.55, y: Math.min(v.y, 0.5) * 0.55, z: v.z * 0.55 }, true); } catch {} }
+    },
+    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.0; },
     result(R) {
       const p = R.touchdown || R.pos;
       const f = mode.frameOf(p);
@@ -338,7 +355,8 @@ function createDarts(mode) {
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
-    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.6 }; },
+    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 5, y: 0.3 }; },
+    liveLabel(R) { if (!R.touchdown) return null; const f = mode.frameOf(R.touchdown); const d = dartScore(f.s - S_C, f.lat); return d.score ? d.label : 'MISS!'; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
   };
@@ -347,7 +365,7 @@ function createDarts(mode) {
 // ---------------------------------------------------------------------------- SLAM DUNK (hoops)
 function createHoops(mode) {
   const B = baseEvent(mode);
-  const S_H = 64, RIM_Y = 11, RIM_R = 4.2, BALLS = 22;
+  const S_H = 88, RIM_Y = 9, RIM_R = 4.5, BALLS = 24;
   const st = { dunk: false, dunkD: 0, minD: 1e9, rimHit: false };
   const center = mode.toWorld(S_H, 0, RIM_Y, new THREE.Vector3());
   const rim = new THREE.Mesh(B.D.add(new THREE.TorusGeometry(RIM_R, 0.22, 8, 40)), B.D.add(new THREE.MeshStandardMaterial({ color: 0xff6a00, roughness: 0.35, metalness: 0.5, emissive: 0x401800 })));
@@ -418,7 +436,8 @@ function createHoops(mode) {
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
-    aimTarget() { return { s: S_H + 0.6, y: RIM_Y + 0.25 }; },
+    aimTarget() { return { s: S_H + 0.4, y: RIM_Y + 0.6 }; },
+    liveLabel() { return st.dunk ? 'SWOOSH!' : null; },
     update() {},
     dispose() { B.disposeBase(); },
   };
@@ -444,6 +463,9 @@ function createSkipping(mode) {
   };
   return {
     reset() { st.skips = 0; st.sunk = false; st.sunkAt = 0; st.lastSkipT = -9; st.landedDry = false; },
+    carryStop(p) { return p.y < level + 2; },
+    liveLabel() { return st.skips ? `SKIPS x${st.skips}` : null; },
+    aimTarget() { return null; },
     onLaunch() {},
     step(dt, R) {
       if (st.sunk) {
@@ -457,17 +479,18 @@ function createSkipping(mode) {
       if (!inLake(R.pos)) return;
       const h = Math.hypot(R.vel.x, R.vel.z);
       const ang = Math.atan2(-R.vel.y, Math.max(0.01, h)) * 180 / Math.PI;
-      if (h > 11 && ang < 30) {
+      if (h > 9 && ang < 28) {
         st.skips++; st.lastSkipT = R.t;
-        const k = 0.8;
-        setAllVel(R.vel.x * k, Math.max(2.2, -R.vel.y * 0.55), R.vel.z * k);
+        const k = clamp(0.97 - ang * 0.013, 0.6, 0.93);
+        setAllVel(R.vel.x * k, Math.max(1.8, -R.vel.y * 0.5), R.vel.z * k);
+        if (ang < 9 && st.skips > 1) mode.flashSmall('BUTTER SMOOTH!');
         mode.ctx.fx?.splash?.(R.pos.clone(), 0.5);
-        try { mode.ctx.audio.play('splash', { position: R.pos, volume: 0.7 }); } catch {}
+        try { mode.ctx.audio.play('water', { position: R.pos, volume: 0.7 }); } catch {}
         mode.flashSmall(st.skips === 1 ? 'SKIP!' : `SKIP x${st.skips}!`);
       } else {
         st.sunk = true; st.sunkAt = R.t; st.sinkPos.copy(R.pos);
         mode.ctx.fx?.splash?.(R.pos.clone(), 1.2);
-        try { mode.ctx.audio.play('splash', { position: R.pos, volume: 1 }); } catch {}
+        try { mode.ctx.audio.play('water', { position: R.pos, volume: 1 }); } catch {}
       }
     },
     done(R) { return st.sunk && R.t - st.sunkAt > 1.6; },
