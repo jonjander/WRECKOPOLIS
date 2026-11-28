@@ -935,7 +935,7 @@ export class StuntMode extends Mode {
     if (tr) {
       if (G) G.idle = 0;
       if (!G || G.tr !== tr) {
-        const cam = makeChaseCam(() => tr.watchPos, () => tr.watchVel, { dist: 9, height: 3.4, side: 2.5, lerp: 2.6, fov: 62, startFrom: this.ctx.camera.position.clone() });
+        const cam = makeChaseCam(() => tr.watchPos, () => tr.watchVel, { dist: 7.5, height: 2.8, side: 2.5, lerp: 6, fov: 62, startFrom: this.ctx.camera.position.clone() });
         this._glance = { tr, cam, idle: 0 };
         this.ctx.cameraRig.setOverride(cam);
         if (this.phase === 'done') this.setMessage(`WATCHING ${tr.name.toUpperCase()}`, 9999);

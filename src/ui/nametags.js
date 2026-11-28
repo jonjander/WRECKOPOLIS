@@ -18,7 +18,7 @@ const MAX_TAGS = 8;
 const NEAR_ALWAYS = 45;      // m: closer tags ignore occlusion
 const FAR0 = 140, FAR1 = 230; // m: fade-out band
 const OCC_RAY = groups(G.WHEELRAY, G.STATIC);
-const CSS = `
+const STYLE = `
 .wk-ntags{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:hidden;contain:strict}
 .wk-ntag{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform,opacity}
 .wk-ntag[hidden]{display:none}
@@ -50,7 +50,7 @@ export class NameTags {
   constructor(ui) {
     this.ui = ui;
     this.game = ui.game;
-    if (!document.getElementById('wk-ntag-css')) { const st = document.createElement('style'); st.id = 'wk-ntag-css'; st.textContent = CSS; document.head.appendChild(st); }
+    if (!document.getElementById('wk-ntag-css')) { const st = document.createElement('style'); st.id = 'wk-ntag-css'; st.textContent = STYLE; document.head.appendChild(st); }
     this.el = document.createElement('div');
     this.el.className = 'wk-ntags';
     this.typed = typeof CSSTranslate === 'function' && typeof CSSScale === 'function' && typeof CSSTransformValue === 'function' && !!this.el.attributeStyleMap && typeof CSS !== 'undefined' && typeof CSS.px === 'function';
@@ -68,6 +68,7 @@ export class NameTags {
     let a = {}; try { a = args() || {}; } catch {}
     this._log = !!a.tagLog;
     this._bench = !!a.tagBench;
+    this._dbg = !!a.tagDebug; // test: a small 3D sphere at every shown tag's anchor (projection check in screenshots)
   }
 
   _makeSlot() {
@@ -174,10 +175,22 @@ export class NameTags {
       if (op !== s.op) { s.op = op; this._setOpacity(s); }
     }
     this._shown = shown;
+    if (this._dbg) this._debugMarkers(C, n);
     if (this._bench && shown > 0) { this._bench = false; this._runBench(dt); }
     // forget occlusion state of targets that disappeared a while ago
     if ((this._frame & 255) === 0) for (const [id, st] of this._occ) if (this._frame - st.seen > 600) this._occ.delete(id);
     if (this._log && (this._logT += dt) > 2) { this._logT = 0; this._logTags(targets.length, nc); }
+  }
+
+  _debugMarkers(C, n) {
+    const scene = this.game.ctx?.scene;
+    if (!scene) return;
+    if (this._dbgScene !== scene) {
+      this._dbgScene = scene;
+      const g = new THREE.SphereGeometry(0.25, 8, 6), m = new THREE.MeshBasicMaterial({ color: 0xff00ff, depthTest: false });
+      this._dbgM = []; for (let i = 0; i < MAX_TAGS; i++) { const me = new THREE.Mesh(g, m); me.renderOrder = 99; me.frustumCulled = false; scene.add(me); this._dbgM.push(me); }
+    }
+    for (let i = 0; i < MAX_TAGS; i++) { const me = this._dbgM[i]; me.visible = i < n; if (i < n) me.position.set(C[i].t.x, C[i].t.y, C[i].t.z); }
   }
 
   _setTransform(s) {

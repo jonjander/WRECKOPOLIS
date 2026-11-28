@@ -63,6 +63,7 @@ export class StuntGhosts {
     this._t0 = this._now();
     const a = (() => { try { return args() || {}; } catch { return {}; } })();
     this._logOn = !!(a.netStats || a.stats || a.ghostLog);
+    this._posLog = !!a.ghostLog;
     this._st = { t0: this._now(), txMsgs: 0, txBytes: 0, logs: 0 };
     this.disposed = false;
     this._off = null;
@@ -418,10 +419,12 @@ export class StuntGhosts {
       const hz = (tr.rx - tr.rxWin) / secs;
       tr.rxWin = tr.rx;
       if (!tr.rx) { parts.push(`${tr.name.replace(/\s+/g, '_')}=never`); continue; }
-      parts.push(`${tr.name.replace(/\s+/g, '_')}=${hz.toFixed(1)}Hz(age${Math.round(now - tr.lastArr)},buf${tr.buf.length},delay${Math.round(timelineDelay(tr.tl))},${['runup', 'aim', 'flight', 'scored'][tr.phase]}${tr.hasRag ? '+rag' : ''},att${tr.attempt}${tr.shown ? ',shown' : ''})`);
+      parts.push(`${tr.name.replace(/\s+/g, '_')}=${hz.toFixed(1)}Hz(age${Math.round(now - tr.lastArr)},buf${tr.buf.length},delay${Math.round(timelineDelay(tr.tl))},${['runup', 'aim', 'flight', 'scored'][tr.phase]}${tr.hasRag ? '+rag' : ''},att${tr.attempt}${tr.shown ? ',shown' : ''}${this._posLog ? `,car${fmtV(tr.cp)}${tr.hasRag ? ',rag' + fmtV(tr.rp) : ''},cam${Math.round(tr.dist)}m` : ''})`);
     }
     const kbps = st.txBytes * 8 / 1000 / secs, txHz = st.txMsgs / secs;
-    if (st.txMsgs || this.tracks.size) console.log(`[ghost] tx=${txHz.toFixed(1)}Hz ${kbps.toFixed(1)}kbps peers=${this._tx.peers} phase=${this.mode.phase} rx: ${parts.join(' ') || '-'} visible=${vis}/${this.tracks.size}`);
+    let me = '';
+    if (this._posLog) { const lc = this.mode.localCar, r = this.mode.R; me = ` me=car${lc ? fmtV(lc.position) : '-'}${this.mode.ragdoll && r ? ',rag' + fmtV(r.pos) : ''}`; }
+    if (st.txMsgs || this.tracks.size) console.log(`[ghost] tx=${txHz.toFixed(1)}Hz ${kbps.toFixed(1)}kbps peers=${this._tx.peers} phase=${this.mode.phase}${me} rx: ${parts.join(' ') || '-'} visible=${vis}/${this.tracks.size}`);
     st.t0 = now; st.txMsgs = 0; st.txBytes = 0;
   }
 
@@ -437,6 +440,7 @@ export class StuntGhosts {
 }
 
 function byDist(a, b) { return a.dist - b.dist; }
+function fmtV(v) { return `(${v.x.toFixed(0)},${v.y.toFixed(1)},${v.z.toFixed(0)})`; }
 
 function copyPose(d, s) {
   d.phase = s.phase; d.rag = s.rag; d.seated = s.seated; d.attempt = s.attempt; d.hz = s.hz; d.t = s.t;

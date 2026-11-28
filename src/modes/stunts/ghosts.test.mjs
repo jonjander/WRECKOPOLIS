@@ -163,5 +163,23 @@ const ok = (c, msg) => { if (c) passes++; else { fails++; console.log('FAIL ' + 
   ok(resolveAutoColor({ a: { id: 'a', joinedAt: 1 }, b: { id: 'b', joinedAt: 2, color: autoColorFor('a') } }, 'a') === autoColorFor('a'), 'earlier joiner keeps its colour');
 }
 
+// ------------------------------------------------------------------ CPU cars never wear a human's paint (SessionCore._fillAI)
+{
+  const { SessionCore } = await import('../../net/SessionCore.js');
+  const { EventBus } = await import('../../core/events.js');
+  const { makeRng } = await import('../../core/rng.js');
+  const palette = ['#d42a1e', '#1e5fd4', '#f2c41a', '#1f9e3c', '#f07a12', '#e8e8e8', '#202020', '#8a1fd4'];
+  const net = { localId: 'me', inRoom: false, time: () => Date.now(), localTime: () => Date.now(), broadcast() { return 0; }, send() { return false; }, on() { return () => {}; }, isConnected: () => true, connectedPeerIds: () => [] };
+  let bad = 0, total = 0;
+  for (let k = 0; k < 20; k++) {
+    const human = palette[k % palette.length];
+    const s = new SessionCore(net, { bus: new EventBus(), settings: { playerName: 'Me', carId: 'brute', carColor: human }, makeRng, carSpecs: [{ id: 'brute' }], carColors: palette, aiNames: ['A', 'B', 'C'], catalog: () => ({ circuits: [], arenas: [], derbies: [], stunts: [] }), protocol: 1, version: 't', randomId: () => 'sid' + k });
+    s.startOffline({ aiCount: 19 });
+    for (const p of Object.values(s.state.players)) if (p.isAI) { total++; if (p.color === human) bad++; }
+    s.dispose?.();
+  }
+  ok(total > 300 && bad === 0, `no AI car wears the human's paint (${bad}/${total})`);
+}
+
 console.log(`\nghosts.test: ${passes} passed, ${fails} failed`);
 if (fails) process.exit(1);
