@@ -1,5 +1,12 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
+## Uppdatering 09:20
+- TESTRELEASE byggd 09:13 från main (utan blood mode): `release/Wreckopolis.zip` (142,5 MB, 13 låtar). Röktestad ur zippen; musiken spelas.
+- 2D-publiken på läktarna är borttagen (tomma stolsrader). 2D-fotgängarna är borta (art runda 2).
+- Testinställningar i `%APPDATA%\Wreckopolis` rensade 09:20; gör om efter blood mode-releasen.
+- Kvar: slå ihop `polish/blood` när agenten är klar (~10:15), regressionstest, ny release med `scripts/release.ps1`.
+- Kosmetiskt: menyns bakgrundsrace visar ibland en blek BOOM CAM-bild de första ~10 s (tunnor nära start).
+
 ## Uppdatering 08:45
 - `polish/art` (runda 1+2) och `polish/stunts` är ihopslagna i main. Nitro ligger på Ctrl.
 - `polish/stunts` ihopslagen 08:50. Agenter igång: ART (i `p-art`: `track.crossings`, derby-tunnor, rampkanter, explosiva hörn; klar ~09:30), BLOOD MODE (ny gren `polish/blood` i `C:\Git\wreck-wt\p-blood`; första version ~09:45, klar ~10:15).
