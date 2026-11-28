@@ -49,6 +49,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Loading no longer looks like a crash (`mesh.js` / `Net.js` / `Game.js`):** `net.setBusy(ms)` sends a busy hint in the heartbeat before a level load (events and the lobby backdrop). Peers extend that peer's 5 s liveness timeout (max 30 s) until `setBusy(0)`.
   - Before this, a 5–6 s load on a busy PC produced "P2 left — AI takes the wheel / P2 is back" flaps and needless leader migrations.
   - `mesh.test.mjs` and `session.test.mjs` still pass.
+  - Trade-off: a peer that really crashes *during* a load is detected after the grace window (10 s for events, 8 s for the lobby backdrop) instead of 5 s. The loading timeout is 20 s anyway.
 - **Followers no longer start every first event about 5 s late.** `startTournament` publishes once from `setOptions`, and then the `startEvent` change was throttled by the 80 ms publish limit. The leader then started loading, which blocks the thread, so the new event only went out after the leader's load finished.
   - Fix: `session.flushNow()` is called in `Game.loadEvent` before the blocking load.
   - Measured with `mpscenarios.mjs loadsync`: lag went from 4.8 s to 0.00 s.
