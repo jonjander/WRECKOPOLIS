@@ -1222,7 +1222,9 @@ export class Car {
     if (self) return;
     const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
     let dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1) * (this.ctx.blastDamageScale ?? 1);
-    if (this.damageTakenScale < 1) dmg = Math.min(dmg, 0.22); // protected player car: one blast never wrecks a healthy car
+    // one blast never wrecks a healthy car on its own (cars still fly): stops a wreck -> car explosion -> wreck runaway
+    // through a whole pack (7 wrecks in 30 s on docks); protected player cars take even less
+    dmg = Math.min(dmg, this.damageTakenScale < 1 ? 0.22 : 0.45);
     _q1.copy(this._curQuat).invert();
     const dl = _v4.copy(dir).negate().applyQuaternion(_q1); // direction toward the blast in local space
     const zone = Math.abs(dl.z) >= Math.abs(dl.x) ? (dl.z > 0 ? 'front' : 'rear') : (dl.x > 0 ? 'left' : 'right');

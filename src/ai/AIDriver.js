@@ -1087,6 +1087,13 @@ export class AIDriver {
     this._derbyRev -= dt;
     if (this._derbyRev > 0) { c.throttle = 0; c.brake = 1; c.steer = -sgn(ang); c.nitro = false; c.handbrake = false; return; }
     if (Math.abs(ang) > 2.2 && Math.abs(v) < 6 && this.rng.next() < 0.02) { this._derbyRev = 0.9; }
+    // shoving match (nose against the target, going nowhere): back off for a run-up and come again — big hits beat
+    // endless low-speed pushing, which is what the second half of a derby used to turn into
+    const shoving = this._targetDist < this.halfL * 2 + 3 && Math.abs(v) < 4;
+    this._shoveT = shoving ? (this._shoveT || 0) + dt : Math.max(0, (this._shoveT || 0) - dt * 2);
+    if (this._shoveT > 0.8 + (1 - this.aggression) * 0.8) { this._shoveT = 0; this._derbyBack = 0.8 + this.rng.next() * 0.7; }
+    this._derbyBack = (this._derbyBack || 0) - dt;
+    if (this._derbyBack > 0) { c.throttle = 0; c.brake = 1; c.steer = -sgn(ang) * 0.5; c.nitro = false; c.handbrake = false; return; }
     const hairpin = Math.abs(ang) > 1.2;
     c.throttle = hairpin ? 0.7 : 1; c.brake = 0;
     c.handbrake = hairpin && v > 10 && this.aggression > 0.4;

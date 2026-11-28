@@ -36,6 +36,7 @@ import { Ragdoll } from '../ragdoll/Ragdoll.js';
 // Ghosted cars keep colliding with the world but not with other cars.
 const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER);
 const GHOST_TIME = 2.2;
+const KBD_TEST = (() => { try { return !!args().kbdSteer; } catch { return false; } })();
 const WRECK_RESPAWN_DELAY = 3.0;
 const EJECT_RESPAWN_DELAY = 3.6;
 
@@ -440,12 +441,27 @@ export class Mode {
       const cs = this._cs(car);
       if (!this.started || cs.out || car.wrecked || cs.ejectRespawnAt || car.driverEjected) { car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; car.controls.nitro = false; continue; }
       try { ai.fixedUpdate(dt, world); } catch (e) { console.error('[mode] ai', e && e.stack || e); }
+      if (car === this.localCar && KBD_TEST) this._kbdSteer(car, dt);
     }
     for (const car of this.cars.values()) {
       try { car.fixedUpdate(dt); } catch (e) { console.error('[mode] car.fixedUpdate', e && e.stack || e); }
     }
     try { this.ctx.replicator?.fixedUpdate(dt); } catch (e) { console.error('[mode] replicator', e); }
     try { this.track?.fixedUpdate(dt); } catch (e) { console.error('[mode] track.fixedUpdate', e); }
+  }
+
+  /** --kbdSteer test: the autodrive car's steering goes through a digital keyboard (PWM taps) + src/core/input.js's
+   *  keyboard smoothing, i.e. exactly what a keyboard player can produce. If the AI still laps cleanly, keyboard steering
+   *  is controllable on the real tracks. */
+  _kbdSteer(car, dt) {
+    const k = this._kbd || (this._kbd = { phase: 0, sm: 0 });
+    const s = car.controls.steer || 0;
+    k.phase = (k.phase + dt / 0.22) % 1;
+    const a = Math.abs(s);
+    const target = a > 0.85 || k.phase < a ? Math.sign(s) : 0;
+    const rate = target === 0 ? 7 : (Math.sign(target) !== Math.sign(k.sm) ? 9 : 4.5); // same rates as input.js
+    k.sm += (target - k.sm) * Math.min(1, rate * dt);
+    car.controls.steer = k.sm;
   }
 
   onGo() {}
