@@ -173,7 +173,25 @@ export class Hud {
     if (this._hurtT && now - this._hurtT < 0.12) return;
     this._hurtT = now;
     this.hurtEl.style.setProperty('--k', Math.max(0.25, Math.min(1, k)).toFixed(2));
-    this.hurtEl.classList.remove('on'); void this.hurtEl.offsetWidth; this.hurtEl.classList.add('on');
+    this._restartAnim(this.hurtEl, 'on');
+  }
+
+  /** FIX-HITCH2: restart a CSS animation class WITHOUT a forced reflow. The old `remove; void el.offsetWidth; add` forced
+   *  a synchronous style + layout of the whole document in exactly the crash frames (damage flash, position / score
+   *  bumps, often right after the trick popup or a message changed the DOM). Now the class comes off this frame and goes
+   *  back on in the next one (the browser renders one frame without it, which restarts the animation): ~16 ms later. */
+  _restartAnim(el, cls) {
+    el.classList.remove(cls);
+    const q = this._reAnim || (this._reAnim = []);
+    for (const r of q) if (r.el === el && r.cls === cls) { r.frame = this._frameN || 0; return; }
+    q.push({ el, cls, frame: this._frameN || 0 });
+  }
+
+  _flushAnims() {
+    const q = this._reAnim;
+    if (!q || !q.length) return;
+    const f = this._frameN || 0;
+    for (let i = q.length - 1; i >= 0; i--) { const r = q[i]; if (r.frame < f) { r.el.classList.add(r.cls); q.splice(i, 1); } }
   }
 
   /** Long combos stay readable: consecutive repeats collapse to "NAME ×3", only the last 5 groups are shown. */
@@ -273,9 +291,11 @@ export class Hud {
   // ------------------------------------------------------------------ per frame
   update(dt, hs) {
     this.t += dt;
+    this._flushAnims(); // re-add animation classes removed in earlier frames (see _restartAnim)
     try { this._update(dt, hs || {}); } catch (e) {
       if (!this._errLogged) { this._errLogged = true; console.error('[ui] hud update failed', e && e.stack || e); }
     }
+    this._frameN = (this._frameN || 0) + 1;
   }
 
   _update(dt, hs) {
@@ -301,7 +321,7 @@ export class Hud {
     toggleCls(this.pos, 'wk-hide', !showPos);
     if (showPos) {
       setText(this.posP, hs.position); setText(this.posS, ordinal(hs.position)); setText(this.posT, '/' + hs.total);
-      if (p.position && p.position !== hs.position) { this.pos.classList.remove('bump'); void this.pos.offsetWidth; this.pos.classList.add('bump'); }
+      if (p.position && p.position !== hs.position) { this._restartAnim(this.pos, 'bump'); }
       p.position = hs.position;
     }
     // --- lap + times
@@ -313,7 +333,7 @@ export class Hud {
       setText(this.lapTxt, `LAP ${lap}/${hs.laps}`);
       const final = lap === hs.laps && hs.laps > 1;
       toggleCls(this.lap, 'final', final);
-      if (p.lap && lap > p.lap && hs.started) { this.lap.classList.remove('bump'); void this.lap.offsetWidth; this.lap.classList.add('bump'); }
+      if (p.lap && lap > p.lap && hs.started) { this._restartAnim(this.lap, 'bump'); }
       p.lap = lap;
     }
     if (hs.raceTime !== undefined) setHtml(this.tRace, `<span class="k">TIME</span>${fmtTime(hs.raceTime)}`);
@@ -323,7 +343,7 @@ export class Hud {
     toggleCls(this.tBest, 'wk-hide', !hs.bestLap);
     if (hs.bestLap) {
       setHtml(this.tBest, `<span class="k">BEST</span>${fmtTime(hs.bestLap)}`);
-      if (p.bestLap && hs.bestLap < p.bestLap - 0.001) { this.tBest.classList.remove('bump'); void this.tBest.offsetWidth; this.tBest.classList.add('bump'); }
+      if (p.bestLap && hs.bestLap < p.bestLap - 0.001) { this._restartAnim(this.tBest, 'bump'); }
       p.bestLap = hs.bestLap;
     }
 
@@ -331,7 +351,7 @@ export class Hud {
     toggleCls(this.tScore, 'wk-hide', !showScore);
     if (showScore) {
       setHtml(this.tScore, `<span class="k">CARNAGE</span>${fmtNum(hs.score)}`);
-      if (p.score !== undefined && hs.score > p.score) { this.tScore.classList.remove('bump'); void this.tScore.offsetWidth; this.tScore.classList.add('bump'); }
+      if (p.score !== undefined && hs.score > p.score) { this._restartAnim(this.tScore, 'bump'); }
       p.score = hs.score;
     }
 

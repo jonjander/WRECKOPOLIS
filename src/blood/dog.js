@@ -337,6 +337,13 @@ export class DogRagdoll {
   getPosition() { return this.position; }
   getVelocity() { return this.velocity; }
 
+  /** FIX-HITCH2: stop simulating (bodies disabled) until dispose() (deferred corpse bake). */
+  halt() {
+    if (this.disposed || this._halted) return;
+    this._halted = true;
+    for (const b of this.bodies) { try { b.setEnabled(false); } catch {} }
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;

@@ -79,6 +79,7 @@ export class BloodSystem {
     this._step = 0;
     this._lastVictim = new Map(); // car -> {t, n}
     this._blastQ = [];            // FIX-HITCH2: queued blast victims {w, entry, kind, type, px, pz, R, F, car, t}
+    this._bakeQ = [];             // FIX-HITCH2: frozen ragdolls waiting for their corpse bake (see _freeze)
     this._launchLeft = LAUNCH_PER_FRAME;
     this.stats = { hits: 0, dogs: 0, dismember: 0, heads: 0, squish: 0, bloodyWheels: 0, msFixed: 0, msFrame: 0, n: 0 };
     this._statT = 0;
@@ -647,8 +648,18 @@ export class BloodSystem {
       } catch (e) { console.error('[blood] getup', e); }
     }
     if (rd.noBlood && rag.id >= 0 && this.crowd) this.crowd.unout(rag.id); // (gore off, getup failed)
+    // FIX-HITCH2: physics stops now (bodies disabled, meshes stay in the last pose); the corpse bake (11 geometry clones +
+    // merge + ground ray, ~0.5-3 ms) runs from update(), 1 per frame. Freezes come in bursts exactly in the crash frames
+    // (the ragdoll cap is hit when a blast launches several walkers).
+    try { rd.update(0); rd.halt?.(); } catch {}
+    this._bakeQ.push(rag);
+  }
+
+  /** Deferred second half of _freeze: corpse mesh (one merged geometry), blood pool, eviction. */
+  _bakeCorpse(rag) {
+    const rd = rag.rd;
+    if (rd.disposed) return;
     try {
-      rd.update(0);
       const t = rd.torso.translation();
       // sank in the harbour / sea: no corpse (it would sit on the bed forever)
       let sunk = false;
@@ -830,6 +841,7 @@ export class BloodSystem {
         }
       }
       for (const r of this.rags) r.rd.update(dt);
+      if (this._bakeQ.length) { let n = this._bakeQ.length > 6 ? 2 : 1; while (n-- > 0 && this._bakeQ.length) this._bakeCorpse(this._bakeQ.shift()); }
       if (this._camRag && this.time - this._camT > 3) { this._camRag = null; try { this.mode._clearFollow(); } catch {} }
       this._updateSpurts(dt);
       // corpses stay for the whole event (FIX-NORESPAWN): only distance-hidden (1 draw each, frustum-culled by three)
@@ -956,6 +968,8 @@ export class BloodSystem {
     this.decals = null;
     for (const r of this.rags) { try { r.rd.dispose(); } catch {} }
     this.rags.length = 0;
+    for (const r of this._bakeQ) { try { r.rd.dispose(); } catch {} }
+    this._bakeQ.length = 0;
     while (this.corpses.length) this._removeCorpse(this.corpses.length - 1);
     for (const s of this.spurts) { s.active = false; s.rag = null; s.body = null; }
     try { this.crowd?.dispose(); } catch (e) { console.error('[blood] dispose', e); }

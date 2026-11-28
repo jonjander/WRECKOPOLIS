@@ -197,6 +197,8 @@ export class SpikeProfiler {
       };
     }
     this.wrap(g.ui, 'update', 'U.ui');
+    // FIX-HITCH2: what inside U.ui (HUD state from the mode, HUD DOM update, trick popup)
+    if (g.ui?.hud) { this.wrap(g.ui.hud, 'update', 'U.hud'); this.wrap(g.ui.hud, '_setTrickNames', 'ui.trickNames'); this.wrap(g.ui.hud, 'message', 'ui.message'); }
     this.wrap(g.cameraRig, 'update', 'U.camera');
     this.wrap(g.renderer, 'render', 'R.render');
     if (args().spikeFinish) {
@@ -214,6 +216,7 @@ export class SpikeProfiler {
     this.wrap(mode, 'fixedUpdate', 'F.mode');
     this.wrap(mode, 'postPhysics', 'F.post');
     this.wrap(mode, 'update', 'U.mode');
+    this.wrap(mode, 'getHudState', 'U.hudState');
     this.wrap(ctx.physics, 'step', 'F.physics');
     this.wrap(ctx.physics.world, 'step', 'F.rapier');
     this.wrap(ctx.debris, 'fixedUpdate', 'F.debris');
@@ -318,7 +321,7 @@ export class SpikeProfiler {
       if (m.blood && !m.blood.__prof) {
         m.blood.__prof = true; this.wrap(m.blood, 'update', 'U.blood'); this.wrap(m.blood, 'fixedUpdate', 'F.blood');
         // FIX-HITCH2: ragdoll spawn / freeze costs
-        this.wrap(m.blood, '_hitWalker', 'blood.hit'); this.wrap(m.blood, '_spawnRag', 'blood.spawnRag'); this.wrap(m.blood, '_freeze', 'blood.freeze');
+        this.wrap(m.blood, '_hitWalker', 'blood.hit'); this.wrap(m.blood, '_spawnRag', 'blood.spawnRag'); this.wrap(m.blood, '_freeze', 'blood.freeze'); this.wrap(m.blood, '_bakeCorpse', 'blood.bake');
       }
       for (const car of m.cars?.values?.() || []) this._instrumentCar(car);
     }
@@ -406,7 +409,7 @@ export class SpikeProfiler {
     const ev = [];
     for (let i = 0; i < this.names.length; i++) {
       const n = this.names[i];
-      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.|blood\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
+      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.|blood\.|ui\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
     }
     ev.sort((x, y) => y[1] - x[1]);
     console.log('[prof] handlers total ms/calls/maxFrame: ' + ev.slice(0, 40).map(([n, v, c, mx]) => `${n}=${v.toFixed(0)}/${c}/${mx.toFixed(1)}`).join(' '));

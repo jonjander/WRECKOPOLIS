@@ -527,6 +527,14 @@ export class Ragdoll {
   getPosition() { return this.position; }
   getVelocity() { return this.velocity; }
 
+  /** FIX-HITCH2: stop simulating (bodies disabled, meshes keep the last pose) but keep everything until dispose():
+   *  BloodSystem bakes the corpse from it a frame or two later. */
+  halt() {
+    if (this.disposed || this._halted) return;
+    this._halted = true;
+    for (const b of this.bodies) { try { b.setEnabled(false); } catch {} }
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
