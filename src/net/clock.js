@@ -18,6 +18,13 @@ export class ClockSync {
     this._lastAdj = localNow();
     this.maxSlewPerSec = 40; // ms of correction per second (4%)
     this.snapThreshold = 400;
+    this.onJump = null;      // optional fn(deltaMs, reason) when the offset snaps instead of slewing (diagnostics)
+    this.jumps = 0;
+  }
+
+  _jump(delta, reason) {
+    this.jumps++;
+    if (this.onJump) { try { this.onJump(delta, reason); } catch {} }
   }
 
   /** Set whose clock we follow (null or our own id -> we are the master; offset is frozen). */
@@ -41,11 +48,15 @@ export class ClockSync {
     this.target = best.reduce((s, x) => s + x.off, 0) / best.length;
     if (!this.synced) {
       this.synced = true;
+      const d = this.target - this.offset;
       this.offset = this.target;
       this._last = -Infinity; // first sync may move time backwards: nothing to be continuous with yet
+      this._jump(d, 'first-sync');
     } else if (Math.abs(this.target - this.offset) > this.snapThreshold) {
+      const d = this.target - this.offset;
       if (this.target < this.offset - 1000) this._last = -Infinity; // big backward correction (partition heal etc.)
       this.offset = this.target;
+      this._jump(d, 'snap');
     }
   }
 

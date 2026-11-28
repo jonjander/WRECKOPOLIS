@@ -14,7 +14,7 @@ class FakeCar {
 function netApi(node) {
   const core = node.core;
   return {
-    localId: node.id, inRoom: true, time: () => core.time(), broadcast: (c, d, o) => core.broadcast(c, d, o), send: (p, c, d, o) => core.send(p, c, d, o),
+    localId: node.id, inRoom: true, time: () => core.time(), localTime: () => core.localNow(), broadcast: (c, d, o) => core.broadcast(c, d, o), send: (p, c, d, o) => core.send(p, c, d, o),
     on: (c, f) => core.on(c, f), connectedPeerIds: () => core.connectedPeerIds(), isConnected: (x) => core.isConnected(x),
   };
 }
@@ -103,6 +103,34 @@ const tests = [
     // owner silent > 250 ms (crash / disconnect before the AI takeover): the target is held still, without velocities
     const H = rep._sample(e, 59 * 40 + 1500);
     assert(H.w[1] === 0 && H.v[0] === 0 && H.v[1] === 0 && H.v[2] === 0, 'held target has zero velocities');
+  }],
+
+  ['timelines survive clock jumps (first sync after a late load / big correction / sender restart)', () => {
+    // FIX-NETVIS root cause #1: the timeline used net.time(), which jumps by the PCs' clock difference at the first sync.
+    // A receiver whose clock jumped back 20 s dropped every snapshot and froze all remote cars for ~19 s.
+    const probe = ({ rxJumpAt = -1, rxJump = 0, txJumpAt = -1, txJump = 0 }) => {
+      let wall = 1e6, rxOff = 0, txOff = 0, h = null;
+      const net = { localId: 'rx', inRoom: true, time: () => wall + rxOff, localTime: () => wall, broadcast() {}, on(c, f) { if (c === 'rep') h = f; return () => {}; }, connectedPeerIds: () => ['tx'] };
+      const rep = new Replicator(net, { isOnline: true, state: null });
+      const car = { id: 'c', isLocal: false, position: { x: 0, y: 0, z: 0 }, setAuthority() {}, applyNetTarget(t) { this.t = t; }, getNetState() {} };
+      rep.addCar(car, 'tx');
+      let x = 0, worst = 0;
+      for (let step = 0; step < 60 * 30; step++) {
+        wall += 1000 / 60; x += 20 / 60;
+        if (step === rxJumpAt) rxOff += rxJump;
+        if (step === txJumpAt) txOff += txJump; // sender stamping a jumping clock (old build / restart)
+        if (step % 2 === 0) h(encodeSnapshots(wall + txOff, [{ id: 'c', s: { p: [x, 0, 0], q: [0, 0, 0, 1], v: [20, 0, 0], w: [0, 0, 0], c: [] }, extras: '' }]), 'tx');
+        rep.fixedUpdate(1 / 60);
+        if (step > 120) worst = Math.max(worst, x - (car.t ? car.t.p[0] : 0));
+      }
+      rep.dispose();
+      return worst;
+    };
+    const cases = [['none', {}], ['receiver -20 s', { rxJumpAt: 600, rxJump: -20000 }], ['receiver +20 s', { rxJumpAt: 600, rxJump: 20000 }],
+      ['receiver -3 s', { rxJumpAt: 600, rxJump: -3000 }], ['sender -20 s', { txJumpAt: 600, txJump: -20000 }], ['sender +20 s', { txJumpAt: 600, txJump: 20000 }]];
+    const out = [];
+    for (const [name, c] of cases) { const w = probe(c); out.push(`${name}: ${w.toFixed(1)} m`); assert(w < 8, `${name}: remote car fell ${w.toFixed(1)} m behind (frozen timeline)`); }
+    console.log('       worst lag behind the owner: ' + out.join(', '));
   }],
 
   ['replication: remote car follows smoothly under loss/jitter; ownership hand-over', () => {

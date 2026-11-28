@@ -12,7 +12,9 @@
 //   net.broadcast(channel, data, {reliable})   send to all peers (data: JSON-able object, or Uint8Array for binary)
 //   net.send(peerId, channel, data, {reliable})
 //   net.on(channel, (data, fromPeerId) => {}) -> off()
-//   net.time()                         synchronized clock in ms (same value on all peers, +-~10ms; monotonic)
+//   net.time()                         synchronized clock in ms (same value on all peers, +-~10ms; may JUMP once at the
+//                                      first sync after joining / on big corrections: never use it for local timing)
+//   (extra) net.localTime()            this machine's monotonic ms clock (not synchronized, never jumps)
 //   net.stats()                        {peers, upKbps, downKbps, avgRtt}
 //   (extra) net.setAdvert({hostName, players, maxPlayers, phase, isLeader}) LAN beacon info (Session keeps it fresh)
 //   (extra) net.setTimeMaster(peerId)  whose clock net.time() follows (Session: the leader)
@@ -41,15 +43,47 @@ function sanitizeId(id) {
 }
 const LAN_ROOM_TTL_MS = 4000;
 
+/**
+ * Test-only network impairment (flags): --netClockSkew=<ms> (this PC's wall clock is off by ms, like two real PCs),
+ * --netLoss=<0..1> (drop outgoing datagrams), --netLag=<ms> --netJitter=<ms> (delay outgoing), --netBlackout=<s>:<dur>
+ * (drop ALL outgoing traffic for dur seconds starting s seconds after launch: one-way outage, we still hear them).
+ */
+function impairment(a) {
+  const loss = Math.max(0, Math.min(1, parseFloat(a.netLoss) || 0)), lag = Math.max(0, parseFloat(a.netLag) || 0), jit = Math.max(0, parseFloat(a.netJitter) || 0);
+  let bo = null;
+  if (typeof a.netBlackout === 'string') { const [s, d] = a.netBlackout.split(':').map(parseFloat); if (s >= 0 && d > 0) bo = { from: s * 1000, to: (s + d) * 1000 }; }
+  if (!loss && !lag && !jit && !bo) return null;
+  const t0 = performance.now();
+  console.warn(`[net] TEST impairment: loss=${loss} lag=${lag} jitter=${jit} blackout=${a.netBlackout || '-'}`);
+  return (t) => {
+    const send = t.send.bind(t);
+    t.send = (addr, bytes) => {
+      const el = performance.now() - t0;
+      if (bo && el >= bo.from && el < bo.to) return;
+      if (loss && Math.random() < loss) return;
+      const d = lag + Math.random() * jit;
+      if (d > 0) { const copy = bytes.slice(); setTimeout(() => send(addr, copy), d); } else send(addr, bytes);
+    };
+    return t;
+  };
+}
+
 export class Net {
   constructor() {
     this.localId = sanitizeId(settings.playerId) || ('p' + Math.random().toString(36).slice(2, 10));
     this.name = settings.playerName || 'Player';
+    let a = {};
+    try { a = args() || {}; } catch {}
+    const skew = parseFloat(a.netClockSkew) || 0;
+    if (skew) console.warn('[net] TEST clock skew ' + skew + ' ms');
+    this._impair = impairment(a);
     this.core = new NetCore({
       localId: this.localId, name: this.name, protocol: PROTOCOL_VERSION,
+      now: skew ? () => performance.timeOrigin + performance.now() + skew : undefined,
       emit: (t, p) => this._onCoreEvent(t, p),
       log: (...a) => console.warn('[net]', ...a),
     });
+    this.core.clock.onJump = (d, why) => console.log(`[net] clock ${why}: ${d >= 0 ? '+' : ''}${Math.round(d)} ms (master ${this.core.clock.masterId})`);
     this.peers = this.core.peers;
     this.handlers = this.core.handlers;
     this.inRoom = false;
@@ -68,6 +102,31 @@ export class Net {
     this._mismatch = null;
     this.udp = null;
     this.rtc = null;
+    this._cpu = { t0: 0, ms: 0, depth: 0 };   // main-thread time spent in the net layer (receive/tick/flush), for --netStats
+    const flush = this.core.flush.bind(this.core);
+    this.core.flush = (force) => this._timed(flush, force);
+  }
+
+  _timed(fn, a) {
+    const c = this._cpu;
+    if (c.depth) return fn(a);
+    c.depth++;
+    const c0 = performance.now();
+    try { return fn(a); } finally { c.depth--; c.ms += performance.now() - c0; }
+  }
+
+  _recv(bytes, t, addr, via) {
+    const c = this._cpu, c0 = performance.now();
+    c.depth++;
+    try { this.core.receive(bytes, t, addr, via); } finally { c.depth--; if (!c.depth) c.ms += performance.now() - c0; }
+  }
+
+  /** {pct} share of the main thread spent in the net layer since the last call (receive + tick + flush). */
+  cpuStats() {
+    const now = performance.now(), c = this._cpu;
+    const pct = c.t0 ? c.ms / Math.max(1, now - c.t0) * 100 : 0;
+    c.t0 = now; c.ms = 0;
+    return { pct };
   }
 
   // ------------------------------------------------------------------ lifecycle
@@ -82,11 +141,12 @@ export class Net {
         const os = nodeRequire ? nodeRequire('os') : null;
         this.udp = new UdpTransport({
           dgram, os, log: (...a) => console.warn(...a),
-          onPacket: (bytes, addr, via) => this.core.receive(bytes, this.udp, addr, via),
+          onPacket: (bytes, addr, via) => this._recv(bytes, this.udp, addr, via),
           onBeacon: (b, addr) => this._onBeacon(b, addr),
           onQuery: (addr) => { if (this.inRoom && this.roomCode && this.roomCode !== '*') this.udp.sendBeaconTo(addr, this._beacon()); },
         });
         const ok = await this.udp.start();
+        if (ok && this._impair) this._impair(this.udp);
         this.lanStatus = ok ? 'ok' : 'error';
         if (ok) this.core.registerTransport(this.udp);
         else console.warn('[net] LAN unavailable:', this.udp.error);
@@ -95,10 +155,11 @@ export class Net {
       if (!a.netNoRtc) try {
         this.rtc = new RtcTransport({
           log: (...a) => console.warn(...a),
-          onPacket: (bytes, addr) => this.core.receive(bytes, this.rtc, addr, 'rtc'),
+          onPacket: (bytes, addr) => this._recv(bytes, this.rtc, addr, 'rtc'),
           onPeer: (addr) => this.core.addProbe(this.rtc, addr, 'rtc', 30000),
           onStatus: (state, text) => { this.internetStatus = state; this.internetMessage = text; console.log('[net] internet: ' + text); this._refreshStatus(); },
         });
+        if (this._impair) this._impair(this.rtc);
         this.core.registerTransport(this.rtc);
       } catch (e) { console.warn('[net] rtc init failed', e); }
       this._timer = setInterval(() => this._tick(), 20);
@@ -119,7 +180,7 @@ export class Net {
   }
 
   _tick() {
-    try { this.core.tick(); } catch (e) { console.error('[net] tick failed', e); }
+    try { this._timed(this._coreTick || (this._coreTick = () => this.core.tick())); } catch (e) { console.error('[net] tick failed', e); }
     const now = Date.now();
     if (this.inRoom && this.roomCode && this.roomCode !== '*' && this.udp?.ok && now - this._lastBeacon > 1000) {
       this._lastBeacon = now;
@@ -280,6 +341,8 @@ export class Net {
   send(peerId, channel, data, opts = {}) { try { return this.core.send(peerId, channel, data, opts); } catch { return false; } }
   on(channel, fn) { try { return this.core.on(channel, fn); } catch { return () => {}; } }
   time() { try { return this.core.time(); } catch { return performance.now(); } }
+  /** This machine's monotonic clock in ms (never jumps; NOT synchronized). For local timing such as replication timelines. */
+  localTime() { try { return this.core.localNow(); } catch { return performance.timeOrigin + performance.now(); } }
   setTimeMaster(peerId) { try { this.core.setTimeMaster(peerId); } catch {} }
   isConnected(id) { return this.core.isConnected(id); }
   connectedPeerIds() { return this.core.connectedPeerIds(); }
