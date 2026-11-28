@@ -42,7 +42,7 @@ export const TIPS = [
 /** Per-event-kind tips shown first on the loading screen. */
 export const KIND_TIPS = {
   race: ['Race: shortcuts exist. So do walls. Learn which is which.', 'Race: draft behind a rival, then boost past on the straight.'],
-  derby: ['Derby: ram with your bumper, not your doors. Side hits hurt YOU more.', 'Derby: the clock runs out? Most carnage points wins.'],
+  derby: ['Derby: speed is armour. In a crash the FASTER car takes less and dishes out more. Never get caught parked.', 'Derby: walls bite now. Bounce off a rival, not the concrete.'],
   stunt: ['Stunts: three attempts, only your best counts. Go big on the last one.', 'Stunts: no nitro here. Your car\'s own speed is your launch speed.'],
 };
 

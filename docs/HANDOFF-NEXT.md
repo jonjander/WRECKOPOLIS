@@ -1,6 +1,18 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
-## Uppdatering 10:35 (aktuellt läge)
+## Uppdatering 15:00 (aktuellt läge)
+- Ihopslaget i main sedan 10:35 (handoffs i `docs/handoff/`):
+  - FIX-AUTOUPDATE: signerad P2P-självuppdatering (Ed25519). Privat nyckel: `%APPDATA%\Wreckopolis-dev\update-signing-key.pem` (UTANFÖR repot, måste säkerhetskopieras, får aldrig delas). `scripts\release.ps1` stämplar build-nummer och signerar automatiskt. Första releasen med uppdateraren måste delas som zip.
+  - FIX-NETVIS: fjärrbilar frös vid klockhopp (replikering använder nu lokal monoton klocka, `net.localTime()`), envägs-LAN-fallback, ~29 % mindre uppström, `--netStats`.
+  - FIX-GHOSTS: live-spöken i stunts (kanal `gst`), namnskyltar över andra människor, distinkta standardfärger.
+  - FIX-NORESPAWN: beständig befolkning (dödade kommer aldrig tillbaka), kroppar/blod/skrot ligger kvar, kill- och prop-break-synk, prop-placering utan överlapp (0 på alla banor), "unpin" mot fastnade bilar.
+  - FIX-HITCH: prewarm av shaders/texturer/fysik bakom laddningsskärmen, break-budget per fysiksteg, poolat ljud, `--spikeProf`, `--crashTest`.
+  - FIX-DERBY: väggar ger skada, snabbaste bilen får skademultiplikator (×0,4 själv / ×2,0 offret vid 36 km/h skillnad), ×1,9 bil-bil-skada, lättare att svänga (radie 35 km/h 15,9 → 8,9 m), backfix i alla lägen, ramper körbara från sidan. Allt derby-specifikt via `ctx.derby`.
+  - Lead: inga nitro i stunts (bilens egen fart räknas), shader-diskcache på för huvudinstansen.
+- Pågår: FIX-HITCH2 (worktree `C:\Git\wreck-wt\hitch2`): poolade debris-kroppar/ragdolls, utspridda blast-launches, billigare trick-popup.
+- Öppet beslut: `--ccd=hybrid` (Car.js `CCD_MODE`) tar bort bil-krypning mot lätta props men gör branta backar (>25°) svåra från låg fart; default är full CCD + props.js-unpin.
+
+## Uppdatering 10:35
 - ALLT är ihopslaget i main; inga agenter eller worktrees kvar (bara `C:\Git\PerfectCarGame`).
 - Release byggd 10:33: `release/Wreckopolis.zip` (176,6 MB, 13 låtar, musik även inbyggd). Röktestad ur zippen.
 - Ingick sedan förra releasen: fix av heading för fjärrbilar (multiplayer), lättare att svänga, nitro håller bilen stabil, props upp till 300 kg påverkar inte bilen, explosioner max 2 m lyft och 2 % skada, stunts: håll Ctrl = slowmo + pendlande mätare, släpp = eject, oändlig nitro i stunts, lugnare ragdoll, texter får plats.
