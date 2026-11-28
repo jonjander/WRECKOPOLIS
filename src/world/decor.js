@@ -109,7 +109,7 @@ export function decorateTrack(track, rng) {
   placeBillboards(ctx);
   placeCrosswalks(ctx);
   if (theme === 'industrial') placeDocks(ctx);
-  if (theme === 'suburb') placeSuburbExtras(ctx);
+  if (theme === 'suburb') { placeSuburbExtras(ctx); placeSuburbTrees(ctx); }
   if (theme === 'beach') placeBeachExtras(ctx);
 }
 
@@ -266,6 +266,20 @@ function placeHouses(ctx) {
       if (!occ.free(fp)) continue;
       addStaticTree(track, x, track.groundHeightAt(x, z), z, rng, rng.chance(0.35) ? 'pine' : 'round');
     }
+  }
+}
+
+function placeSuburbTrees(ctx) {
+  const { track, rng, occ } = ctx;
+  const f = track.field;
+  for (let k = 0; k < 900; k++) {
+    const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
+    const rc = track.roadCoords(x, z);
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 6 || rc.d > 210) continue;
+    const fp = footprint(x, z, 0, 4, 4);
+    if (!occ.free(fp)) continue;
+    occ.mark(fp);
+    addStaticTree(track, x, track.groundHeightAt(x, z), z, rng, rng.chance(0.3) ? 'pine' : 'round');
   }
 }
 
