@@ -96,6 +96,7 @@ function detachRouter(physics, car) {
 }
 
 // --stats: log the total vehicle simulation cost per fixed step every ~4 s
+const VEH_LOG = !!cliArgs().vehLog;
 const PERF = { on: undefined, ms: 0, steps: 0, cars: 0, lastT: -1, maxStep: 0, stepMs: 0, lastLog: 0 };
 function perfSample(car, ms) {
   const t = car.ctx.physics.time;
@@ -156,6 +157,7 @@ export class Car {
     this.airSpin = { pitch: 0, roll: 0, yaw: 0 };
     this.detachedParts = new Set();
     this.lastAttacker = null;
+    this.damageTakenScale = 1;   // per-car damage multiplier (modes set < 1 for the local human player in races)
     this.wheels = [];
 
     // ---- physics body: compound rounded chassis (lower body + cabin), explicit low CoM & tuned inertia ----
@@ -931,6 +933,7 @@ export class Car {
     }
     const material = otherCar ? 'metal' : (ud.material || 'concrete');
     const mOther = this._otherMass(c);
+    if (VEH_LOG && kind === 'prop' && this.isLocal) console.log(`[veh] prop ${this.name} ${ud.ref?.kind ?? '?'} m=${Number.isFinite(mOther) ? mOther.toFixed(0) : 'inf'} dv=${dvMag.toFixed(1)} vPre=${this._vPre.length().toFixed(1)}`);
     // relative closing speed (approx.): our Δv scaled by the mass ratio
     const relSpeed = Number.isFinite(mOther) ? dvMag * (m + mOther) / mOther / 1.15 : dvMag / 1.15;
     const impulse = dvMag * m;
@@ -975,7 +978,7 @@ export class Car {
       // signature move: brutal frontal stop -> driver through the windshield
       const fwdPre = pre.dot(this.forward);
       if (Car.debug && dmg > 0.03) console.log(`[veh] hit ${this.name} dv=${dvMag.toFixed(1)} zone=${zone} fwdPre=${fwdPre.toFixed(1)} dmg=${dmg.toFixed(3)} kind=${kind}`);
-      if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 && fwdPre > 19.4) this.ejectDriver();
+      if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 * (this.ctx.ejectDvScale ?? 1) && fwdPre > 19.4) this.ejectDriver();
     } else if (dvMag > 2.5) {
       this._dent(lp, dvLocal, Math.min(0.3, dvMag / 30));
     }
@@ -1052,6 +1055,7 @@ export class Car {
   /** Internal damage application. lp/dirLocal: car-local contact point & push direction (for dents). */
   _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false) {
     if (!(amount > 0) || !this.isLocal) return;
+    amount *= this.damageTakenScale; // modes protect the local human player a little (race: ordinary contact never wrecks you)
     if (this.wrecked) {
       if (lp && dirLocal && dentStrength > 0) { this._dent(lp, dirLocal, dentStrength); }
       return;
@@ -1217,7 +1221,8 @@ export class Car {
     if (fall > 0.25 || self) this._chaosT = Math.max(this._chaosT, 1.8);
     if (self) return;
     const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
-    const dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1);
+    let dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1) * (this.ctx.blastDamageScale ?? 1);
+    if (this.damageTakenScale < 1) dmg = Math.min(dmg, 0.4); // protected player car: one blast never wrecks a healthy car
     _q1.copy(this._curQuat).invert();
     const dl = _v4.copy(dir).negate().applyQuaternion(_q1); // direction toward the blast in local space
     const zone = Math.abs(dl.z) >= Math.abs(dl.x) ? (dl.z > 0 ? 'front' : 'rear') : (dl.x > 0 ? 'left' : 'right');

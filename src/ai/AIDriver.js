@@ -30,8 +30,10 @@ import { makeRng } from '../core/rng.js';
 import { getRacingLine } from './racingLine.js';
 import { resolvePersonality } from './personalities.js';
 import { telemetry } from './telemetry.js';
+import { args as cliArgs } from '../core/env.js';
 
 const GRAV = 9.81 * 1.25;
+const PLOW_TEST = (() => { try { const a = cliArgs(); return a.aiPlow !== undefined ? (parseFloat(a.aiPlow) || 2) : null; } catch { return null; } })();
 const RAY_FILTER = groups(G.WHEELRAY, G.STATIC | G.PROP);
 const KC_BIN = 4, KC_BINS = 28;   // steering-gain table: bins of 4 m/s
 
@@ -118,7 +120,7 @@ export class AIDriver {
     // ---- runtime state ----
     this.time = 0; this._steps = 0;
     this._yawPrev = null; this._yawRate = 0; this._vPrev = 0; this._vxPrev = 0; this._vzPrev = 0;
-    this._lastSteer = 0; this._lastBrake = 0; this._lastThrottle = 0;
+    this._lastSteer = 0; this._lastBrake = 0; this._lastThrottle = 0; this._steerI = 0;
     this._rd = 0; this._lastColl = -10;
     this.laneOff = 0; this.laneTarget = 0; this._passSide = 0; this._passUntil = 0;
     this._follow = Infinity; this._sidePush = 0;
@@ -343,6 +345,7 @@ export class AIDriver {
     let off = rl.lerpAt(rl.off, ti, tf) * this.lineScale + this.laneOff;
     const lim = this._limAt(ti);
     off = clamp(off, -lim, lim);
+    if (PLOW_TEST !== null && this.car === this.mode?.localCar) off = sgn(PLOW_TEST) * (rl.halfW[ti] + Math.abs(PLOW_TEST)); // debug: drive along the sidewalk through the props
     const px = rl.cx[ti] + (rl.cx[tj] - rl.cx[ti]) * tf + off * rl.rx[ti];
     const pz = rl.cz[ti] + (rl.cz[tj] - rl.cz[ti]) * tf + off * rl.rz[ti];
     this._steerTo(px, pz, me, v, dt);
@@ -408,7 +411,18 @@ export class AIDriver {
     this._rd = kd * vv;
     let steer = kd / kc;
     // yaw-rate damping (counter-steer slides, kill oscillation)
-    steer += 0.35 * (this._rd - this._yawRate) / (kc * vv);
+    const yErr = this._rd - this._yawRate;
+    steer += 0.35 * yErr / (kc * vv);
+    // integral yaw-rate trim: the car's steering response is non-linear (speed-sensitive lock, rotation/countersteer
+    // assists), so a purely learned linear gain under-rotates in tight city corners and runs wide into the wall.
+    // Only while grounded, driving forwards and not sliding much; bleeds off on straights; anti-windup clamp.
+    const car = this.car;
+    if (!car.airborne && car.speed > 4 && Math.abs(this._rd) > 0.12 && this.state === 'drive') {
+      if (yErr * this._rd > 0 || yErr * this._steerI < 0) this._steerI += yErr / (kc * vv) * 2.2 * dt;
+      this._steerI = clamp(this._steerI, -0.45, 0.45);
+    } else this._steerI *= Math.max(0, 1 - dt * 3);
+    if (this._rd * this._steerI < 0) this._steerI *= Math.max(0, 1 - dt * 6); // corner direction changed
+    steer += this._steerI;
     // human-ish wobble for low skill
     this._noiseT -= dt;
     if (this._noiseT <= 0) { this._noiseT = 0.4 + this.rng.next() * 0.6; this._noiseTarget = (this.rng.next() - 0.5) * 2 * (1 - this.skill) * 0.08 * this.personality.mistakes; }
@@ -480,6 +494,21 @@ export class AIDriver {
     else { c.throttle = 0; c.brake = clamp(Math.max(ff, 0.2) + Math.max(0, -err - 0.5) * 0.15, 0, 1); }
     // understeer: lift to let the nose bite
     if (v > 10 && Math.abs(c.steer) > 0.95 && Math.abs(this._yawRate) < 0.6 * Math.abs(this._rd)) c.throttle *= 0.5;
+    // traction control: spinning the driven tyres out of slow corners (smoke show in 2nd gear) is slower and slides the
+    // car wide into the wall. Watch the driven wheels' longitudinal slip and feather the throttle; also squeeze less
+    // throttle while the wheel is still wound in.
+    const W = this.car.wheels;
+    if (W && W.length >= 4 && c.throttle > 0.2 && v > 2 && this.behavior !== 'stunt-runup') {
+      const drive = this.car.tune?.drive || 'RWD';
+      let sl = 0;
+      if (drive !== 'FWD') sl = Math.max(Math.abs(W[2].slipLong || 0), Math.abs(W[3].slipLong || 0));
+      if (drive !== 'RWD') sl = Math.max(sl, Math.abs(W[0].slipLong || 0), Math.abs(W[1].slipLong || 0));
+      const lim = 2.2 + v * 0.06;
+      this._tc = clamp((this._tc || 0) + (sl > lim ? dt * 5 : -dt * 2.5), 0, 0.65);
+      c.throttle *= 1 - this._tc;
+      const as = Math.abs(c.steer);
+      if (as > 0.45 && v < 30) c.throttle = Math.min(c.throttle, 1 - (as - 0.45) * 0.8);
+    } else if (this._tc) this._tc = Math.max(0, this._tc - dt * 2.5);
     // leader rubber band: ease off throttle a touch
     if (this._rb < 0 && c.throttle > 0) c.throttle *= 1 + this._rb * 1.5;
     if (this.car.speed < -1 && this.state === 'drive') { c.brake = 0; c.throttle = Math.max(c.throttle, 0.6); }
@@ -735,7 +764,9 @@ export class AIDriver {
     if (!phys || typeof phys.raycast !== 'function' || car.airborne) return;
     const len = clamp(10 + v * 1.3, 12, 55);
     const g = rl.grade[me.i];
-    _ro.x = me.x + me.hx * (this.halfL + 0.3); _ro.y = me.y + 0.55; _ro.z = me.z + me.hz * (this.halfL + 0.3);
+    // alternate a high and a low whisker fan (low one sees knee-high junk: barrels, crates, tire stacks)
+    this._whiskLow = !this._whiskLow;
+    _ro.x = me.x + me.hx * (this.halfL + 0.3); _ro.y = me.y + (this._whiskLow ? 0.2 : 0.55); _ro.z = me.z + me.hz * (this.halfL + 0.3);
     const myMass = car.spec?.mass || 1400;
     for (let k = -1; k <= 1; k++) {
       const a = k * 0.16;
@@ -750,9 +781,14 @@ export class AIDriver {
       const ud = hit.userData;
       if (ud?.kind === 'car' || ud?.kind === 'ragdoll' || ud?.kind === 'debris' || ud?.kind === 'trigger') continue;
       if (ud?.kind === 'prop') {
-        let mass = ud.mass ?? ud.ref?.mass;
-        if (mass === undefined) { try { const b = hit.collider?.parent?.(); mass = b && b.isDynamic?.() ? b.mass() : Infinity; } catch { mass = Infinity; } }
-        if (mass < Math.max(300, myMass * 0.35)) continue; // light destructible: plough through it
+        // explosive barrels / propane tanks: steer around them (a racer doesn't punt a bomb with its own nose; the
+        // chaos comes from cars shoved into them). Hotheads/Wreckers don't care.
+        const boom = !!ud.ref?.type?.explosive && !ud.ref?.broken && this.aggression < 0.85;
+        if (!boom) {
+          let mass = ud.mass ?? ud.ref?.mass ?? ud.ref?.type?.mass;
+          if (mass === undefined) { try { const b = hit.collider?.parent?.(); mass = b && b.isDynamic?.() ? b.mass() : Infinity; } catch { mass = Infinity; } }
+          if (mass < Math.max(300, myMass * 0.35)) continue; // light destructible: plough through it
+        }
       }
       rl.project(hit.point.x, hit.point.y, hit.point.z, me.i, _p2);
       if (Math.abs(_p2.lat) > rl.halfW[_p2.i] - 0.6) continue; // road edge / wall, the line handles that
@@ -840,7 +876,7 @@ export class AIDriver {
   _clearRecovery() {
     this.state = 'drive'; this._stuckT = 0; this._flipT = 0; this._offT = 0; this._wrongT = 0; this._graceT = 1.5;
     this._progS = null; this._progAcc = 0; this._progBest = 0; this._progT = 0; this._stuck = 0;
-    this.laneOff = 0; this.laneTarget = 0; this._ramCar = null; this._hbUntil = 0;
+    this.laneOff = 0; this.laneTarget = 0; this._ramCar = null; this._hbUntil = 0; this._steerI = 0;
   }
 
   _onRespawn() {

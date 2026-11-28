@@ -78,6 +78,14 @@ export class Mode {
     this.spectating = false;
     this.subs.on('session:changed', ({ state } = {}) => this._safe(() => this._onSessionChanged(state)));
     this.subs.on('driver:ejected', (e) => this._safe(() => this._onDriverEjected(e)));
+    // spectacle counters (logged with --stats / --aiLog every 30 s and on unload): how much carnage a race produces
+    this.spectacle = { wrecks: 0, explodes: 0, ejections: 0, blasts: 0, blastsBy: {}, respawns: 0, localWrecks: 0, localEjects: 0, localDamage: 0, bigHits: 0 };
+    this._specLogT = 0;
+    const st = this.spectacle;
+    this.subs.on('car:wrecked', (e) => { if (e?.car && this.cars.get(e.car.id) === e.car) { st.wrecks++; if (e.car === this.localCar) st.localWrecks++; } });
+    this.subs.on('car:explode', (e) => { if (e?.car && this.cars.get(e.car.id) === e.car) st.explodes++; });
+    this.subs.on('explosion', (e) => { st.blasts++; const k = typeof e?.source === 'string' ? e.source : (e?.source?.spec ? 'car' : 'other'); st.blastsBy[k] = (st.blastsBy[k] || 0) + 1; });
+    this.subs.on('car:damage', (e) => { if (e?.car === this.localCar && e.car) st.localDamage += e.amount || 0; if ((e?.amount || 0) > 0.12) st.bigHits++; });
     this._offRespawnEvt = null;
     this._offScoreEvt = null;
   }
@@ -260,6 +268,7 @@ export class Mode {
       car.position.copy(r.position); car.quaternion.copy(r.quaternion); car.velocity.set(0, 0, 0);
     } catch (e) { console.error('[mode] respawn', e); }
     cs.wasWrecked = !!car.wrecked;
+    if (this.spectacle) this.spectacle.respawns++;
     if (car === this.localCar || !this.isAttract) console.log(`[mode] respawn ${car.name}${wasWrecked ? ' (repaired)' : ''}`);
     car.controls.throttle = 0; car.controls.nitro = false;
     this.setGhost(car, GHOST_TIME);
@@ -347,6 +356,7 @@ export class Mode {
 
   _onDriverEjected({ car, ragdoll } = {}) {
     if (!car || this.cars.get(car.id) !== car || this._disposed) return;
+    if (this.spectacle) { this.spectacle.ejections++; if (car === this.localCar) this.spectacle.localEjects++; }
     this.scoring?.bail(car, 'EJECTED!');
     this.onDriverEjected(car, ragdoll);
   }
@@ -485,6 +495,18 @@ export class Mode {
     try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
     this._updateSlowmo();
     this._debugHooks(dt);
+    if (this.started) {
+      this._specLogT += dt;
+      if (this._specLogT > 30) { this._specLogT = 0; this._logSpectacle(); }
+    }
+  }
+
+  _logSpectacle() {
+    const a = args();
+    if (!(a.stats || a.aiLog) || !this.spectacle) return;
+    const s = this.spectacle;
+    const by = Object.entries(s.blastsBy).map(([k, v]) => `${k}:${v}`).join(',');
+    console.log(`[mode] spectacle t=${this.elapsed.toFixed(0)}s wrecks=${s.wrecks} explodes=${s.explodes} ejections=${s.ejections} blasts=${s.blasts}(${by}) bigHits=${s.bigHits} respawns=${s.respawns} local: wrecks=${s.localWrecks} ejects=${s.localEjects} dmgTaken=${s.localDamage.toFixed(2)}`);
   }
 
   /** Automated-test hooks: --hudDump=<sec> logs getHudState() once; --modeTest=wreck|eject forces a crash at 6 s. */
@@ -607,6 +629,7 @@ export class Mode {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    if (this.started) this._safe(() => this._logSpectacle());
     try { if (this.ctx.game?.loop) this.ctx.game.loop.timeScale = 1; this.ctx.audio?.setSlowmo?.(0); } catch {}
     this._clearFollow();
     if (this._testRag) { try { this._testRag.dispose(); } catch {} this._testRag = null; }

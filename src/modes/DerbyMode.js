@@ -11,6 +11,7 @@ import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { args } from '../core/env.js';
 
+const DERBY_DAMAGE_SCALE = 0.92, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
 export class DerbyMode extends Mode {
@@ -20,6 +21,11 @@ export class DerbyMode extends Mode {
     this.trackDef = td;
     this.track = await buildTrack(td, this.ctx);
     this.timeLimit = this.def.timeLimit || (args().derbyTime ? parseFloat(args().derbyTime) : 180); // --derbyTime=<s> for tests
+    // pacing: constant hits for the full 3 minutes instead of half the field gone in 30 s. Head-ons are the point of a derby,
+    // so a frontal smack doesn't throw the driver out (wrecks still eject); barrel chains hurt less than on the street.
+    this.ctx.damageScale = DERBY_DAMAGE_SCALE;
+    this.ctx.blastDamageScale = DERBY_BLAST_SCALE;
+    this.ctx.ejectDvScale = DERBY_EJECT_DV_SCALE;
     this.spawnCars(this.track.spawnPoints);
     this.stats = new Map();
     for (const car of this.cars.values()) this.stats.set(car.id, { survival: 0, outAt: null, outOrder: 0 });
@@ -192,6 +198,7 @@ export class DerbyMode extends Mode {
 
   dispose() {
     try { this._offOut?.(); } catch {}
+    try { this.ctx.damageScale = undefined; this.ctx.blastDamageScale = undefined; this.ctx.ejectDvScale = undefined; } catch {}
     super.dispose();
   }
 }
