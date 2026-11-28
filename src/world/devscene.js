@@ -1,6 +1,6 @@
 // Dev/test scene for the WORLD module (owned by that module's agent). Run with:
 //   npx electron . --dev=world [--track=downtown|suburbs|docks|scrapbowl|stadium|stadium-water|textures] [--view=chase|top|orbit]
-//                  [--t0=0.3] [--speed=22] [--boomAt=3] [--shots=2,5,8 --shotPrefix=scratch/w --exitAfter=10]
+//                  (views: chase|top|orbit|shortcut|shortcut-top)  [--t0=0.3] [--speed=22] [--boomAt=3] [--shots=2,5,8 --shotPrefix=scratch/w --exitAfter=10]
 // Slow cinematic flyover along the track path; after --boomAt seconds the nearest explosive prop ahead of the camera
 // detonates (chain reaction + shockwave test). Logs prop / debris counts.
 // run(ctx, args) is called with a fresh scene context ({scene, physics, fx, debris, audio, camera, cameraRig, renderer, input, net, session, replicator, game}).
@@ -60,7 +60,13 @@ export async function run(ctx, args) {
   ctx.cameraRig.setOverride((camera, dt) => {
     if (track) {
       const P = track.path;
-      if (view === 'top') {
+      if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {
+        const sc = track.shortcuts[0], pts = sc.pts;
+        const f = Math.min(pts.length - 2, Math.floor(time * speed / 2) % (pts.length - 1));
+        const p = pts[f], q = pts[Math.min(pts.length - 1, f + 8)];
+        if (view === 'shortcut') { camera.position.set(p.x, p.y + 3.2, p.z); camera.lookAt(q.x, q.y + 1.5, q.z); }
+        else { const m = pts[Math.floor(pts.length / 2)]; camera.position.set(m.x + 60, m.y + 90, m.z + 60); camera.lookAt(m.x, m.y, m.z); }
+      } else if (view === 'top') {
         const s = P.sample(t);
         const c = s.position;
         camera.position.set(c.x - s.tangent.x * 90, c.y + 110, c.z - s.tangent.z * 90);

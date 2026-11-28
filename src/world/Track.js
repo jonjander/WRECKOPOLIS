@@ -339,17 +339,24 @@ class Track {
     this.barrierOffset = bo;
     if (L.water) { const W = L.water; this.waterLevel = W.level ?? -1.2; this.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c; }
     this._buildField();
+    this._planShortcuts();
     this._buildRoad();
     this._buildTerrain(rng);
     this._buildBarriers();
+    this._buildShortcuts();
     this._buildStartGantry();
     // checkpoints
     const CP = 16;
     for (let i = 0; i < CP; i++) {
-      const s = P.sample(i / CP);
+      let tc = i / CP;
+      // never put a checkpoint inside a shortcut span (players taking the shortcut must still hit every checkpoint)
+      for (const sc of this.shortcuts) { if (i > 0 && this._inSpan(tc, sc.tA, sc.tB)) tc = (sc.tB + 6 / P.length) % 1; }
+      const s = P.sample(tc);
       const q = new THREE.Quaternion().setFromUnitVectors(FWD, s.tangent.clone().setY(0).normalize());
-      this.checkpoints.push({ position: s.position.clone(), quaternion: q, width: width + 6, index: i, t: i / CP });
+      this.checkpoints.push({ position: s.position.clone(), quaternion: q, width: width + 6, index: i, t: tc });
     }
+    this.checkpoints.sort((a, b) => (a.index === 0 ? -1 : b.index === 0 ? 1 : a.t - b.t));
+    this.checkpoints.forEach((c, k) => { c.index = k; });
     // starting grid: 2 wide, staggered, behind the line
     for (let i = 0; i < 24; i++) {
       const back = 10 + i * 4.2 + Math.floor(i / 2) * 3.5;
@@ -428,6 +435,13 @@ class Track {
     if (rc.d <= hw) return rc.y;
     if (rc.d <= hw + 0.35) return rc.y + 0.16 * ((rc.d - hw) / 0.35);
     if (rc.d <= hw + sw) return rc.y + 0.16;
+    if (this.shortcuts && this.shortcuts.length) {
+      for (const sc of this.shortcuts) {
+        let bd = Infinity, by = 0;
+        for (const q of sc.pts) { const d = (q.x - x) ** 2 + (q.z - z) ** 2; if (d < bd) { bd = d; by = q.y; } }
+        if (bd < (sc.width / 2) ** 2) return by;
+      }
+    }
     return this._terrainH(x, z);
   }
 
@@ -526,6 +540,13 @@ class Track {
       else {
         const k2 = THREE.MathUtils.smoothstep(d, edge + 8, edge + 90);
         y = THREE.MathUtils.lerp(roadY + 0.08, far, k2);
+        for (const sc of this.shortcuts) {
+          let bd = Infinity, by = 0;
+          for (const q of sc.pts) { const dd = (q.x - x) ** 2 + (q.z - z) ** 2; if (dd < bd) { bd = dd; by = q.y; } }
+          bd = Math.sqrt(bd);
+          if (bd < sc.width / 2 + 3) { y = Math.min(y, by - 0.4); }
+          else if (bd < sc.width / 2 + 16) { const kk = (bd - sc.width / 2 - 3) / 13; y = THREE.MathUtils.lerp(by - 0.1, y, kk * kk * (3 - 2 * kk)); }
+        }
       }
       let c = (tm.paved === 'all' || (d < edge + 30 && tm.paved !== false)) ? (tm.paved === 'all' && d > edge + 30 ? shade(paved, 0.9 + nz0 * 0.12) : paved) : (nz1 > 0.55 ? grass2 : grass);
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
@@ -589,6 +610,7 @@ class Track {
         if (len < 0.1) continue;
         const yaw = Math.atan2(b.x - a.x, b.z - a.z);
         const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = Math.min(a.y, b.y);
+        if (this._nearShortcut(mx, mz, 2.5) || this._nearShortcut(a.x, a.z, 1.0) || this._nearShortcut(b.x, b.z, 1.0)) continue;
         this._staticBox(mx, my + 1.6, mz, 0.4, 2.2, len / 2 + 0.25, yaw, 'concrete');
         // visible barrier (follows the slope a->b)
         const yA = a.y + 0.16, yB = b.y + 0.16;
@@ -666,6 +688,103 @@ class Track {
     void bm;
   }
 
+  _inSpan(t, a, b) { return a <= b ? (t >= a && t <= b) : (t >= a || t <= b); }
+
+  _nearShortcut(x, z, pad = 0) {
+    for (const sc of this.shortcuts || []) {
+      const r = sc.width / 2 + pad;
+      for (const q of sc.pts) if ((q.x - x) ** 2 + (q.z - z) ** 2 < r * r) return sc;
+    }
+    return null;
+  }
+
+  /** Shortcut centerlines (alleys / dirt roads) branching off the road and rejoining later (layout.shortcuts). */
+  _planShortcuts() {
+    this.shortcuts = [];
+    const L = this.def.layout, P = this.path, S = P.samples, n = S.length, hw = this.hw, sw = this.sw;
+    for (const def of L.shortcuts || []) {
+      const near = (pos) => { let best = 0, bd = Infinity; for (let i = 0; i < n; i++) { const p = S[i].position; const d = (p.x - pos[0]) ** 2 + (p.z - pos[1]) ** 2; if (d < bd) { bd = d; best = i; } } return best; };
+      const iA = near(def.from), iB = near(def.to);
+      const side = def.side === 'L' ? -1 : 1;
+      const edge = (i, k) => { const p = S[i].position, r = this.rights[i]; return new THREE.Vector3(p.x + r.x * side * k, p.y + 0.16, p.z + r.z * side * k); };
+      const ctrl = [edge(iA, hw - 2), edge(iA, hw + sw + 4), ...def.via.map((v) => new THREE.Vector3(v[0], 0, v[1])), edge(iB, hw + sw + 4), edge(iB, hw - 2)];
+      const tA = S[iA].tangent, tB = S[iB].tangent;
+      ctrl[1].addScaledVector(tA, 10); ctrl[ctrl.length - 2].addScaledVector(tB, -10);
+      const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
+      const len = curve.getLength();
+      const m = Math.max(20, Math.ceil(len / 2));
+      const raw = curve.getSpacedPoints(m);
+      const y0 = ctrl[0].y, y1 = ctrl[ctrl.length - 1].y;
+      const pts = raw.map((p, k) => {
+        const f = k / m;
+        let y = y0 + (y1 - y0) * f;
+        if (def.jump) {
+          const s2 = f * len, s0 = def.jump.at * len, up = def.jump.up || 16, dn = def.jump.down || 22, h = def.jump.h || 2.6;
+          if (s2 >= s0 && s2 <= s0 + up) { const u = (s2 - s0) / up; y += h * u * u; }
+          else if (s2 > s0 + up && s2 <= s0 + up + dn) { const u = (s2 - s0 - up) / dn; y += h * (0.5 + 0.5 * Math.cos(Math.PI * u)); }
+        }
+        return new THREE.Vector3(p.x, y, p.z);
+      });
+      this.shortcuts.push({ def, pts, width: def.width || 9, len, tA: iA / n, tB: iB / n, surface: def.surface || 'asphalt', style: def.style || 'alley', side });
+    }
+  }
+
+  _buildShortcuts() {
+    for (const sc of this.shortcuts) {
+      const dirt = sc.surface === 'dirt';
+      const rb = this.sets.get(dirt ? 'dirt' : 'roadPlain');
+      const fl = this.sets.get('flat');
+      const wallSet = this.sets.get(sc.style === 'alley' ? 'f_brick' : 'wood');
+      const phys = new MeshBuilder();
+      const pts = sc.pts, m = pts.length, hw = sc.width / 2;
+      let sAcc = 0;
+      const lefts = [], rights = [];
+      for (let k = 0; k < m; k++) {
+        const a = pts[Math.max(0, k - 1)], b = pts[Math.min(m - 1, k + 1)];
+        const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
+        const rx = -tz / tl, rz = tx / tl;
+        lefts.push(new THREE.Vector3(pts[k].x - rx * hw, pts[k].y, pts[k].z - rz * hw));
+        rights.push(new THREE.Vector3(pts[k].x + rx * hw, pts[k].y, pts[k].z + rz * hw));
+      }
+      const up = new THREE.Vector3(0, 1, 0);
+      const tint = dirt ? col(0xffffff) : col(0xd8d8dc);
+      const wallTint = sc.style === 'alley' ? col(0xc86048) : col(0xe8d0a0);
+      for (let k = 0; k < m - 1; k++) {
+        const ds = pts[k].distanceTo(pts[k + 1]);
+        const v0 = sAcc / 8, v1 = (sAcc + ds) / 8; sAcc += ds;
+        rb.quad(lefts[k], rights[k], rights[k + 1], lefts[k + 1], [0, v0, sc.width / 8, v1], tint, up);
+        const u = rb.uv.length - 8; rb.uv[u] = 0; rb.uv[u + 1] = v0; rb.uv[u + 2] = sc.width / 8; rb.uv[u + 3] = v0; rb.uv[u + 4] = sc.width / 8; rb.uv[u + 5] = v1; rb.uv[u + 6] = 0; rb.uv[u + 7] = v1;
+        const b = phys.pos.length / 3;
+        for (const q of [lefts[k], rights[k], rights[k + 1], lefts[k + 1]]) phys.pos.push(q.x, q.y, q.z);
+        phys.idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
+        fl.quad(new THREE.Vector3(lefts[k + 1].x, lefts[k + 1].y - 1.5, lefts[k + 1].z), new THREE.Vector3(lefts[k].x, lefts[k].y - 1.5, lefts[k].z), lefts[k], lefts[k + 1], null, col(0x8a7a66));
+        fl.quad(new THREE.Vector3(rights[k].x, rights[k].y - 1.5, rights[k].z), new THREE.Vector3(rights[k + 1].x, rights[k + 1].y - 1.5, rights[k + 1].z), rights[k + 1], rights[k], null, col(0x8a7a66));
+      }
+      this._trimesh(phys, sc.surface, 'concrete', 1.0);
+      const wallH = sc.style === 'alley' ? 6 : 2.4;
+      const stepK = 3;
+      for (const side of [lefts, rights]) {
+        for (let k = 0; k < m - stepK; k += stepK) {
+          const a = side[k], b = side[k + stepK];
+          const mid = new THREE.Vector3((a.x + b.x) / 2, 0, (a.z + b.z) / 2);
+          const rc = this.roadCoords(mid.x, mid.z);
+          if (rc && rc.d < this.hw + this.sw + 1.5) continue;
+          const len = Math.hypot(b.x - a.x, b.z - a.z);
+          const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+          const yb = Math.min(a.y, b.y) - 1.2;
+          const q = [new THREE.Vector3(a.x, yb, a.z), new THREE.Vector3(b.x, yb, b.z), new THREE.Vector3(b.x, b.y + wallH, b.z), new THREE.Vector3(a.x, a.y + wallH, a.z)];
+          const uvW = sc.style === 'alley' ? [0, 0, len / 16, (wallH + 1.2) / 14] : [0, 0, len / 2, (wallH + 1.2) / 2];
+          wallSet.quad(q[0], q[1], q[2], q[3], uvW, wallTint);
+          wallSet.quad(q[1], q[0], q[3], q[2], uvW, shade(wallTint, 0.85));
+          this._staticBox(mid.x, (a.y + b.y) / 2 + 1.0, mid.z, 0.3, 2.6, len / 2 + 0.3, yaw, sc.style === 'alley' ? 'concrete' : 'wood');
+        }
+      }
+      const e = pts[Math.min(m - 1, 6)], e2 = pts[Math.min(m - 1, 7)];
+      const ey = Math.atan2(e2.x - e.x, e2.z - e.z);
+      this.sets.get('hazard').box(e.x, e.y + 5.2, e.z, sc.width + 1, 0.8, 0.3, ey, { color: [1, 1, 1] });
+    }
+  }
+
   getRespawn(t) {
     t = ((t % 1) + 1) % 1;
     for (const j of this.jumps) {
@@ -699,7 +818,8 @@ class Track {
       minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
     }
     const pad = 20;
-    this._minimap = { points, bounds: { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad } };
+    const shortcuts = (this.shortcuts || []).map((sc) => sc.pts.filter((_, i) => i % 2 === 0).map((q) => [q.x, q.z]));
+    this._minimap = { points, shortcuts, bounds: { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad } };
     return this._minimap;
   }
 

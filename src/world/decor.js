@@ -87,6 +87,12 @@ export function decorateTrack(track, rng) {
     const off = Math.max(track.barrierOffset.L[i], track.barrierOffset.R[i]) + 1;
     occ.mark(footprint(s.position.x, s.position.z, yaw, off * 2, 6));
   }
+  for (const sc of track.shortcuts || []) {
+    for (let k = 0; k < sc.pts.length - 1; k += 2) {
+      const a = sc.pts[k], b = sc.pts[k + 1];
+      occ.mark(footprint(a.x, a.z, Math.atan2(b.x - a.x, b.z - a.z), sc.width + 8, 5));
+    }
+  }
   const ctx = { track, rng, occ, cfg, theme };
   if (L.water) setupWater(ctx);
   if (cfg.houses) placeHouses(ctx);
@@ -94,6 +100,7 @@ export function decorateTrack(track, rng) {
   if (cfg.filler) placeFiller(ctx);
   if (L.landmarks) for (const lm of L.landmarks) placeLandmark(ctx, lm);
   placeSidewalkFurniture(ctx);
+  placeShortcutProps(ctx);
   placeCornerClusters(ctx);
   placeRunoffs(ctx);
   placeBillboards(ctx);
@@ -291,6 +298,36 @@ function placeSidewalkFurniture(ctx) {
       else yaw = f.yaw + rng.range(-0.3, 0.3);
       propAt(track, kind, f.x, f.z, yaw);
       if (kind === 'trash' && rng.chance(0.4)) { const g = sideFrame(track, (i + 1) % n, sg, off); propAt(track, 'trash', g.x, g.z, yaw); }
+    }
+  }
+}
+
+function placeShortcutProps(ctx) {
+  const { track, rng } = ctx;
+  for (const sc of track.shortcuts || []) {
+    const alley = sc.style === 'alley';
+    const kinds = alley ? ['dumpster', 'trash', 'trash', 'crate', 'crate', 'boom', 'cart', 'pallets', 'newsbox', 'tires', 'propane']
+      : ['cone', 'cone', 'barrier', 'pallets', 'hay', 'boom', 'propane', 'potty', 'crate', 'tires'];
+    const pts = sc.pts, m = pts.length;
+    for (let k = 10; k < m - 10; k += rng.int(2, 4)) {
+      const a = pts[k], b = pts[Math.min(m - 1, k + 1)];
+      const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
+      const rx = -tz / tl, rz = tx / tl;
+      const lat = rng.range(-sc.width / 2 + 1.2, sc.width / 2 - 1.2);
+      const kind = rng.pick(kinds);
+      // keep the jump ramp clear
+      if (sc.def.jump) { const f = k / (m - 1); if (f > sc.def.jump.at - 0.06 && f < sc.def.jump.at + 0.25) continue; }
+      const x = a.x + rx * lat, z = a.z + rz * lat;
+      track.props.add(kind, x, a.y, z, Math.atan2(tx, tz) + (kind === 'dumpster' ? Math.PI / 2 : rng.range(-0.4, 0.4)));
+    }
+    // construction fence segments across the entries (smash through!)
+    if (!alley) {
+      for (const k of [8, m - 9]) {
+        const a = pts[k], b = pts[Math.min(m - 1, k + 1)];
+        const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
+        const rx = -tz / tl, rz = tx / tl;
+        for (let l = -sc.width / 2 + 1.5; l <= sc.width / 2 - 1.5; l += 3) track.props.add('woodfence', a.x + rx * l, a.y, a.z + rz * l, Math.atan2(rx, rz));
+      }
     }
   }
 }
@@ -636,7 +673,8 @@ function placeLandmark(ctx, lm) {
     }
     // crane tower (static) behind
     const side = sg < 0 ? 'L' : 'R';
-    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 10);
+    let f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 10);
+    for (let tries = 1; tries < 30 && track._nearShortcut && track._nearShortcut(f.x, f.z, 10); tries++) f = sideFrame(track, (i + tries * 6) % n, sg, track.barrierOffset[side][(i + tries * 6) % n] + 10);
     const gy = track.groundHeightAt(f.x, f.z);
     for (let k = 0; k < 10; k++) met.box(f.x, gy + 2 + k * 4, f.z, 2, 0.3, 2, 0, { color: col(0xf0c020) });
     for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) met.box(f.x + dx, gy + 20, f.z + dz, 0.25, 40, 0.25, 0, { color: col(0xf0c020) });

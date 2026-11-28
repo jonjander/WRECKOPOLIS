@@ -9,6 +9,8 @@
 //   jumps     [{pos:[x,z], h, up, down}]   kicker ramps built into the road profile
 //   runoffs   [{pos:[x,z], len, side:'L'|'R'|'outer'|'both', depth}]   barrier pushed back -> breakable fences + junk lot
 //   landmarks [{kind:'overpass'|'garage'|'gasstation'|'stripmall'|'construction', pos:[x,z], side}]
+//   shortcuts [{from:[x,z], to:[x,z], side:'L'|'R', via:[[x,z]..], width, surface:'asphalt'|'dirt', style:'alley'|'construction', jump?:{at,h,up,down}}]
+//             branch off the road (through a gap in the barrier) and rejoin later; checkpoints are kept outside the skipped span
 //   barrier   'jersey' | 'hedge' | 'guardrail' | 'concrete' ; extraL/extraR extra verge width
 //   water     {nx, nz, c, level} harbor where nx*x + nz*z > c
 //   terrain   {hills, baseY, paved:true|false|'near', sandy}
@@ -21,6 +23,7 @@ export const TRACKS = [
       jumps: [{ pos: [60, 224], h: 5.5, up: 36, down: 58 }],
       runoffs: [{ pos: [-150, 80], len: 110, side: 'outer', depth: 20 }, { pos: [300, 40], len: 120, side: 'outer', depth: 18 }, { pos: [-300, -170], len: 100, side: 'outer', depth: 18 }],
       landmarks: [{ kind: 'overpass', pos: [80, -170] }, { kind: 'garage', pos: [292, -60], side: 'L' }],
+      shortcuts: [{ from: [-25, 226], to: [-142, 140], side: 'R', via: [[-82, 188], [-112, 162]], width: 9, surface: 'asphalt', style: 'alley' }],
       terrain: { paved: true },
     },
   },
@@ -29,7 +32,8 @@ export const TRACKS = [
     layout: {
       width: 17, sidewalk: 3.5, radius: 40, startFrac: 0.55, barrier: 'hedge', extraL: 7, extraR: 7,
       corners: [[-320, -120, 0], [200, -160, 0, 45], [330, -40, 3, 40], [300, 150, 7, 40], [120, 200, 9, 36], [40, 100, 5, 30], [-100, 140, 2, 36], [-260, 220, 0, 40], [-380, 60, 0, 40]],
-      jumps: [{ pos: [-30, 118], h: 5.0, up: 34, down: 52 }],
+      jumps: [{ pos: [-322, 140], h: 5.0, up: 34, down: 52 }],
+      shortcuts: [{ from: [85, 157], to: [-40, 121], side: 'L', via: [[32, 152], [0, 140]], width: 10, surface: 'dirt', style: 'construction', jump: { at: 0.42, h: 2.8, up: 16, down: 24 } }],
       runoffs: [{ pos: [40, 100], len: 130, side: 'outer', depth: 22 }, { pos: [-380, 60], len: 120, side: 'outer', depth: 18 }],
       landmarks: [{ kind: 'gasstation', pos: [-60, -140], side: 'R' }, { kind: 'stripmall', pos: [318, 50], side: 'L' }, { kind: 'construction', pos: [40, 100], side: 'L' }],
       terrain: { paved: false, hills: 8 },
