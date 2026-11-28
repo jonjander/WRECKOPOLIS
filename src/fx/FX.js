@@ -507,13 +507,13 @@ export class FX {
       this.bloodSkids.uniforms.uFadeStart.value = 35; this.bloodSkids.uniforms.uFadeLen.value = 25;
       this.scene.add(this.bloodSkids.mesh);
     }
-    if (!st.btracks) st.btracks = [0, 1, 2, 3].map(() => this.bloodSkids.createTrack(0.3));
+    if (!st.btracks) st.btracks = [0, 1, 2, 3].map(() => this.bloodSkids.createTrack(0.26));
     const left = st.bloody[i];
     st.bloody[i] = Math.max(0, left - speed * dt);
     const tr = st.btracks[i];
     if (st.bloody[i] <= 0 || (w.surface || 'asphalt') === 'water') { this.bloodSkids.lift(tr); return; }
     const f = clamp(left / 35, 0, 1);
-    this.bloodSkids.mark(tr, gx, gy + 0.03, gz, 0.12 + 0.68 * f, 0.42, 0.012, 0.018);
+    this.bloodSkids.mark(tr, gx, gy + 0.03, gz, 0.1 + 0.55 * f, 0.3, 0.006, 0.01);
   }
 
   dispose() {

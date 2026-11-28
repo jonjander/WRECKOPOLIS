@@ -68,6 +68,7 @@ export class BloodSystem {
     this._statT = 0;
     this._log = !!(args().stats || args().bloodStats);
     this._test = args().bloodTest ? parseFloat(args().bloodTest) || 1 : 0;
+    this._cam = !!args().bloodCam; // debug: follow-cam on each fresh victim (screenshots)
     this._testT = 2;
     this.subs = new Subscriptions();
     this.subs.on('ragdoll:impact', (e) => { try { this._onRagImpact(e); } catch (err) { console.error('[blood]', err); } });
@@ -78,7 +79,7 @@ export class BloodSystem {
   /** The 3D street crowd exists on every circuit (it replaced the sprite pedestrians); --noBlood removes it (A/B perf). */
   get enabled() { return !args().noBlood; }
   /** BLOOD MODE proper: road crossings, broken/detached limbs, blood. Off = walkers only get knocked over. */
-  get gore() { return settings.bloodMode !== false; }
+  get gore() { const a = args().bloodMode; if (a !== undefined) return !(a === '0' || a === 'false' || a === false || a === 0); return settings.bloodMode !== false; }
 
   /** Shared event clock (s): peers agree on net.time() and startAt, so crowd schedules match. */
   get T() {
@@ -217,7 +218,7 @@ export class BloodSystem {
     // ---- fx / audio / events / score
     const fx = ctx.fx, audio = ctx.audio;
     try {
-      if (gore) { fx.blood(pos, null, clamp(0.6 + sp / 25, 0.6, 2)); fx.blood(pos, null, 1); }
+      if (gore) fx.blood(pos, null, clamp(0.5 + sp / 22, 0.6, 1.8));
       else { fx.dust(pos, 0.8, '#d8c8a8'); fx._stars?.(pos, 5); }
     } catch {}
     this._addSpot(pos.x, pos.z, 1.8, 40);
@@ -246,6 +247,7 @@ export class BloodSystem {
       this._award(car, lv.n >= 3 ? 'STRIKE!' : 'TWO FOR ONE', lv.n >= 3 ? 800 : 500);
     } else this._lastVictim.set(car, { t: this.time, n: 1 });
     if (lv && this.time - lv.t < 1.6) lv.t = this.time;
+    if (this._cam && !this._camRag && this.time - (this._camT || -9) > 4) { this._camRag = rag; this._camT = this.time; try { this.mode._followRagdoll(rd); } catch {} }
     if (this._log) console.log(`[blood] HIT ${rag.kind} by ${car.name || car.id} at ${(sp * 3.6).toFixed(0)} km/h (${name}) spawn ${(performance.now() - rag.t0).toFixed(2)} ms`);
   }
 
@@ -489,6 +491,7 @@ export class BloodSystem {
         }
       }
       for (const r of this.rags) r.rd.update(dt);
+      if (this._camRag && this.time - this._camT > 3) { this._camRag = null; try { this.mode._clearFollow(); } catch {} }
       this._updateSpurts(dt);
       for (let i = this.corpses.length - 1; i >= 0; i--) {
         const c = this.corpses[i], age = this.time - c.born;

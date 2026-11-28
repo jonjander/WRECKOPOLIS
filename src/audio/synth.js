@@ -415,6 +415,35 @@ SFX.impact_heavy = SFX.crunch_heavy;
 SFX.debris = SFX.tinkle;
 SFX.metal = SFX.clang;
 
+// ---- BLOOD MODE (src/blood): cartoon gore one-shots
+// wet "SPLAT": low thump + squelchy band-passed noise with a falling filter + a few drips
+SFX.splat = { dur: 0.9, variants: 3, gain: 0.95, fn(ctx, out, t, R) {
+  thump(ctx, out, t, R, 0.9, rr(R, 50, 70), 0.22);
+  const n = noise(ctx, t, 0.5, R);
+  const b = filt(ctx, 'bandpass', 900, 1.6);
+  b.frequency.setValueAtTime(rr(R, 1400, 1900), t); b.frequency.exponentialRampToValueAtTime(rr(R, 220, 320), t + 0.35);
+  chain(n, b, shaper(ctx, 3), env(ctx, t, 1, 0.002, 0.28), out);
+  for (let i = 0; i < 4; i++) {
+    const tt = t + 0.18 + i * rr(R, 0.08, 0.16);
+    const o = osc(ctx, 'sine', rr(R, 500, 900), tt, 0.08); o.frequency.exponentialRampToValueAtTime(rr(R, 1400, 2200), tt + 0.05);
+    chain(o, env(ctx, tt, rr(R, 0.12, 0.3), 0.001, 0.05), out);
+  }
+} };
+// bone "CRACK": a couple of dry snaps
+SFX.bonecrack = { dur: 0.5, variants: 3, gain: 0.8, fn(ctx, out, t, R) {
+  for (let i = 0; i < 3; i++) {
+    const tt = t + i * rr(R, 0.025, 0.06);
+    chain(noise(ctx, tt, 0.04, R), filt(ctx, 'highpass', rr(R, 1800, 2600)), env(ctx, tt, 1 - i * 0.25, 0.0003, rr(R, 0.012, 0.025)), out);
+    chain(noise(ctx, tt, 0.06, R), filt(ctx, 'bandpass', rr(R, 500, 800), 3), env(ctx, tt, 0.6, 0.0005, 0.04), out);
+  }
+} };
+// dog "KAI-YI!" yelp: high formant voice, fast up-down sweep
+SFX.yelp = { dur: 0.7, variants: 3, gain: 0.85, fn(ctx, out, t, R) {
+  const f = rr(R, 700, 950);
+  formantVoice(ctx, out, t, R, { dur: 0.22, shift: 1.6, f0: [[0, f], [0.05, f * 1.5], [0.2, f * 0.8]], vowels: [[0, 'a'], [0.15, 'i']], amp: [[0, 0], [0.015, 1], [0.15, 0.8], [0.22, 0]], vib: 12, vibDepth: 0.04, breath: 0.25, rasp: 2.5 });
+  formantVoice(ctx, out, t + 0.26, R, { dur: 0.3, shift: 1.7, f0: [[0, f * 1.3], [0.06, f * 1.7], [0.3, f * 0.9]], vowels: [[0, 'i'], [0.25, 'i']], amp: [[0, 0], [0.02, 0.9], [0.2, 0.6], [0.3, 0]], vib: 14, vibDepth: 0.05, breath: 0.3, rasp: 2.5 });
+} };
+
 function crowd(ctx, out, t, R, kind) {
   const dur = kind === 'cheer' ? 3.6 : kind === 'groan' ? 2.6 : 2.2;
   const bed = noise(ctx, t, dur, R);

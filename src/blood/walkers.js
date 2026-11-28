@@ -25,8 +25,8 @@ const SHIRTS = ['#ff3b3b', '#2bb3ff', '#ffd21a', '#38d16a', '#ff7ad9', '#ff8a1f'
 const PERSON_TYPES = 6;
 const PART_KEYS = ['pelvis', 'torso', 'head', 'upperArm', 'lowerArm', 'upperLeg', 'lowerLeg'];
 const PAIRED = { upperArm: true, lowerArm: true, upperLeg: true, lowerLeg: true };
-const QUALITY = { high: { max: 72, side: 1 / 11 }, medium: { max: 50, side: 1 / 16 }, low: { max: 28, side: 1 / 30 } };
-const R_SPAWN = 165, R_DESPAWN = 190;
+const QUALITY = { high: { max: 84, side: 1 / 7 }, medium: { max: 56, side: 1 / 11 }, low: { max: 30, side: 1 / 22 } };
+const R_SPAWN = 130, R_DESPAWN = 150;
 
 const S_WALK = 0, S_ALARM = 1, S_RUN = 2, S_DIVE = 3, S_DOWN = 4, S_GETUP = 5;
 export const WALKER_STATES = { S_WALK, S_ALARM, S_RUN, S_DIVE, S_DOWN, S_GETUP };
@@ -120,6 +120,14 @@ export class WalkerCrowd {
       const g = dogGeometries(b);
       this.dogIM.push({ full: mk(g.full, cap), leg: mk(g.leg, cap * 4), tail: mk(g.tail, cap) });
     }
+    // leashes: one LineSegments for every dog walker pair
+    this.leashPos = new Float32Array(cap * 6);
+    const lg = new THREE.BufferGeometry();
+    this.leashAttr = new THREE.BufferAttribute(this.leashPos, 3).setUsage(THREE.DynamicDrawUsage);
+    lg.setAttribute('position', this.leashAttr); lg.setDrawRange(0, 0);
+    this.leashMat = new THREE.LineBasicMaterial({ color: 0x8a1020 });
+    this.leash = new THREE.LineSegments(lg, this.leashMat); this.leash.frustumCulled = false; this.leash.name = 'blood:leashes';
+    this.group.add(this.leash);
     this._allIM = [];
     for (const o of this.personIM) for (const k of PART_KEYS) this._allIM.push(o[k]);
     for (const o of this.dogIM) this._allIM.push(o.full, o.leg, o.tail);
@@ -134,7 +142,7 @@ export class WalkerCrowd {
       const k = list.length;
       list.push({
         idx: i, jay, rx: -this.tz[i], rz: this.tx[i],
-        period: jay ? 7 + 5 * hash3(this.seed, 11, k) : 4 + 3 * hash3(this.seed, 11, k),
+        period: jay ? 5 + 4 * hash3(this.seed, 11, k) : 3 + 2.5 * hash3(this.seed, 11, k),
         nextK: null, active: false,
       });
     };
@@ -156,7 +164,7 @@ export class WalkerCrowd {
       let ok = !avoidStart(i) && !nearJump(i);
       for (let q = -6; q <= 6 && ok; q += 3) if (S[(i + q + n) % n].curvature > 0.012) ok = false;
       if (ok) add(i, true);
-      i += Math.round((90 + 90 * hash3(this.seed, 13, k++)) / this.ds);
+      i += Math.round((60 + 70 * hash3(this.seed, 13, k++)) / this.ds);
     }
     this.crossings = list;
   }
@@ -170,8 +178,14 @@ export class WalkerCrowd {
       L.push({
         s0: h(0) * this.len, lat: side * (this.hw + 0.9 + h(2) * Math.max(0.2, this.sw - 1.8)), speed: h(8) < 0.3 ? 0 : 0.9 + h(3) * 0.6,
         sdir: h(4) < 0.5 ? -1 : 1, dog: h(5) < 0.16, type: Math.floor(h(6) * PERSON_TYPES), breed: Math.floor(h(7) * DOG_BREEDS),
-        walker: null, suppressUntil: -1e9,
+        walker: null, suppressUntil: -1e9, leash: -1,
       });
+      const e = L[L.length - 1];
+      if (e.dog && h(9) < 0.55) { // dog walker: owner strolls right next to the dog, same pace
+        if (e.speed === 0) e.speed = 0.9 + h(3) * 0.5;
+        e.leash = L.length;
+        L.push({ s0: e.s0 - e.sdir * 1.1, lat: e.lat + Math.sign(e.lat) * 0.7, speed: e.speed, sdir: e.sdir, dog: false, type: Math.floor(h(10) * PERSON_TYPES), breed: 0, walker: null, suppressUntil: -1e9, leash: L.length - 1, owner: true });
+      }
     }
     this.side = L;
   }
@@ -244,14 +258,14 @@ export class WalkerCrowd {
   // ------------------------------------------------------------------ spawning
   _spawnCrossing(c, ci, k, T) {
     const h = (q) => hash3(this.seed + ci * 7919, k + 100000, q);
-    if (h(0) > (c.jay ? 0.7 : 0.85)) return;
+    if (h(0) > (c.jay ? 0.78 : 0.9)) return;
     const n = Math.min(h(1) < 0.14 ? 3 : h(1) < 0.3 ? 2 : 1, this.max - this.count);
     const t0 = (k + h(2) * 0.6) * c.period;
     const dir = h(3) < 0.5 ? 1 : -1;
     const start = this.hw + 1.6, total = start * 2;
     for (let g = 0; g < n; g++) {
       const dog = h(10 + g) < 0.26;
-      const speed = dog ? 2.3 + h(20 + g) * 1.4 : (h(20 + g) < 0.12 ? 2.6 : 1.15 + h(30 + g) * 0.55);
+      const speed = dog ? 2.0 + h(20 + g) * 1.4 : (h(20 + g) < 0.1 ? 2.6 : 1.0 + h(30 + g) * 0.5);
       const tStart = t0 + g * 0.5;
       const u = (T - tStart) * speed;
       if (u < 0 || u > total + 3) continue;
@@ -275,7 +289,7 @@ export class WalkerCrowd {
   _spawnSide(i, sp, T) {
     const w = this._alloc(); if (!w) return;
     w.kind = sp.dog ? 'dog' : 'person'; w.type = sp.dog ? sp.breed : sp.type;
-    w.mode = 0; w.sideIdx = i; w.speed = sp.speed * (sp.dog ? 1.6 : 1); w.sdir = sp.sdir; w.latTarget = sp.lat;
+    w.mode = 0; w.sideIdx = i; w.speed = sp.speed * (sp.dog && sp.leash < 0 ? 1.6 : 1); w.sdir = sp.sdir; w.latTarget = sp.lat;
     w.idle = sp.speed === 0;
     let s = (sp.s0 + sp.sdir * sp.speed * T) % this.len; if (s < 0) s += this.len;
     const k = this._sampleIdx(s);
@@ -353,6 +367,7 @@ export class WalkerCrowd {
     }
     if (!threat || tBest > 1.7) return;
     if (w.state === S_RUN && w.panic > 0.5) return;
+    if (w.alert < 0.18 && w.kind === 'person') return; // walkman on, eyes on the comic book: never sees it coming
     const v = threat.velocity, sp = Math.hypot(v.x, v.z) || 1;
     w.threatX = v.x / sp; w.threatZ = v.z / sp;
     // dodge side: away from the car's line
@@ -463,11 +478,30 @@ export class WalkerCrowd {
         if (cnt > 0) { im.instanceMatrix.clearUpdateRanges(); im.instanceMatrix.addUpdateRange(0, cnt * 16); im.instanceMatrix.needsUpdate = true; }
       }
     }
+    this._renderLeashes();
     for (let b = 0; b < DOG_BREEDS; b++) {
       const o = this.dogIM[b], c = dogCount[b];
       const set = (im, cnt) => { im.count = cnt; im.visible = cnt > 0; if (cnt > 0) { im.instanceMatrix.clearUpdateRanges(); im.instanceMatrix.addUpdateRange(0, cnt * 16); im.instanceMatrix.needsUpdate = true; } };
       set(o.full, c); set(o.leg, c * 4); set(o.tail, c);
     }
+  }
+
+  _renderLeashes() {
+    const P = this.leashPos; let n = 0;
+    for (let i = 0; i < this.count; i++) {
+      const d = this.walkers[i];
+      if (d.kind !== 'dog' || d.sideIdx < 0 || d.free) continue;
+      const sp = this.side[d.sideIdx]; if (!sp || sp.leash < 0) continue;
+      const o = this.side[sp.leash].walker;
+      if (!o || o.free || (o.x - d.x) ** 2 + (o.z - d.z) ** 2 > 9) continue;
+      const Dd = dogDims(d.type), fy = Math.sin(d.yaw), fz = Math.cos(d.yaw);
+      const oy = Math.sin(o.yaw), oz = Math.cos(o.yaw);
+      // owner's right hand (character right = -X local) -> dog collar
+      P[n++] = o.x - oz * 0.27 + oy * 0.12; P[n++] = o.y + 0.86; P[n++] = o.z + oy * 0.27 + oz * 0.12;
+      P[n++] = d.x + fy * 0.3; P[n++] = d.y + Dd.bodyY + 0.12; P[n++] = d.z + fz * 0.3;
+    }
+    this.leash.geometry.setDrawRange(0, n / 3);
+    if (n) { this.leashAttr.clearUpdateRanges(); this.leashAttr.addUpdateRange(0, n); this.leashAttr.needsUpdate = true; }
   }
 
   /** Pelvis world transform of a walker (for spawning the matching ragdoll). */
@@ -548,6 +582,7 @@ export class WalkerCrowd {
     this.clear();
     this.scene.remove(this.group);
     for (const im of this._allIM) im.dispose(); // instance buffers only: geometries/material are shared caches
+    this.leash.geometry.dispose(); this.leashMat.dispose();
     this.group.clear();
     this._allIM.length = 0;
   }
