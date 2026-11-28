@@ -9,6 +9,7 @@ import { bus } from '../core/events.js';
 import { ScoreKeeper } from './scoring.js';
 import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
+import { args } from '../core/env.js';
 
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
@@ -18,7 +19,7 @@ export class DerbyMode extends Mode {
     if (td.type !== 'arena') td = getTrackDef('scrapbowl');
     this.trackDef = td;
     this.track = await buildTrack(td, this.ctx);
-    this.timeLimit = this.def.timeLimit || 180;
+    this.timeLimit = this.def.timeLimit || (args().derbyTime ? parseFloat(args().derbyTime) : 180); // --derbyTime=<s> for tests
     this.spawnCars(this.track.spawnPoints);
     this.stats = new Map();
     for (const car of this.cars.values()) this.stats.set(car.id, { survival: 0, outAt: null, outOrder: 0 });

@@ -365,7 +365,7 @@ export class Mode {
   /** Transient big text via UI ('ui:message'). */
   flash(text, sub = undefined, style = 'big', ms = 1500) {
     if (this.isAttract) return;
-    bus.emit('ui:message', { text, sub, style, ms });
+    bus.emit('ui:message', sub ? { text, sub, style, ms } : { text, style, ms });
   }
   /** Persistent HUD message (getHudState().message) for `seconds`. */
   setMessage(text, seconds = 2) { this.message = text; this._messageUntil = this.time + seconds; }
