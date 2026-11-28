@@ -409,7 +409,9 @@ export class AIDriver {
   _plan(me, v, autopilot) {
     const rl = this.rl, n = rl.n, sqrtR = rl.sqrtR, lc = rl.lcurv, dl = rl.dl, segF = this.segF, segLen = rl.segLen, vcv = rl.vcurv;
     const rb = this._rb;
-    const aLat = this.aLat * this.gripScale * this.cornerFrac * (1 + rb) * (autopilot ? 0.92 : 1);
+    // first ~12 s: whole field bunched up -> a bit of first-corner caution (no permanent pileups)
+    const early = (this.mode?.elapsed ?? this.time) < 12 ? 0.92 : 1;
+    const aLat = this.aLat * this.gripScale * this.cornerFrac * (1 + rb) * (autopilot ? 0.92 : 1) * early;
     const aBr = Math.max(2.5, this.aBrake * this.brakeFrac);
     const horizon = Math.min(rl.length * 0.5, v * v / (2 * aBr) + v * 0.5 + 25);
     const nitroH = v * 2.2 + 30;
