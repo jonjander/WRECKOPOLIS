@@ -278,6 +278,45 @@ const tests = [
     assert(B.s.options.laps === 9 && A.s.v === B.s.v, 'converged v=' + A.s.v + '/' + B.s.v);
   }],
 
+  ['chaos: 6 peers, 15% loss, 120 ms jitter, random kills/rejoins/partitions through a tournament', async () => {
+    const { w, peers } = await lobbyOf(6, { loss: 0.15, jitter: 120, seed: +(process.env.CHAOS_SEED || 99) });
+    let rnd = 12345 + +(process.env.CHAOS_SEED || 0); const r = () => { rnd = (rnd * 1103515245 + 12345) & 0x7fffffff; return rnd / 0x7fffffff; };
+    const leader = () => w.peers.find((p) => p.s && p.session.isLeader && p.s.players[p.id]);
+    leader().session.startTournament({ tournamentLength: 3 });
+    const pool = new Map(peers.map((p) => [p.id, p]));
+    const stats = { kills: 0, rejoins: 0, partitions: 0, leaders: new Set() };
+    for (let round = 0; round < 14; round++) {
+      w.run(6000);
+      const alive = w.peers;
+      const x = r();
+      if ((round === 2 || round === 7) && alive.length > 2) { const v = leader(); w.kill(v); stats.kills++; pool.delete(v.id); pool.set('dead:' + v.id, v); } // leader crash
+      else if (x < 0.3 && alive.length > 2) { const v = alive[Math.floor(r() * alive.length)]; w.kill(v); stats.kills++; pool.delete(v.id); pool.set('dead:' + v.id, v); }
+      else if (x < 0.55) { const dead = [...pool.keys()].filter((k) => k.startsWith('dead:')); if (dead.length) { const k = dead[0]; const old = pool.get(k); pool.delete(k); const n = w.add(old.addr, old.id, old.name); n.join(w.peers[0].addr); pool.set(n.id, n); stats.rejoins++; } }
+      else if (x < 0.7 && alive.length > 2) { w.net.block(alive[0].addr, alive[1].addr); stats.partitions++; }
+      else w.net.heal();
+      const L = leader();
+      if (L) stats.leaders.add(L.id + ':' + L.s.eventIndex + ':' + L.s.phase);
+      if (L && L.s.phase === 'running' && r() < 0.5) L.session.reportFinished();
+      for (const p of w.peers) if (p.s && p.s.phase === 'running' && r() < 0.3) p.session.reportResult({ playerId: p.id, rank: 1, time: 50 + r() * 20 });
+    }
+    w.net.heal();
+    w.run(15000);
+    // allow in-flight transitions (lossy links) to land
+    for (let k = 0; k < 5 && new Set(w.peers.filter((p) => p.s).map((p) => p.s.phase + p.s.leaderId)).size > 1; k++) w.run(1000);
+    const live = w.peers.filter((p) => p.s && p.s.players[p.id]);
+    assert(live.length >= 2, 'some peers alive');
+    const lids = new Set(live.map((p) => p.s.leaderId));
+    assert(lids.size === 1, 'one leader: ' + [...lids]);
+    const phases = new Set(live.map((p) => p.s.phase));
+    if (phases.size > 1 && process.env.CHAOS_DEBUG) for (const p of live) console.log('   ', p.id, 'lid', p.s.leaderId, p.s.phase, 'v', p.s.v, 'sid', p.s.id, 'conn', p.node.core.connectedPeerIds().join(','), 'ja', p.session.joinedAt, 'lastState', p.session._lastStateAt, 'now', p.netApi.time());
+    assert(phases.size === 1 || (phases.size === 2 && phases.has('countdown') && phases.has('running')), 'same phase: ' + [...phases]);
+    const L = leader();
+    // and the session can still finish/advance from here
+    for (let k = 0; k < 6 && L.s.phase !== 'lobby'; k++) { if (L.s.phase === 'running') L.session.reportFinished(); w.run(TIMING.resultsMs + 6000); if (L.s.phase === 'podium') w.run(TIMING.podiumMs + 1000); }
+    assert(['lobby', 'loading', 'countdown', 'running', 'results'].includes(L.s.phase), 'progressing: ' + L.s.phase);
+    console.log(`       (kills=${stats.kills} rejoins=${stats.rejoins} partitions=${stats.partitions}; leader:event:phase samples=${[...stats.leaders].join(' ')})`);
+  }],
+
   ['room full + chat', async () => {
     const w = new World();
     const H = w.add('H', 'host', 'Hosty'); await H.host();
