@@ -1006,6 +1006,9 @@ export class AIDriver {
   }
 
   // ------------------------------------------------------------------ derby
+  /** Knocked-out (wrecked / driver ejected / mode says out) cars are no longer derby targets. */
+  _isOut(o) { return o.wrecked || o.driverEjected || !!this.mode?.carState?.get?.(o.id)?.out; }
+
   _derby(dt, world, me) {
     const car = this.car, c = car.controls, rl = this.rl, P = this.personality;
     this._targetDist = Infinity;
@@ -1015,11 +1018,11 @@ export class AIDriver {
     const v = car.speed;
     // (re)select target
     this._targetT -= dt;
-    if (this._targetT <= 0 || !this._target || this._target.wrecked) {
+    if (this._targetT <= 0 || !this._target || this._isOut(this._target)) {
       this._targetT = 0.6 + this.rng.next() * 0.6;
       let best = null, bestScore = Infinity;
       if (cars) for (const o of cars.values()) {
-        if (o === car || !o || o.wrecked) continue;
+        if (o === car || !o || this._isOut(o)) continue;
         const e = carState(o, rl, stamp);
         const dx = e.x - me.x, dz = e.z - me.z;
         const dist = Math.hypot(dx, dz);

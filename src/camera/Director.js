@@ -146,6 +146,7 @@ export class Director {
       if (c.airborne && !c.wrecked) s += 3.5;
       const hp = Number.isFinite(c.health) ? c.health : 1;
       if (c.wrecked) s -= 1.5; else if (hp < 0.3) s += 1.2;
+      if (c.driverEjected) s -= 1.5; // driverless husk (the ragdoll gets its own shot via the ejection event)
       if (c.nitroActive) s += 0.6;
       // battles: nearby fast cars
       let best = Infinity;
