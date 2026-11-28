@@ -288,6 +288,28 @@ export class LifeSystem {
         this.emitters.push({ kind: vents ? 0 : 1, x, y: gy(x, z) + (vents ? 0.05 : 0.15), z, acc: 0, ang: rng.next() * 6.28, phase: rng.next() * 6 });
       }
     }
+    // waving flag poles at every corner apex (outer side) + a few along the lap: colour + motion at the braking points
+    this.flags = [];
+    if (!T.isArena && T.path && T.rights) {
+      const S = T.path.samples, n = S.length;
+      const apex = [];
+      for (let i = 0; i < n; i++) {
+        const c = S[i].curvature; if (c < 0.014) continue;
+        let isMax = true; for (let k = -12; k <= 12; k++) if (S[(i + k + n) % n].curvature > c) { isMax = false; break; }
+        if (isMax && (!apex.length || i - apex[apex.length - 1] > 20)) apex.push(i);
+      }
+      const spots = [];
+      for (const i of apex) { const outer = S[i].curvatureSigned > 0 ? -1 : 1; for (const k of [-16, -4, 8, 20]) spots.push([(i + k + n) % n, outer]); }
+      for (let i = 0; i < n; i += Math.max(60, Math.floor(n / 10))) spots.push([i, rng.next() < 0.5 ? 1 : -1]);
+      for (const [i, sg] of spots) {
+        const s = S[i], r0 = T.rights[i];
+        // mounted in the barrier line (cars can't drive through the pole; buildings sit right behind it downtown)
+        const bo = T.barrierOffset ? (sg > 0 ? T.barrierOffset.R[i] : T.barrierOffset.L[i]) : 0;
+        const off = bo > T.hw ? bo : T.hw + (T.sw || 3);
+        const x = s.position.x + r0.x * sg * off, z = s.position.z + r0.z * sg * off;
+        this.flags.push({ x, y: gy(x, z), z, yaw: Math.atan2(-s.tangent.x, -s.tangent.z) - Math.PI / 2, c: this.flags.length });
+      }
+    }
     this.maxPuffs = this.emitters.length ? (this.ctx.quality === 'low' ? 160 : 420) : 0;
     this._buildMeshes();
   }
@@ -319,6 +341,43 @@ export class LifeSystem {
       this.birdMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.birdMesh.frustumCulled = false; this.birdMesh.name = 'life:birds';
       group.add(this.birdMesh);
+    }
+    if (this.flags && this.flags.length) {
+      const n = this.flags.length;
+      const COLS = [0xff2a4a, 0xffd21a, 0x1e7bff, 0x22c55e, 0xff6ad5, 0xff8a1a, 0x16d0c8, 0xffffff];
+      this.poleGeo = new THREE.CylinderGeometry(0.06, 0.09, 7.2, 6); this.poleGeo.translate(0, 3.6, 0);
+      this.poleMat = new THREE.MeshLambertMaterial({ color: 0xe8e8ee });
+      this.poleMesh = new THREE.InstancedMesh(this.poleGeo, this.poleMat, n);
+      this.flagGeo = new THREE.PlaneGeometry(2.1, 1.25, 10, 1); this.flagGeo.translate(1.05, 6.45, 0);
+      this.flagMat = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+      this.flagMat.userData.uTime = { value: 0 };
+      this.flagMat.onBeforeCompile = (sh) => {
+        sh.uniforms.uTime = this.flagMat.userData.uTime;
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
+          .replace('#include <begin_vertex>', `#include <begin_vertex>
+            float fx = clamp(position.x / 2.1, 0.0, 1.0);
+            #ifdef USE_INSTANCING
+              float ph = instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.23;
+            #else
+              float ph = 0.0;
+            #endif
+            transformed.z += sin(uTime * 7.0 - position.x * 2.4 + ph) * 0.22 * fx;
+            transformed.y -= fx * fx * 0.12 * (1.0 + 0.5 * sin(uTime * 3.0 + ph));`);
+      };
+      this.flagMat.customProgramCacheKey = () => 'wreck-flag';
+      this.flagMesh = new THREE.InstancedMesh(this.flagGeo, this.flagMat, n);
+      const col = new THREE.Color();
+      for (let i = 0; i < n; i++) {
+        const f = this.flags[i];
+        _q.setFromEuler(_e.set(0, f.yaw, 0)); _s.set(1, 1, 1);
+        _m4.compose(_v.set(f.x, f.y, f.z), _q, _s);
+        this.poleMesh.setMatrixAt(i, _m4); this.flagMesh.setMatrixAt(i, _m4);
+        this.flagMesh.setColorAt(i, col.setHex(COLS[f.c % COLS.length]));
+      }
+      this.poleMesh.castShadow = true; this.flagMesh.castShadow = true;
+      this.poleMesh.name = 'life:poles'; this.flagMesh.name = 'life:flags';
+      this.poleMesh.computeBoundingSphere(); this.flagMesh.computeBoundingSphere();
+      group.add(this.poleMesh, this.flagMesh);
     }
     if (this.maxPuffs) {
       const base = new THREE.PlaneGeometry(1, 1);
@@ -373,6 +432,7 @@ export class LifeSystem {
     dt = Math.min(dt, 0.05);
     this.time += dt;
     if (this.birdMat) this.birdMat.userData.uTime.value = this.time % 1000;
+    if (this.flagMat) this.flagMat.userData.uTime.value = this.time % 1000;
     const cam = camera ? camera.position : null;
     // gather car positions once (no allocation: reuse array)
     const cl = this._carList || (this._carList = []);
@@ -584,6 +644,8 @@ export class LifeSystem {
     this._pedBase?.dispose(); this.pedGeo?.dispose(); this.pedMat?.dispose();
     this.birdGeo?.dispose(); this.birdMat?.dispose(); this.birdMesh?.dispose?.();
     if (this.puffMesh) this.puffMesh.parent?.remove(this.puffMesh);
+    for (const m of [this.poleMesh, this.flagMesh]) if (m) { m.parent?.remove(m); m.dispose?.(); }
+    this.poleGeo?.dispose(); this.poleMat?.dispose(); this.flagGeo?.dispose(); this.flagMat?.dispose();
     this._puffBase?.dispose(); this.puffGeo?.dispose(); this.puffMat?.dispose(); this.puffs = [];
     this.peds = []; this.birds = []; this.flocks = [];
   }
