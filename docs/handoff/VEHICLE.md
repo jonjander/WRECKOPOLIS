@@ -29,7 +29,9 @@ races on downtown/suburbs with 20 cars and a derby run at ~58-60 FPS, no console
   barrel rolls** (leveling backs off). `car.airSpin` and the `car:land` payload carry the rotation done in the air (see events).
   `airTime`, air tricks and air nitro only count free flight (a car tumbling along on its roof is not "in the air").
 - **Flip recovery**: on its side & slow → auto-rights after 0.9 s; upside down/stuck 2.5 s → `car.needsRespawn = true` (not for wrecks).
-- **Nitro**: 4 s full burn, tapered thrust, less drag; rear lateral grip ×0.72 and lighter/weaker front while boosting. Refill: drifting,
+- **FIX-HANDLING (owner play-test) supersedes parts of this file**: light props are one-way (dominance), quicker/tighter steering,
+  nitro keeps grip, blasts lift ≤ 2 m and do 2 % damage — see `docs/handoff/FIX-HANDLING.md`.
+- **Nitro**: 4 s full burn, tapered thrust, less drag; (since FIX-HANDLING) front lateral grip ×1.06, rear ×0.93 while boosting. Refill: drifting,
   airtime, damage dealt to other cars, `prop:broken` (`e.nitro` × 2.5, WORLD values), `addNitro()`.
 - **Damage**: one contact-force router per physics world. Severity = the car's own collision Δv (measured minus own forces & gravity) →
   includes the mass ratio (a van hitting a hatch hurts the hatch more); × hardness (`MATERIAL_HARDNESS`, or collider `userData.hardness`

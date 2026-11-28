@@ -49,6 +49,19 @@ const WHEEL_I = 1.1;              // wheel+brake inertia (kg m^2)
 const NITRO_BURN = 1 / 4.0;       // full tank lasts 4 s
 const WRECK_FUSE = 1.5;           // s from wreck to explosion
 const EXPLOSION_FORCE = 24, EXPLOSION_RADIUS = 10;
+// FIX-HANDLING tuning knobs
+const PROP_THUD = 0.22;            // speed fraction lost per (light prop mass / car mass)
+const STEER_PEAK_MARGIN = 1.6;     // speed-sensitive lock: kinematic angle + this × tire slipPeak (was 1.2)
+const STEER_REF_K = 3.0;           // lock halves at steerSpeedRef × this (was 2.2)
+const STEER_RATE = 7.0;            // rad/s steering rack speed (was 4.5)
+const CS_DEADZONE = 0.07;          // rad of slide before the countersteer assist kicks in (was 0: it fought normal grip cornering)
+const FRONT_LAT = 1.1;             // front lateral grip multiplier (turn-in)
+const LAT_GRIP_BOOST = 0.25;       // extra lateral grip (both axles) from ~30 km/h, full at ~100 km/h
+const BLAST_MAX_LIFT = 2.0;        // m: an explosion lifts a car at most this high above the ground (owner request)
+const BLAST_MAX_SHOVE = 4.5;       // m/s: max horizontal Δv from a blast
+const BLAST_DAMAGE_FRACTION = 0.02; // blast damage = 2 % of the old curve (owner request)
+const BLAST_RAY_GROUPS = groups(G.WHEELRAY, G.STATIC);
+const SWEEP_GROUPS = groups(G.CAR, G.PROP);
 // wheels ride on static geometry AND on other cars (cars can climb/land on each other); our car colliders opt in to wheel rays
 const WHEEL_GROUPS = groups(G.WHEELRAY, G.STATIC | G.PROP | G.CAR);
 const CAR_GROUPS = groups(G.CAR, G.STATIC | G.CAR | G.PROP | G.RAGDOLL | G.TRIGGER | G.WHEELRAY);
@@ -203,6 +216,17 @@ export class Car {
       .setTranslation(0, bodyBottom + lowerH + cabH / 2, cab.z)) : null;
     this._myHandles = [this.collider.handle, this.cabinCollider ? this.cabinCollider.handle : -1];
     this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    // swept-body query for light props (FIX-HANDLING): a box over the whole body, 0.8 m longer to cover one step of travel.
+    // Rapier's contact-force events miss many dominance contacts, so this is what reliably knocks/breaks/scores light props.
+    this._sweepY = bodyBottom + this.halfExtents.y;
+    this._sweepShape = new RAPIER.Cuboid(this.halfExtents.x + 0.08, this.halfExtents.y, this.halfExtents.z + 0.4);
+    this._sweepPos = { x: 0, y: 0, z: 0 };
+    this._sweepCb = (col) => {
+      const ud = this.ctx.physics.userData.get(col.handle);
+      const p = ud && ud.kind === 'prop' ? ud.ref : null;
+      if (p && p.light && !p.popped && p.sys) { p.sys.carHit(p, this); this._propThud(p); }
+      return true;
+    };
 
     // ---- wheels ----
     const hw = d.track / 2, hl = d.wheelbase / 2;
@@ -249,6 +273,8 @@ export class Car {
     this._landPending = false; this._airVel = new THREE.Vector3(); this._groundN = new THREE.Vector3(0, 1, 0);
     this._contacts = [0, 1, 2, 3].map(() => ({ mine: -1, other: -1, ud: null, force: 0 }));
     this._nContacts = 0;
+    this._thudMass = 0;   // kg of light props smacked since the last step (Car._propThud)
+    this._restH = 0.45;   // CoM height above the ground at rest (measured while all 4 wheels touch; blast lift cap)
     this._scrapeTarget = 0; this._scrapeEvtT = 0; this._impactEvtT = 0;
     this._lastAttackerT = 0;
     this._detachedMask = 0;
@@ -407,6 +433,12 @@ export class Car {
     const imp = this._imp.set(0, 0, 0), tq = this._tq.set(0, 0, 0);
     // velocity history (for pre-impact velocity used by ejection)
     this._velHist[this._velHistI].copy(vel); this._velHistI = (this._velHistI + 1) % this._velHist.length;
+    // light props in our path this step (box shifted 0.4 m toward the direction of travel)
+    if (speedAbs > 4) {
+      const s = speed >= 0 ? 0.4 : -0.4, sp = this._sweepPos, sy = this._sweepY;
+      sp.x = this._pos.x + up.x * sy + fwd.x * s; sp.y = this._pos.y + up.y * sy + fwd.y * s; sp.z = this._pos.z + up.z * sy + fwd.z * s;
+      try { this.ctx.physics.world.intersectionsWithShape(sp, this._q, this._sweepShape, this._sweepCb, undefined, SWEEP_GROUPS, undefined, b); } catch { /* query unsupported */ }
+    }
 
     // ---------------- controls / gear selection ----------------
     const c = this.controls, alive = !this.wrecked;
@@ -453,16 +485,19 @@ export class Car {
     this.driftAngle = grounded && speed > 0 ? beta : 0;
     // speed-sensitive lock: kinematic angle for the grip-limited radius + about the tire's peak slip (never far past the peak)
     const vv2 = Math.max(speedAbs * speedAbs, 1);
-    const limK = Math.atan(spec.dims.wheelbase * T.grip * g / vv2) + T.slipPeak * 1.2;
-    const lim = Math.min(T.maxSteer, limK, T.maxSteer / (1 + speedAbs / (T.steerSpeedRef * 2.2)));
+    const latBoost = 1 + LAT_GRIP_BOOST * clamp((speedAbs - 8) / 20, 0, 1);
+    const limK = Math.atan(spec.dims.wheelbase * T.grip * latBoost * g / vv2) + T.slipPeak * STEER_PEAK_MARGIN;
+    const lim = Math.min(T.maxSteer, limK, T.maxSteer / (1 + speedAbs / (T.steerSpeedRef * STEER_REF_K)));
     let target = steerIn * Math.max(lim, 0.09);
-    if (grounded && speed > 3 && this.gear > 0) target += clamp(beta * T.csAssist, -T.maxSteer * 0.7, T.maxSteer * 0.7);
+    // countersteer assist only once the car is really sliding (inside the deadzone it just fought normal grip cornering)
+    const betaEx = beta > CS_DEADZONE ? beta - CS_DEADZONE : beta < -CS_DEADZONE ? beta + CS_DEADZONE : 0;
+    if (grounded && speed > 3 && this.gear > 0) target += clamp(betaEx * T.csAssist, -T.maxSteer * 0.7, T.maxSteer * 0.7);
     if (this._steerPull !== 0 && speedAbs > 2) {
       this._wobbleT += dt * (2 + speedAbs * 0.25);
       target += this._steerPull * (0.6 + 0.4 * Math.sin(this._wobbleT)) * Math.min(1, speedAbs / 15);
     }
     target = clamp(target, -T.maxSteer, T.maxSteer);
-    const sRate = 4.5 * dt;
+    const sRate = STEER_RATE * dt;
     this._steerAngle += clamp(target - this._steerAngle, -sRate, sRate);
     const steerAngle = this._steerAngle;
 
@@ -501,11 +536,14 @@ export class Car {
       const surf = SURFACES[wh.surface] || SURFACES.asphalt;
       let mu = T.grip * surf.grip * (rear ? T.gripRear : 1) * gripMul;
       let Fz = Math.min(wh.load, 3 * wh.staticLoad);
-      let latMul = 1;
-      if (nitroOn) { if (wh.front) { Fz *= 0.85; latMul *= 0.9; } else latMul *= 0.72; }
+      // arcade lateral grip boost that grows with speed (tighter lines at 100-150 km/h), a bit more on the front axle
+      let latMul = (wh.front ? FRONT_LAT : 1) * latBoost;
+      // nitro (FIX-HANDLING): the car stays planted and steerable on boost — front bites a little harder, the rear is only a
+      // touch looser for fun (was: front load ×0.85 / grip ×0.9 and rear grip ×0.72 = heavy understeer, then snap)
+      if (nitroOn) { if (wh.front) latMul *= 1.06; else latMul *= 0.93; }
       if (hand && rear) latMul *= 0.85;
-      // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides)
-      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
+      // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides; halved on nitro)
+      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
       // lift-off oversteer on FWD: off throttle while turning lightens the rear
       if (rear && T.drive === 'FWD') latMul *= 1 - 0.15 * (1 - driveIn) * Math.abs(steerIn) * clamp((speedAbs - 10) / 15, 0, 1);
       // ---- wheel spin (implicit in the grip regime, explicit when sliding) ----
@@ -587,6 +625,15 @@ export class Car {
       }
     }
 
+    if (nContact === 4) this._restH += (hcSum / 4 - this._restH) * 0.05;
+    // light props smacked last step: a small "thud" straight along the velocity (heading and line unchanged):
+    // ~2 % of speed for a 110 kg lamp post on a 1.3 t car, ~0.1 % for a cone; capped at 6 % per step
+    if (this._thudMass > 0) {
+      const frac = Math.min(0.06, (this._thudMass / m) * PROP_THUD);
+      imp.x -= vel.x * frac * m; imp.z -= vel.z * frac * m;
+      this._thudMass = 0;
+    }
+
     // ---------------- aero / nitro / downforce ----------------
     const vv = vel.length();
     const dragK = T.dragK * (nitroOn ? 1 / (T.nitroTop * T.nitroTop) : 1) * (this.wrecked ? 1.5 : 1);
@@ -599,7 +646,7 @@ export class Car {
       const sp = Math.max(0, speed) / vTopB;
       const taper = Math.max(0.15, 1 - sp * sp);
       imp.addScaledVector(dir, m * T.nitroAccel * taper * (grounded ? 1 : 0.55) * dt);
-      if (grounded) tq.addScaledVector(right, -m * 0.5 * dt); // squat: nose lifts a touch (visual + lighter front)
+      // (FIX-HANDLING: no more nose-lift torque — it unloaded the front and made boosting understeer)
     }
 
     // ---------------- assists ----------------
@@ -608,8 +655,10 @@ export class Car {
     if (grounded) {
       // yaw: base damping + extra resistance to yaw that grows an already big slide (anti spin-out for keyboard players)
       const yawRate = w.dot(up);
-      let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1);
       const ba = Math.abs(beta);
+      // (FIX-HANDLING) base damping is halved while the car is gripping (it resisted every turn-in = understeer) and comes
+      // back in full as a slide develops
+      let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1) * (0.5 + 0.5 * clamp(ba / 0.18, 0, 1));
       if (!hand && ba > 0.3 && yawRate * beta > 0) damp += (ba - 0.3) * 14;
       tq.addScaledVector(up, -I.y * damp * yawRate * dt);
       // rotation assist: steering at speed adds a yaw torque so the car rotates into slides (FlatOut-style)
@@ -804,6 +853,12 @@ export class Car {
   // =====================================================================================================================
   /** Called by the router during physics.step for every contact-force event on one of our colliders. */
   _onContact(myHandle, otherHandle, otherUd, force) {
+    // light props (dominance -1, see world/props.js LIGHT_PROP_MAX) and loose debris can't push the car: they are not
+    // impacts/scrapes at all — light props just give a small along-velocity thud (once per prop)
+    if (otherUd && (otherUd.kind === 'debris' || (otherUd.kind === 'prop' && otherUd.ref && otherUd.ref.light))) {
+      if (otherUd.kind === 'prop') this._propThud(otherUd.ref);
+      return;
+    }
     const cs = this._contacts;
     for (let i = 0; i < this._nContacts; i++) {
       if (cs[i].other === otherHandle) { if (force > cs[i].force) { cs[i].force = force; cs[i].mine = myHandle; } return; }
@@ -815,6 +870,14 @@ export class Car {
       let k = 0; for (let i = 1; i < cs.length; i++) if (cs[i].force < cs[k].force) k = i;
       if (force > cs[k].force) { const r = cs[k]; r.mine = myHandle; r.other = otherHandle; r.ud = otherUd || DEFAULT_UD; r.force = force; }
     }
+  }
+
+  /** A light prop was smacked: queue a small speed loss along the velocity (no deflection, no yaw). Once per prop per car. */
+  _propThud(p) {
+    if (!this.isLocal || p._thudBy === this) return;
+    p._thudBy = this;
+    const pm = p.type && p.type.mass;
+    if (pm > 0) this._thudMass += pm;
   }
 
   /** After physics.step: capture transform for interpolation, resolve impacts. */
@@ -1210,18 +1273,29 @@ export class Car {
     if (hl > 0.05 && !self) dir.multiplyScalar(1 / hl); else dir.set(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
     const dvMag = dv0 * (self ? 0.55 : fall);
     const upK = self ? 1.0 : 0.85 + Math.random() * 0.25;
-    const impv = _v3.copy(dir).multiplyScalar(self ? 0.25 : 0.75).addScaledVector(_worldUp, upK).normalize().multiplyScalar(m * dvMag);
-    // hit point below and on the blast side of the CoM -> the car tumbles away from the blast
-    const pt = { x: cm.x - dir.x * 0.5, y: cm.y - 0.25, z: cm.z - dir.z * 0.5 };
-    b.applyImpulseAtPoint(impv, pt, true);
+    // (FIX-HANDLING, owner request) a blast lifts a car at most BLAST_MAX_LIFT m above the ground and shoves it modestly
+    // sideways; the impulse goes through the CoM with only a small random wobble, so blasts no longer flip/tumble cars.
+    // Before: barrel at the car ≈ 11 m/s up (≈ 5 m), wreck explosion ≈ 19 m/s up (≈ 15 m) + a tumbling torque.
+    const g = -this.ctx.physics.gravityY;
+    let h = 0; // height of the car above its resting ride height
+    if (!this.wheels.some((w) => w.contact)) {
+      try {
+        const hit = this.ctx.physics.world.castRay(new RAPIER.Ray({ x: cm.x, y: cm.y, z: cm.z }, { x: 0, y: -1, z: 0 }), 30, true, undefined, BLAST_RAY_GROUPS, undefined, b);
+        h = hit ? Math.max(0, (hit.timeOfImpact ?? hit.toi) - this._restH) : 30;
+      } catch { h = 0; }
+    }
+    const lv = b.linvel();
+    const vyMax = Math.sqrt(Math.max(0, 2 * g * (BLAST_MAX_LIFT - h)));
+    const dvUp = clamp(Math.min(dvMag * upK * 0.8, vyMax - Math.max(0, lv.y)), 0, vyMax);
+    const dvSide = Math.min(dvMag * (self ? 0.2 : 0.6), BLAST_MAX_SHOVE);
+    b.applyImpulse({ x: dir.x * dvSide * m, y: dvUp * m, z: dir.z * dvSide * m }, true);
     const I = this.tune.inertiaVec;
-    const spin = dvMag * 0.12;
-    b.applyTorqueImpulse({ x: (Math.random() - 0.5) * I.x * spin, y: (Math.random() - 0.5) * I.y * spin, z: (Math.random() - 0.5) * I.z * spin }, true);
+    const spin = Math.min(dvMag, 14) * 0.03;
+    b.applyTorqueImpulse({ x: (Math.random() - 0.5) * I.x * spin, y: (Math.random() - 0.5) * I.y * spin * 2, z: (Math.random() - 0.5) * I.z * spin }, true);
     this._ignoreDv = 2;
-    if (fall > 0.25 || self) this._chaosT = Math.max(this._chaosT, 1.8);
     if (self) return;
     const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
-    let dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1) * (this.ctx.blastDamageScale ?? 1);
+    let dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1) * (this.ctx.blastDamageScale ?? 1) * BLAST_DAMAGE_FRACTION;
     // one blast never wrecks a healthy car on its own (cars still fly): stops a wreck -> car explosion -> wreck runaway
     // through a whole pack (7 wrecks in 30 s on docks); protected player cars take even less
     dmg = Math.min(dmg, this.damageTakenScale < 1 ? 0.22 : 0.45);
@@ -1233,8 +1307,8 @@ export class Car {
     const lp = _v6.set(dl.x * this.halfExtents.x, 0.2, dl.z * this.halfExtents.z);
     const push = _v7.copy(dl).negate();
     this._preImpactVel.set(0, 0, 0);
-    this._damage(dmg, zone, lp, push, src, Math.min(1.5, fall * 1.2));
-    if (fall > 0.35) this._shatter(zone);
+    this._damage(dmg, zone, lp, push, src, Math.min(0.6, fall * 0.5));
+    if (fall > 0.6) this._shatter(zone);
   }
 
   // =====================================================================================================================
