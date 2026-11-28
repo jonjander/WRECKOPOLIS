@@ -1,0 +1,150 @@
+// Input: keyboard + gamepads (standard mapping). Provides analog drive input and
+// edge-triggered actions. Call input.update() once per rendered frame (Game does this).
+//
+// Drive controls (keyboard):  W/Up throttle, S/Down brake+reverse, A/D or Left/Right steer,
+//   Space handbrake, Shift or N nitro, R reset/respawn, C camera, B or Q look back,
+//   E eject/launch driver (stunts), Esc pause, Enter confirm, Tab scoreboard.
+// Gamepad: RT throttle, LT brake, left stick steer, A nitro, X handbrake, B look back,
+//   Y reset, RB eject, Back/View camera, Start pause, LB/RB also used in menus.
+
+const KEYMAP = {
+  throttle: ['KeyW', 'ArrowUp'],
+  brake: ['KeyS', 'ArrowDown'],
+  left: ['KeyA', 'ArrowLeft'],
+  right: ['KeyD', 'ArrowRight'],
+  handbrake: ['Space'],
+  nitro: ['ShiftLeft', 'ShiftRight', 'KeyN'],
+  reset: ['KeyR'],
+  camera: ['KeyC'],
+  lookBack: ['KeyB', 'KeyQ'],
+  eject: ['KeyE'],
+  pause: ['Escape', 'KeyP'],
+  confirm: ['Enter', 'NumpadEnter', 'Space'],
+  back: ['Escape', 'Backspace'],
+  up: ['ArrowUp', 'KeyW'],
+  down: ['ArrowDown', 'KeyS'],
+  menuLeft: ['ArrowLeft', 'KeyA'],
+  menuRight: ['ArrowRight', 'KeyD'],
+  scoreboard: ['Tab'],
+  fullscreen: ['F11'],
+  debug: ['F3'],
+  chat: ['KeyT'],
+};
+
+// Standard gamepad button indices
+const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, BACK: 8, START: 9, LS: 10, RS: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
+const PADMAP = {
+  nitro: [PAD.A], handbrake: [PAD.X], lookBack: [PAD.B], reset: [PAD.Y], eject: [PAD.RB],
+  camera: [PAD.BACK], pause: [PAD.START], confirm: [PAD.A], back: [PAD.B],
+  up: [PAD.UP], down: [PAD.DOWN], menuLeft: [PAD.LEFT, PAD.LB], menuRight: [PAD.RIGHT, PAD.RB], scoreboard: [PAD.BACK],
+};
+
+class Input {
+  constructor() {
+    this.keys = new Set();
+    this.prevActions = new Set();
+    this.actions = new Set();
+    this.padState = { lx: 0, ly: 0, lt: 0, rt: 0, buttons: [] };
+    this.usingPad = false;
+    this.enabled = true;       // set false while a text field is focused
+    this._steerSmooth = 0;
+    this.lastActivity = performance.now();
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return; // let text fields work
+      if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      this.keys.add(e.code);
+      this.usingPad = false;
+      this.lastActivity = performance.now();
+    });
+    window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
+    window.addEventListener('blur', () => this.keys.clear());
+  }
+
+  _readPad() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const st = { lx: 0, ly: 0, lt: 0, rt: 0, buttons: [] };
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      const dz = (v) => (Math.abs(v) < 0.12 ? 0 : (v - Math.sign(v) * 0.12) / 0.88);
+      st.lx = st.lx || dz(p.axes[0] || 0);
+      st.ly = st.ly || dz(p.axes[1] || 0);
+      const b = p.buttons;
+      st.lt = Math.max(st.lt, b[PAD.LT] ? b[PAD.LT].value : 0);
+      st.rt = Math.max(st.rt, b[PAD.RT] ? b[PAD.RT].value : 0);
+      for (let i = 0; i < b.length; i++) st.buttons[i] = st.buttons[i] || b[i].pressed;
+      if (b.some((x) => x.pressed) || Math.abs(st.lx) > 0.3) { this.usingPad = true; this.lastActivity = performance.now(); }
+    }
+    this.padState = st;
+  }
+
+  /** Call once per frame. */
+  update() {
+    this._readPad();
+    this.prevActions = this.actions;
+    this.actions = new Set();
+    if (!this.enabled) return;
+    for (const [action, codes] of Object.entries(KEYMAP)) {
+      if (codes.some((c) => this.keys.has(c))) this.actions.add(action);
+    }
+    for (const [action, btns] of Object.entries(PADMAP)) {
+      if (btns.some((i) => this.padState.buttons[i])) this.actions.add(action);
+    }
+    // stick as menu nav
+    if (this.padState.ly < -0.6) this.actions.add('up');
+    if (this.padState.ly > 0.6) this.actions.add('down');
+    if (this.padState.lx < -0.6) this.actions.add('menuLeft');
+    if (this.padState.lx > 0.6) this.actions.add('menuRight');
+  }
+
+  held(action) { return this.actions.has(action); }
+  pressed(action) { return this.actions.has(action) && !this.prevActions.has(action); }
+  released(action) { return !this.actions.has(action) && this.prevActions.has(action); }
+
+  /**
+   * Analog driving input for the local player.
+   * @returns {{throttle:number, brake:number, steer:number, handbrake:boolean, nitro:boolean, reset:boolean, lookBack:boolean, eject:boolean, ejectHeld:boolean, aimUp:number}}
+   */
+  getDriveInput(dt = 1 / 60) {
+    if (!this.enabled) return { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false, reset: false, lookBack: false, eject: false, ejectHeld: false, aimUp: 0 };
+    const k = (a) => KEYMAP[a].some((c) => this.keys.has(c));
+    const p = this.padState;
+    let throttle = k('throttle') ? 1 : 0;
+    let brake = k('brake') ? 1 : 0;
+    throttle = Math.max(throttle, p.rt);
+    brake = Math.max(brake, p.lt);
+    // keyboard steering is smoothed so it is not twitchy; pad is direct
+    const keySteer = (k('right') ? 1 : 0) - (k('left') ? 1 : 0);
+    if (keySteer !== 0 || Math.abs(p.lx) < 0.01) {
+      const target = keySteer;
+      const rate = target === 0 ? 7 : (Math.sign(target) !== Math.sign(this._steerSmooth) ? 9 : 4.5);
+      this._steerSmooth += (target - this._steerSmooth) * Math.min(1, rate * dt);
+      if (Math.abs(this._steerSmooth) < 0.001) this._steerSmooth = 0;
+    } else {
+      this._steerSmooth = p.lx;
+    }
+    return {
+      throttle,
+      brake,
+      steer: Math.max(-1, Math.min(1, this._steerSmooth)),
+      handbrake: this.held('handbrake'),
+      nitro: this.held('nitro'),
+      reset: this.pressed('reset'),
+      lookBack: this.held('lookBack'),
+      eject: this.pressed('eject'),
+      ejectHeld: this.held('eject'),
+      // used for stunt launch angle aiming: +1 = aim up
+      aimUp: (k('throttle') ? 1 : 0) - (k('brake') ? 1 : 0) || -p.ly,
+    };
+  }
+
+  /** Rumble on all pads (intensity 0..1, ms). */
+  rumble(strong = 0.5, weak = 0.5, ms = 150) {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+      try { p?.vibrationActuator?.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak }); } catch {}
+    }
+  }
+}
+
+export const input = new Input();

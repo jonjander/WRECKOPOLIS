@@ -1,0 +1,143 @@
+// Electron main process for Wreckopolis.
+// - Creates the game window (renderer has nodeIntegration so game code can use fs/dgram directly).
+// - Resolves the user-facing music folder next to the exe (or project root in dev).
+// - Forwards renderer console output to stdout (so automated test runs can read logs).
+// - CLI flags are passed through to the renderer via the 'env' IPC call (see src/core/env.js).
+const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('force_high_performance_gpu');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+if (process.argv.includes('--no-vsync')) {
+  app.commandLine.appendSwitch('disable-frame-rate-limit');
+  app.commandLine.appendSwitch('disable-gpu-vsync');
+}
+
+// Parse --key=value / --flag style args into an object.
+function parseArgs(argv) {
+  const out = {};
+  for (const a of argv) {
+    if (!a.startsWith('--')) continue;
+    const eq = a.indexOf('=');
+    if (eq === -1) out[a.slice(2)] = true;
+    else out[a.slice(2, eq)] = a.slice(eq + 1);
+  }
+  return out;
+}
+const args = parseArgs(process.argv.slice(1));
+
+function baseDir() {
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return process.env.PORTABLE_EXECUTABLE_DIR;
+  if (app.isPackaged) return path.dirname(process.execPath);
+  return path.resolve(__dirname, '..');
+}
+
+function ensureMusicDir() {
+  const dir = args.musicDir ? path.resolve(args.musicDir) : path.join(baseDir(), 'music');
+  try {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const readme = path.join(dir, 'LAGG_MP3_HAR.txt');
+    if (!fs.existsSync(readme)) {
+      fs.writeFileSync(readme,
+        'Dump your .mp3 / .ogg / .wav / .m4a / .flac files in this folder.\r\n' +
+        'Wreckopolis shuffles them as the soundtrack (menus + in game).\r\n' +
+        'Lagg dina mp3-filer i den har mappen sa spelas de slumpvis i spelet.\r\n');
+    }
+  } catch (e) { console.error('music dir error', e); }
+  return dir;
+}
+
+let win = null;
+const env = {
+  version: app.getVersion(),
+  isPackaged: app.isPackaged,
+  args,
+  musicDir: null,
+  userDataDir: null,
+  baseDir: null,
+  pid: process.pid,
+};
+
+function createWindow() {
+  // Separate userData per instance when testing multiple local clients.
+  if (args.instance) app.setPath('userData', path.join(app.getPath('appData'), 'Wreckopolis', 'instance-' + args.instance));
+  env.userDataDir = app.getPath('userData');
+  env.musicDir = ensureMusicDir();
+  env.baseDir = baseDir();
+
+  const display = screen.getPrimaryDisplay();
+  const w = args.width ? parseInt(args.width, 10) : Math.min(1600, display.workAreaSize.width);
+  const h = args.height ? parseInt(args.height, 10) : Math.min(900, display.workAreaSize.height);
+
+  win = new BrowserWindow({
+    width: w,
+    height: h,
+    x: args.x !== undefined ? parseInt(args.x, 10) : undefined,
+    y: args.y !== undefined ? parseInt(args.y, 10) : undefined,
+    backgroundColor: '#000000',
+    title: 'Wreckopolis',
+    show: !args.hidden,
+    fullscreen: !!args.fullscreen,
+    autoHideMenuBar: true,
+    webPreferences: {
+      nodeIntegration: true,
+      contextIsolation: false,
+      backgroundThrottling: false,
+      webSecurity: false,
+      spellcheck: false,
+    },
+  });
+  Menu.setApplicationMenu(null);
+  win.loadFile(path.join(__dirname, '..', 'index.html'));
+
+  win.webContents.on('console-message', (event, ...rest) => {
+    // Electron >= 35 passes a details object; older passes (level, message, line, sourceId)
+    let level, message, line, sourceId;
+    if (rest.length === 0 && event && typeof event === 'object' && 'message' in event) {
+      ({ level, message, lineNumber: line, sourceId } = event);
+    } else {
+      [level, message, line, sourceId] = rest;
+    }
+    // numeric levels: 0 verbose, 1 info, 2 warning, 3 error ; newer Electron passes strings
+    const lv = typeof level === 'string' ? (level === 'warning' ? 'warn' : level === 'info' ? 'log' : level) : (['log', 'log', 'warn', 'error'][level] || 'log');
+    const tag = args.instance ? `[r${args.instance}]` : '[r]';
+    const src = sourceId ? ` (${path.basename(String(sourceId))}:${line})` : '';
+    const text = `${tag}[${lv}] ${message}${lv === 'error' ? src : ''}`;
+    if (lv === 'error') process.stderr.write(text + '\n'); else process.stdout.write(text + '\n');
+  });
+  win.webContents.on('render-process-gone', (_e, details) => {
+    process.stderr.write(`[main] renderer gone: ${JSON.stringify(details)}\n`);
+    if (args.autotest || args.quitOnCrash) app.exit(2);
+  });
+  win.on('closed', () => { win = null; });
+
+  if (args.devtools) win.webContents.openDevTools({ mode: 'detach' });
+}
+
+ipcMain.on('env', (e) => { e.returnValue = env; });
+ipcMain.on('quit', (_e, code) => { app.exit(typeof code === 'number' ? code : 0); });
+ipcMain.on('set-fullscreen', (_e, on) => { if (win) win.setFullScreen(!!on); });
+ipcMain.on('toggle-fullscreen', () => { if (win) win.setFullScreen(!win.isFullScreen()); });
+ipcMain.on('set-title', (_e, t) => { if (win) win.setTitle(String(t)); });
+ipcMain.on('focus', () => { if (win) win.focus(); });
+ipcMain.on('devtools', () => { if (win) win.webContents.openDevTools({ mode: 'detach' }); });
+ipcMain.on('capture', async (e, outPath) => {
+  try {
+    const img = await win.webContents.capturePage();
+    fs.writeFileSync(outPath, img.toPNG());
+    e.returnValue = true;
+  } catch (err) { e.returnValue = String(err); }
+});
+
+app.whenReady().then(createWindow);
+app.on('window-all-closed', () => app.quit());
+
+// Safety net for automated runs: hard timeout.
+if (args.timeout) {
+  setTimeout(() => { process.stderr.write('[main] timeout reached, exiting\n'); app.exit(3); }, parseInt(args.timeout, 10) * 1000);
+}

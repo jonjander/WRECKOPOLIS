@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+scratch/
+shots/
+*.log
+scratch_*.txt
+music/*
+!music/.gitkeep

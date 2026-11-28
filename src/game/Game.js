@@ -1,0 +1,235 @@
+// Game orchestrator (owned by LEAD/integration). Wires session <-> modes <-> UI and runs the loop.
+import * as THREE from 'three';
+import { bus } from '../core/events.js';
+import { GameLoop } from '../core/loop.js';
+import { input } from '../core/input.js';
+import { settings } from '../core/settings.js';
+import { args, ipcSend, quitApp } from '../core/env.js';
+import { initPhysics, PhysicsWorld } from '../physics/physics.js';
+import { Renderer } from '../render/renderer.js';
+import { FX } from '../fx/FX.js';
+import { DebrisSystem } from '../world/debris.js';
+import { AudioSystem } from '../audio/Audio.js';
+import { Net } from '../net/Net.js';
+import { Session } from '../net/Session.js';
+import { Replicator } from '../net/Replicator.js';
+import { createMode } from '../modes/index.js';
+import { CameraRig } from '../camera/CameraRig.js';
+import { UI } from '../ui/UI.js';
+import { DebugTools } from './debug.js';
+
+export class Game {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.input = input;
+    this.mode = null;
+    this.ctx = null;
+    this.paused = false;
+    this.loadingToken = 0;
+    this.reportedLocalResult = false;
+    this.reportedFinished = false;
+  }
+
+  async init() {
+    await initPhysics();
+    this.renderer = new Renderer(this.canvas);
+    this.camera = this.renderer.camera;
+    this.cameraRig = new CameraRig(this.camera);
+    this.audio = new AudioSystem();
+    try { await this.audio.init(); } catch (e) { console.error('audio init failed', e); }
+    this.audio.setVolumes({ master: settings.masterVolume, sfx: settings.sfxVolume, music: settings.musicVolume, engine: settings.engineVolume });
+    this.net = new Net();
+    try { await this.net.start({ name: settings.playerName }); } catch (e) { console.error('net start failed', e); }
+    this.session = new Session(this.net);
+    this.ui = new UI(this);
+    this.debug = new DebugTools(this);
+
+    bus.on('session:load-event', ({ event }) => this.loadEvent(event));
+    bus.on('session:start-event', ({ event }) => { if (this.mode && this.mode.def.seed === event.def.seed) this.mode.start(event.startAt); else this._pendingStart = event; });
+    bus.on('session:results', (r) => this.onResults(r));
+    bus.on('session:lobby', () => { this.unloadEvent(); this.ui.show('lobby'); this.startAttract(); });
+    bus.on('session:ended', ({ reason } = {}) => { this.returnToMenu(); if (reason && reason !== 'left') this.ui.toast(reason, { type: 'warn' }); });
+
+    this.loop = new GameLoop({
+      fixedUpdate: (dt) => this.fixedUpdate(dt),
+      update: (dt, scaledDt) => this.update(dt, scaledDt),
+      render: (alpha, dt) => this.render(alpha, dt),
+    });
+    this.loop.start();
+
+    window.addEventListener('keydown', (e) => { if (e.code === 'F11') ipcSend('toggle-fullscreen'); });
+    if (settings.fullscreen) ipcSend('set-fullscreen', true);
+
+    if (!this.debug.handleStartupArgs()) {
+      this.ui.show('main');
+      this.startAttract();
+      this.audio.music.start();
+    }
+  }
+
+  // ---------------------------------------------------------------- UI actions
+  quickRace(opts = {}) {
+    this.session.startOffline({ aiCount: opts.aiCount ?? 7 });
+    this.session.startEvent({ kind: opts.kind || 'race', trackId: opts.trackId || 'downtown', laps: opts.laps || 3, stuntId: opts.stuntId, name: opts.name || 'Quick Race' });
+  }
+  startStunt(stuntId) { this.quickRace({ kind: 'stunt', stuntId, aiCount: 0, name: 'Stunt' }); }
+  async hostGame() { return this.session.host(); }
+  async joinGame(code) { return this.session.join(code); }
+  startTournament() { this.session.startTournament(); }
+  leaveSession() { this.session.leave(); }
+  returnToMenu() {
+    this.unloadEvent();
+    if (this.session.state && !this.session.isOnline) this.session.state = null;
+    this.ui.show('main');
+    this.startAttract();
+  }
+  setPaused(p) {
+    // In multiplayer the simulation never pauses; only local input/menus do.
+    this.paused = p && !this.session.isOnline;
+    this.audio.setPaused(p);
+  }
+  quit() { quitApp(0); }
+  applySettings() {
+    this.audio.setVolumes({ master: settings.masterVolume, sfx: settings.sfxVolume, music: settings.musicVolume, engine: settings.engineVolume });
+    if (this.renderer.quality !== settings.quality) this.renderer.applyQuality(settings.quality);
+    ipcSend('set-fullscreen', !!settings.fullscreen);
+  }
+
+  // ---------------------------------------------------------------- event lifecycle
+  _makeScene() {
+    const scene = new THREE.Scene();
+    const physics = new PhysicsWorld();
+    this.renderer.setScene(scene, this.camera);
+    const ctx = {
+      game: this, renderer: this.renderer, scene, camera: this.camera, cameraRig: this.cameraRig, physics,
+      audio: this.audio, ui: this.ui, net: this.net, session: this.session, input: this.input, quality: this.renderer.quality,
+    };
+    ctx.fx = new FX({ scene, camera: this.camera, renderer: this.renderer, quality: this.renderer.quality });
+    ctx.debris = new DebrisSystem(ctx);
+    return ctx;
+  }
+
+  async loadEvent(event) {
+    this.unloadEvent();
+    const token = ++this.loadingToken;
+    this.attract = false;
+    this.ui.show('loading', { name: event.def.name || event.def.trackId, def: event.def });
+    await new Promise((r) => setTimeout(r, 30)); // let the loading screen paint
+    try {
+      const ctx = this._makeScene();
+      ctx.def = event.def;
+      ctx.replicator = new Replicator(this.net, this.session);
+      const mode = createMode(event.def, ctx);
+      await mode.load();
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      this.ctx = ctx; this.mode = mode;
+      this.reportedLocalResult = false; this.reportedFinished = false;
+      this.audio.setListener(this.camera);
+      this.ui.show('hud');
+      this.session.reportLoaded();
+      if (this._pendingStart && this._pendingStart.def.seed === event.def.seed) { mode.start(this._pendingStart.startAt); this._pendingStart = null; }
+      else if (event.startAt) mode.start(event.startAt);
+      bus.emit('game:event-loaded', { mode, def: event.def });
+    } catch (e) {
+      console.error('failed to load event', e && e.stack || e);
+      this.ui.toast('Failed to load event: ' + (e.message || e), { type: 'error' });
+      // Never get stuck: report loaded + finished so the session can move on.
+      this.session.reportLoaded();
+      this.session.reportResult({ playerId: this.net.localId, rank: 99, dnf: true });
+    }
+  }
+
+  unloadEvent() {
+    this.loadingToken++;
+    if (this.mode) { try { this.mode.dispose(); } catch (e) { console.error(e); } this.mode = null; }
+    if (this.ctx) { this._disposeCtx(this.ctx); this.ctx = null; }
+    this.cameraRig.setOverride(null);
+    this.cameraRig.setSpectator(false);
+    this.cameraRig.setTarget(null);
+    this.audio.clearScene();
+  }
+
+  _disposeCtx(ctx) {
+    try { ctx.replicator?.dispose(); } catch (e) { console.error(e); }
+    try { ctx.debris?.dispose(); } catch (e) { console.error(e); }
+    try { ctx.fx?.dispose(); } catch (e) { console.error(e); }
+    try { ctx.physics?.dispose(); } catch (e) { console.error(e); }
+    try { ctx.scene.traverse((o) => { o.geometry?.dispose?.(); }); } catch {}
+  }
+
+  /** Menu background: AI-only race with the spectator director. */
+  async startAttract() {
+    if (args().noAttract) return;
+    this.unloadEvent();
+    const token = ++this.loadingToken;
+    try {
+      const ctx = this._makeScene();
+      const fakeSession = {
+        state: { players: {} }, isLeader: true, localId: this.net.localId, isOnline: false,
+        reportLoaded() {}, reportResult() {}, reportFinished() {}, update() {},
+      };
+      const names = ['Dirk Dynamo', 'Vicky Vroom', 'Big Earl', 'Tex Torque', 'Rita Rampage', 'Moe Mangle'];
+      const cars = ['brute', 'vandal', 'stallion', 'hauler', 'bug', 'wedge'];
+      const colors = ['#d42a1e', '#1e5fd4', '#f2c41a', '#1f9e3c', '#f07a12', '#e8e8e8'];
+      names.forEach((n, i) => { fakeSession.state.players['ai' + i] = { id: 'ai' + i, name: n, carId: cars[i], color: colors[i], isAI: true, ownerId: this.net.localId, joinedAt: i }; });
+      ctx.session = fakeSession;
+      ctx.replicator = new Replicator(this.net, fakeSession);
+      ctx.def = { kind: 'attract', trackId: 'downtown', laps: 99, seed: 777, attract: true };
+      const mode = createMode(ctx.def, ctx);
+      await mode.load();
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      this.ctx = ctx; this.mode = mode; this.attract = true;
+      mode.start(this.net.time() - 1);
+      this.cameraRig.setSpectator(true, { cars: mode.cars, track: mode.track, mode });
+      if (!this.cameraRig.target && mode.cars.size) this.cameraRig.setTarget([...mode.cars.values()][0]);
+      this.audio.setListener(this.camera);
+    } catch (e) { console.error('attract mode failed', e && e.stack || e); }
+  }
+
+  onResults({ results, standings, final }) {
+    this.ui.show('results', { results, standings, final });
+  }
+
+  // ---------------------------------------------------------------- loop
+  fixedUpdate(dt) {
+    if (this.paused || !this.mode || !this.ctx) return;
+    this.mode.fixedUpdate(dt);
+    this.ctx.physics.step(dt);
+    this.mode.postPhysics(dt);
+    this.ctx.debris.fixedUpdate(dt);
+  }
+
+  update(dt, scaledDt) {
+    this.input.update();
+    if (this.input.pressed('debug')) this.debug.toggleOverlay();
+    this.session.update(dt);
+    if (this.mode && this.ctx) {
+      const m = this.mode;
+      m.update(scaledDt, this.loop.accumulator / (1 / 60));
+      this.ctx.debris.update(scaledDt);
+      if (this.input.pressed('camera') && this.ui.wantsGameInput) this.cameraRig.cycleMode();
+      if (m.localCar) this.cameraRig.fovKick += ((m.localCar.nitroActive ? 1 : 0) - this.cameraRig.fovKick) * Math.min(1, dt * 4);
+      this.cameraRig.update(dt);
+      this.ctx.fx.update(scaledDt, this.camera);
+      if (!this.attract && this.session.state) {
+        if (m.localFinished && !this.reportedLocalResult) {
+          this.reportedLocalResult = true;
+          this.session.reportResult(m.getLocalResult());
+        }
+        if (this.session.isLeader && !this.reportedFinished && m.isOver()) {
+          this.reportedFinished = true;
+          if (!this.reportedLocalResult) { this.reportedLocalResult = true; this.session.reportResult(m.getLocalResult()); }
+          this.session.reportFinished();
+        }
+      }
+    }
+    this.audio.update(dt);
+    this.ui.update(dt);
+    this.debug.update(dt);
+  }
+
+  render(alpha, dt) {
+    this.renderer.render(dt);
+    this.debug.afterRender();
+  }
+}

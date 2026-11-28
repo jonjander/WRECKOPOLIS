@@ -1,0 +1,57 @@
+{
+  "name": "wreckopolis",
+  "productName": "Wreckopolis",
+  "version": "0.1.0",
+  "description": "Wreckopolis - low-poly 90s demolition racing with nitro, ragdolls and 20-player P2P multiplayer",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "start": "electron .",
+    "dev": "node build.mjs && electron .",
+    "dist": "node build.mjs --prod && electron-builder --win dir portable"
+  },
+  "keywords": [],
+  "author": "Wreckopolis Team",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0",
+    "trystero": "^0.27.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "allowScripts": {
+    "electron@45.5.0": true,
+    "esbuild@0.28.2": true,
+    "electron-winstaller@5.4.0": true
+  },
+  "build": {
+    "appId": "com.wreckopolis.game",
+    "productName": "Wreckopolis",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**",
+      "dist/**",
+      "index.html",
+      "assets/**",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "dir",
+        "portable"
+      ]
+    },
+    "portable": {
+      "artifactName": "Wreckopolis.exe"
+    }
+  }
+}
