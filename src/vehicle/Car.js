@@ -11,7 +11,7 @@
 //     normal (ground normal)}
 //   body (Rapier RigidBody), collider (main chassis collider), model (CarModel), object (THREE root)
 // EXTRA PUBLIC STATE (added by VEHICLE):
-//   angularVelocity, driftAngle (rad, body slip angle; + = sliding toward the car's right, i.e. tail out to the left), drifting (bool), shifting (bool), revLimiter (bool), exploded (bool),
+//   angularVelocity, driftAngle (rad, body slip angle; + = velocity toward the car's right = nose left of travel, tail out right: a left-hand drift), drifting (bool), shifting (bool), revLimiter (bool), exploded (bool),
 //   needsRespawn (bool: flipped/stuck >2.5 s — MODES should respawn and then call reset()), ragdoll (Ragdoll|null while ejected),
 //   detachedParts (Set of part names), lastAttacker (Car|null, the car that last damaged us; cleared after 6 s), tune (physics tuning),
 //   airSpin {pitch, roll, yaw} (rad rotated since takeoff: + = nose down / right side down / yaw left)
