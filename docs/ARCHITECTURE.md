@@ -10,6 +10,16 @@ esbuild bundle (`src/main.js` → `dist/game.js`). No other runtime deps except 
 **Do not add npm dependencies.** Everything (models, textures, sounds) is procedural/generated in code.
 Fonts: may be fetched once from Google Fonts GitHub (OFL) into `assets/fonts/` and loaded via CSS `@font-face` with a relative URL.
 
+## USER HARD REQUIREMENTS (from the product owner — non-negotiable)
+- **Bright, sunny, saturated, cheerful look.** NOT dark, NOT gloomy, NOT depressing. Daylight / golden-hour lighting, blue skies,
+  vivid paint, colorful 80s/90s signage. Even "sunset" must be warm and well lit. Exposure must be generous; shadows readable but not black.
+- **Explosions make shockwaves**: explosive barrels, gas tanks, and wrecked cars that explode emit `explosion` events that blast props,
+  debris, cars and ragdolls flying (radial impulse + upward kick), with a visible shockwave ring/dust burst, camera shake and a big boom.
+  Chain reactions (barrel → barrel → car) are encouraged.
+- FlatOut-2-like feel for handling, nitro (boost reduces grip / affects road holding), destruction tied to health and driving style.
+- 20-player P2P multiplayer that never gets stuck in an un-startable state; anyone leaving must not end the game.
+- Feels like a finished 90s AAA game with humor and cartoon violence. Simple, snappy UI. A competitor is building a rival game — ours must be better.
+
 ## Build / run / test
 ```
 node build.mjs                                  # bundle (≈100 ms)
