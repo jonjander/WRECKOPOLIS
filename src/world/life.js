@@ -232,7 +232,9 @@ export class LifeSystem {
         const sg = rng.next() < 0.5 ? 1 : -1;
         const r = T.rights[i], s = S[i];
         const o = off + rng.range(-0.6, 0.8);
-        spots.push({ x: s.position.x + r.x * sg * o, z: s.position.z + r.z * sg * o, ax: r.x * sg, az: r.z * sg });
+        // lateral room behind the spot before the barrier (pedestrians must not flee through walls / into buildings)
+        const bo = T.barrierOffset ? (sg > 0 ? T.barrierOffset.R[i] : T.barrierOffset.L[i]) : o + 3;
+        spots.push({ x: s.position.x + r.x * sg * o, z: s.position.z + r.z * sg * o, ax: r.x * sg, az: r.z * sg, room: Math.max(0, (bo > T.hw ? bo : T.hw + (T.sw || 3)) - o - 0.6) });
       }
     } else {
       const R = 52;
@@ -250,7 +252,7 @@ export class LifeSystem {
         for (let m = 0; m < k && this.peds.length < this.maxPeds; m++) {
           const x = sp.x + rng.range(-1.5, 1.5) + sp.ax * m * 0.6, z = sp.z + rng.range(-1.5, 1.5) + sp.az * m * 0.6;
           this.peds.push({
-            hx: x, hz: z, x, y: 0, gy: gy(x, z), z, ax: sp.ax, az: sp.az, ch: Math.floor(rng.next() * 8), scale: rng.range(1.65, 1.95),
+            hx: x, hz: z, x, y: 0, gy: gy(x, z), z, ax: sp.ax, az: sp.az, room: sp.room ?? 3, ch: Math.floor(rng.next() * 8), scale: rng.range(1.65, 1.95),
             state: 0, t: rng.next() * 5, vx: 0, vy: 0, vz: 0, roll: 0, spin: 0, mirror: rng.next() < 0.5 ? 1 : -1,
             fan: rng.next() < 0.45, phase: rng.next() * 6, calm: 0,
           });
@@ -507,7 +509,7 @@ export class LifeSystem {
           // run away from the car, biased away from the road
           let fx = dx / d + p.ax * 1.2, fz = dz / d + p.az * 1.2; const fl = Math.hypot(fx, fz) || 1;
           p.fx = fx / fl; p.fz = fz / fl;
-          p.dive = Math.random() < 0.45 ? 0.25 + Math.random() * 0.5 : -1;
+          p.dive = Math.random() < 0.45 ? 0.25 + Math.random() * 0.5 : -1; p.dived = false; p.diving = false; p.vy = 0; p.calm = 0;
         } else if (p.state === 5) {
           const dx = p.hx - p.x, dz = p.hz - p.z, d = Math.hypot(dx, dz);
           if (d < 0.2) { p.state = 0; p.frame = 0; }
@@ -522,7 +524,7 @@ export class LifeSystem {
       }
       if (p.state === 1) { // panic run (+ optional dive)
         const run = 6.2;
-        if (p.dive > 0 && p.t > p.dive && p.t < p.dive + 0.05 && p.vy === 0) { p.vy = 3.2; p.diving = true; }
+        if (p.dive > 0 && p.t > p.dive && !p.dived) { p.dived = true; p.vy = 3.2; p.diving = true; }
         if (p.diving) {
           p.vy += G * dt; p.y += p.vy * dt;
           p.roll += (-(p.fx * (cam ? 1 : 1)) >= 0 ? 1 : -1) * dt * 9; if (Math.abs(p.roll) > Math.PI / 2) p.roll = Math.sign(p.roll) * Math.PI / 2;
@@ -532,6 +534,11 @@ export class LifeSystem {
         const dh = Math.hypot(p.x - p.hx, p.z - p.hz);
         const sp = dh > 7 ? 0 : run;
         p.x += p.fx * sp * dt; p.z += p.fz * sp * dt;
+        { // stay between the kerb and the barrier: clamp the lateral offset from home
+          const lat = (p.x - p.hx) * p.ax + (p.z - p.hz) * p.az;
+          const cl = lat > p.room ? lat - p.room : lat < -1.2 ? lat + 1.2 : 0;
+          if (cl) { p.x -= cl * p.ax; p.z -= cl * p.az; }
+        }
         if (!p.diving) p.y = p.gy;
         p.mirror = p.fx >= 0 ? 1 : -1;
         p.frame = sp > 0 ? 2 + (Math.floor(p.t * 10) & 1) : 2 + (Math.floor(p.t * 4) & 1);

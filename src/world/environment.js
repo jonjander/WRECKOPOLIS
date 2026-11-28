@@ -14,9 +14,9 @@ const PRESETS = {
   },
   sunset: {
     // golden hour, punchy (not hazy/beige): saturated warm key light + cool blue sky fill -> readable warm/cool contrast
-    top: 0x1d6ae6, mid: 0xffd49a, horizon: 0xff9d48, bottom: 0xffc286, sun: 0xffc47c, sunI: 4.1, sunEl: 24, sunAz: 250,
+    top: 0x1a62e0, mid: 0xffb877, horizon: 0xff9440, bottom: 0xffbc80, sun: 0xffc47c, sunI: 4.2, sunEl: 24, sunAz: 250,
     hemiSky: 0xc4d8ff, hemiGround: 0x9a6c48, hemiI: 1.3, fog: 0xffc38c, fogNear: 340, fogFar: 1750, exposure: 1.04,
-    cloud: 0xfff0e0, cloudShade: 0xf5a878, silhouette: 0xc0907e, envI: 0.8, glow: 0xffa040, grade: { saturation: 1.12, contrast: 0.42 },
+    cloud: 0xfff0e0, cloudShade: 0xf5a878, silhouette: 0xc0907e, envI: 0.8, glow: 0xffa040, grade: { saturation: 1.18, contrast: 0.48 },
   },
   dawn: {
     top: 0x4a86e8, mid: 0xfff0f0, horizon: 0xffd2c4, bottom: 0xf3dcd2, sun: 0xffe2c4, sunI: 2.9, sunEl: 16, sunAz: 100,
