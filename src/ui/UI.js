@@ -25,8 +25,6 @@ import { settings } from '../core/settings.js';
 import { runUiTest } from './uitest.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
-const EJECT_LINES = ['WINDSHIELD EXIT!', 'HUMAN CANNONBALL!', 'FREQUENT FLYER!', 'YEEEET!', 'SEATBELT? NEVER HEARD OF IT'];
-const EJECT_SUBS = ['PRESS R TO FIND YOUR CAR', 'THAT LOOKED EXPENSIVE', 'NAILED THE LANDING. SORT OF.', 'DRIVER OUT OF OFFICE'];
 const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
 
 export class UI {
@@ -80,10 +78,6 @@ export class UI {
       this.sfx('finish');
     });
     subs.on('car:damage', (e = {}) => { if (this.screen === 'hud' && e.car && this._isLocal(e.car) && e.amount > 0.03) this.hud.hurt(Math.min(1, e.amount * 4)); });
-    subs.on('driver:ejected', (e = {}) => {
-      if (this.screen !== 'hud' || !e.car || e.stunt || !this._isLocal(e.car) || this.game.mode?.def?.kind === 'stunt') return;
-      this.hud.message(pick(EJECT_LINES), { style: 'warn', sub: pick(EJECT_SUBS), ms: 2600 });
-    });
     subs.on('audio:track', (e = {}) => this.musicToast(e.title));
     subs.on('camera:mode', (e = {}) => { if (this.screen === 'hud' && e.name) this.hud.message(e.name, { style: 'small', ms: 900 }); });
     subs.on('session:leader-changed', ({ leaderId } = {}) => {
@@ -116,7 +110,10 @@ export class UI {
 
   _uiMessage({ text, sub, style = 'small', ms } = {}) {
     if (!text) return;
-    if (this.hud.visible && style !== 'small') this.hud.message(text, { sub, style, ms: ms || 2000 });
+    // Convention: SHOUTED (all-caps) callouts are gameplay -> big HUD text ('WRECKED!', 'LAP 2/3');
+    // sentence-case notices (joins/leaves/host changes from the session) -> toasts, so they never cover the action.
+    const shouted = String(text) === String(text).toUpperCase();
+    if (this.hud.visible && shouted) this.hud.message(text, { sub, style, ms: ms || 2000 });
     else this.toast(sub ? `${text} — ${sub}` : text, { type: style === 'warn' ? 'warn' : style === 'good' ? 'good' : 'info', ms: ms || 3000 });
   }
 

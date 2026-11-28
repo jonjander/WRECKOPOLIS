@@ -34,7 +34,7 @@ Polled every frame from `game.mode.getHudState()`, read defensively. All DOM is 
 - **Top-left column:** big position ("3RD /12", pops on change); lap tag (pulses red on the final lap); TIME/LAST/BEST and a CARNAGE score (race, when `score > 0`); live standings ticker (top 3 plus a window around you, with gaps, FIN, WRECK and DC states).
 - **Dials and bars:** analog speedometer canvas (speed needle, tach band with redline, digital km/h, gear badge); segmented nitro bar (blinks when full, shakes and turns orange while active); top-down damage silhouette (front/rear/left/right zones going green→red) plus health bar.
 - **Minimap:** heading-up, centered on the local car. It uses `hs.minimap`, or falls back to `mode.track.path.samples` + `mode.cars`.
-- **Countdown:** "GET READY… 3, 2, 1, WRECK 'EM!" with a starburst, plays `countdown`/`go` sounds. Red screen-edge flash on local `car:damage`; funny callouts on local `driver:ejected` (race/derby).
+- **Countdown:** "GET READY… 3, 2, 1, WRECK 'EM!" with a starburst, plays `countdown`/`go` sounds. Red screen-edge flash on local `car:damage`; `ui:message` routing: ALL-CAPS gameplay callouts → big HUD text, sentence-case notices (joins/leaves) → toasts.
 - **Big messages:** WRONG WAY, FINAL LAP, NEW BEST LAP, FINISHED, WRECKED, plus `ui:message` and `hs.message`. DNF timer.
 - **Trick text (THPS style):** stacked names, points × multiplier, then a total pop. Driven by `score:trick` / `score:combo-end` / `hs.combo`.
 - **Spectator:** TV bug with the shot label, plus a "SPECTATING name ◀ ▶" bar (left/right or click to switch). The minimap re-centers on, and the standings highlight, the spectated car.
