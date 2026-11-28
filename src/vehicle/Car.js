@@ -1,6 +1,6 @@
-// Car (owned by VEHICLE) â€” FlatOut-style raycast vehicle: suspension, tire model, drivetrain, nitro, damage, ejection, net sync.
+// Car (owned by VEHICLE) — FlatOut-style raycast vehicle: suspension, tire model, drivetrain, nitro, damage, ejection, net sync.
 //
-// PUBLIC CONTRACT (read by audio, fx, ui, ai, modes, camera â€” do not rename):
+// PUBLIC CONTRACT (read by audio, fx, ui, ai, modes, camera — do not rename):
 //   id, playerId, name, spec, color, isLocal, controls{throttle 0..1, brake 0..1, steer -1..1 (+1 = RIGHT), handbrake, nitro}
 //   position, quaternion (interpolated visual transform), velocity (m/s, world), forward (unit, world), speed (m/s signed along forward),
 //   speedKmh, rpm, maxRpm, gear (-1 reverse, 1..n), nitro (0..1 tank), nitroActive, health 0..1, engineHealth 0..1,
@@ -12,7 +12,7 @@
 //   body (Rapier RigidBody), collider (main chassis collider), model (CarModel), object (THREE root)
 // EXTRA PUBLIC STATE (added by VEHICLE):
 //   angularVelocity, driftAngle (rad, body slip angle), drifting (bool), shifting (bool), revLimiter (bool), exploded (bool),
-//   needsRespawn (bool: flipped/stuck >2.5 s â€” MODES should respawn and then call reset()), ragdoll (Ragdoll|null while ejected),
+//   needsRespawn (bool: flipped/stuck >2.5 s — MODES should respawn and then call reset()), ragdoll (Ragdoll|null while ejected),
 //   detachedParts (Set of part names), lastAttacker (Car|null, the car that last damaged us; cleared after 6 s), tune (physics tuning)
 // METHODS:
 //   setAuthority(local), fixedUpdate(dt), postPhysics(dt), update(dt, alpha),
@@ -20,14 +20,15 @@
 //   addNitro(x), applyDamage(amount, {point, dir, source}), ejectDriver(launchVelocity?) -> Ragdoll|null, restoreDriver(),
 //   getNetState(), applyNetTarget(state), dispose()
 // RAGDOLL LIFETIME: an ejected ragdoll is owned by the car: the car calls ragdoll.fixedUpdate(dt) in postPhysics and ragdoll.update(dt)
-//   in update. Modes may read/steer car.ragdoll (and the return value of ejectDriver) but must not dispose it â€” call car.restoreDriver()
+//   in update. Modes may read/steer car.ragdoll (and the return value of ejectDriver) but must not dispose it — call car.restoreDriver()
 //   (or car.reset(), which restores the driver unless {keepRagdoll:true}).
 // EVENTS EMITTED: car:impact, car:damage, car:part, car:wrecked {car, by}, car:explode, explosion, car:nitro, car:land, car:shift
 //   {car, gear, up}, driver:ejected.  LISTENS: 'explosion' (radial blast on LOCAL cars), 'prop:broken' (nitro reward).
 // EXPLOSION CONVENTION: payload.force = velocity change (m/s) at the epicentre (same unit as PhysicsWorld.explode strength);
-//   values > 120 are treated as an impulse in NÂ·s for a 1500 kg car. Car explosions use force 24, radius 10.
+//   values > 120 are treated as an impulse in N·s for a 1500 kg car. Car explosions use force 24, radius 10.
 import * as THREE from 'three';
-import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
+import { RAPIER, groups, G } from '../physics/physics.js';
+import { args as cliArgs } from '../core/env.js';
 import { createCarModel } from '../cars/CarModel.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { bus } from '../core/events.js';
@@ -39,12 +40,14 @@ const SHIRTS = ['#e8402a', '#2a7de8', '#f2c41a', '#21b04b', '#ff7f1e', '#b04ad8'
 
 const RPM_K = 30 / Math.PI;      // rad/s -> rpm
 const KAPPA_PEAK = 0.11;          // longitudinal slip ratio at peak force
-const V_DEN = 2.5;                // low-speed slip denominator (m/s) â€” keeps forces viscous & jitter-free at rest
+const V_DEN = 2.5;                // low-speed slip denominator (m/s) — keeps forces viscous & jitter-free at rest
 const WHEEL_I = 1.1;              // wheel+brake inertia (kg m^2)
 const NITRO_BURN = 1 / 4.0;       // full tank lasts 4 s
 const WRECK_FUSE = 1.5;           // s from wreck to explosion
 const EXPLOSION_FORCE = 24, EXPLOSION_RADIUS = 10;
-const WHEEL_GROUPS = DEFAULT_GROUPS.wheelRay;
+// wheels ride on static geometry AND on other cars (cars can climb/land on each other); our car colliders opt in to wheel rays
+const WHEEL_GROUPS = groups(G.WHEELRAY, G.STATIC | G.PROP | G.CAR);
+const CAR_GROUPS = groups(G.CAR, G.STATIC | G.CAR | G.PROP | G.RAGDOLL | G.TRIGGER | G.WHEELRAY);
 const DEFAULT_UD = { kind: 'static', material: 'concrete' };
 
 // scratch (used synchronously only)
@@ -86,6 +89,22 @@ function detachRouter(physics, car) {
   if (!r.cars.size) { try { r.off?.(); } catch {} routers.delete(physics); }
 }
 
+// --stats: log the total vehicle simulation cost per fixed step every ~4 s
+const PERF = { on: undefined, ms: 0, steps: 0, cars: 0, lastT: -1, maxStep: 0, stepMs: 0, lastLog: 0 };
+function perfSample(car, ms) {
+  const t = car.ctx.physics.time;
+  if (t !== PERF.lastT) {
+    if (PERF.lastT >= 0) { PERF.steps++; if (PERF.stepMs > PERF.maxStep) PERF.maxStep = PERF.stepMs; PERF.lastCars = PERF.cars; }
+    PERF.lastT = t; PERF.stepMs = 0; PERF.cars = 0;
+  }
+  PERF.ms += ms; PERF.stepMs += ms; PERF.cars++;
+  const now = performance.now();
+  if (now - PERF.lastLog > 4000 && PERF.steps > 0) {
+    console.log(`[veh] perf: ${PERF.lastCars} cars, ${(PERF.ms / PERF.steps).toFixed(3)} ms/step avg, ${PERF.maxStep.toFixed(3)} ms max`);
+    PERF.lastLog = now; PERF.ms = 0; PERF.steps = 0; PERF.maxStep = 0;
+  }
+}
+
 function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 export class Car {
@@ -104,6 +123,7 @@ export class Car {
   constructor({ ctx, spec, id, playerId, name, color, position, quaternion, isLocal = true }) {
     this.ctx = ctx; this.spec = spec; this.id = id; this.playerId = playerId ?? id; this.name = name ?? id; this.color = color;
     this.isLocal = isLocal;
+    if (PERF.on === undefined) { try { PERF.on = !!cliArgs().stats; } catch { PERF.on = false; } }
     const T = this.tune = getTuning(spec);
     const d = spec.dims;
 
@@ -149,7 +169,7 @@ export class Car {
     const thr = T.mass * 1.2;
     const mk = (desc) => {
       desc.setDensity(0).setFriction(0.35).setRestitution(0.12)
-        .setCollisionGroups(DEFAULT_GROUPS.car)
+        .setCollisionGroups(CAR_GROUPS)
         .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
         .setContactForceEventThreshold(thr);
       const c = world.createCollider(desc, this.body);
@@ -192,7 +212,7 @@ export class Car {
         mount: new THREE.Vector3(mounts[i][0], T.suspBump, mounts[i][1]), front, driven: share > 0, share,
         side: i % 2 === 0 ? 1 : -1, staticLoad: T.mass * g * axleW / 2,
         x: 0, len: T.suspTravel, centerY: -T.sag, omega: 0, spin: 0, visY: -T.sag + T.suspBump * 0,
-        hitPoint: new THREE.Vector3(), vp: new THREE.Vector3(), ud: null,
+        hitPoint: new THREE.Vector3(), vp: new THREE.Vector3(), ud: null, groundBody: null,
       });
     }
 
@@ -272,12 +292,14 @@ export class Car {
     if (!this._alive) return;
     this._prevPos.copy(this._curPos); this._prevQuat.copy(this._curQuat);
     this._time += dt;
+    const t0 = PERF.on ? performance.now() : 0;
     try {
       if (this.isLocal) this._simulate(dt);
       else this._remoteStep(dt);
     } catch (e) {
       if (!this._errLogged) { this._errLogged = true; console.error('[car] fixedUpdate error', e && e.stack || e); }
     }
+    if (PERF.on) perfSample(this, performance.now() - t0);
   }
 
   _readBody() {
@@ -319,6 +341,18 @@ export class Car {
         wh.hitPoint.copy(mw).addScaledVector(up, -toi);
         _v2.subVectors(wh.hitPoint, com);
         wh.vp.crossVectors(w, _v2).add(vel);
+        // standing on another car (or a dynamic body): tire velocities are relative to it, and it gets the reaction force
+        wh.groundBody = null;
+        if (wh.ud.kind === 'car' || wh.ud.kind === 'prop') {
+          const gb = hit.collider.parent();
+          if (gb && gb.isDynamic()) {
+            wh.groundBody = gb;
+            const glv = gb.linvel(), gav = gb.angvel(), gcm = gb.worldCom();
+            _v3.set(wh.hitPoint.x - gcm.x, wh.hitPoint.y - gcm.y, wh.hitPoint.z - gcm.z);
+            _v4.set(gav.x, gav.y, gav.z).cross(_v3);
+            wh.vp.x -= glv.x + _v4.x; wh.vp.y -= glv.y + _v4.y; wh.vp.z -= glv.z + _v4.z;
+          }
+        }
         if (computeLoads) {
           const xdot = -wh.vp.dot(up);
           const k = wh.front ? T.springF : T.springR;
@@ -333,7 +367,7 @@ export class Car {
           wh.load = f;
         }
       } else {
-        wh.contact = false; wh.x = 0; wh.len = travel; wh.load = 0; wh.ud = null;
+        wh.contact = false; wh.x = 0; wh.len = travel; wh.load = 0; wh.ud = null; wh.groundBody = null;
         wh.normal.copy(up);
       }
       wh.centerY = T.suspBump - wh.len;
@@ -487,7 +521,9 @@ export class Car {
       const sig = Math.sqrt(nx * nx + ny * ny);
       let fx = 0, fy = 0;
       if (sig > 1e-5) {
-        const F = fmax * slipCurve(sig, T.slideTail);
+        // longitudinal slip falls off much less past the peak than lateral slip (spinning tyres still push)
+        const lf = (nx * nx) / (sig * sig);
+        const F = fmax * slipCurve(sig, T.slideTail + (1 - T.slideTail) * 0.75 * lf);
         fx = F * nx / sig; fy = -F * ny / sig * latMul;
       }
       const maxFy = Math.abs(vLat) * mw / dt;
@@ -510,9 +546,21 @@ export class Car {
       imp.add(_v5); tq.add(_v7.crossVectors(_v6, _v5));
       const hc = -_v6.dot(up);
       hcSum += hc;
-      _v5.copy(fw).multiplyScalar(fx * dt).addScaledVector(rw, fy * dt);
-      _v6.addScaledVector(up, hc * T.tireHeight);
+      // longitudinal force near the contact patch (real squat/dive & load transfer: RWD traction, braking front grip),
+      // lateral force raised toward the CoM (weighty roll without flipping)
+      _v5.copy(fw).multiplyScalar(fx * dt);
+      _v6.addScaledVector(up, hc * 0.15);
       imp.add(_v5); tq.add(_v7.crossVectors(_v6, _v5));
+      _v5.copy(rw).multiplyScalar(fy * dt);
+      _v6.addScaledVector(up, hc * (T.tireHeight - 0.15));
+      imp.add(_v5); tq.add(_v7.crossVectors(_v6, _v5));
+      // Newton's third law for cars/props we're standing on
+      if (wh.groundBody) {
+        try {
+          _v5.copy(up).multiplyScalar(-wh.load * dt).addScaledVector(fw, -fx * dt).addScaledVector(rw, -fy * dt);
+          wh.groundBody.applyImpulseAtPoint(_v5, wh.hitPoint, true);
+        } catch { wh.groundBody = null; }
+      }
     }
 
     // ---------------- aero / nitro / downforce ----------------
@@ -572,7 +620,7 @@ export class Car {
           imp.addScaledVector(_worldUp, m * 4 * dt);
         }
       }
-      if (this._flipT > 2.5) this.needsRespawn = true;
+      if (this._flipT > 2.5 && !this.wrecked) this.needsRespawn = true;
     } else this._flipT = Math.max(0, this._flipT - dt * 2);
 
     // ---------------- airtime / landing ----------------
@@ -708,7 +756,7 @@ export class Car {
   }
 
   // =====================================================================================================================
-  // POST PHYSICS â€” contacts, damage, scraping
+  // POST PHYSICS — contacts, damage, scraping
   // =====================================================================================================================
   /** Called by the router during physics.step for every contact-force event on one of our colliders. */
   _onContact(myHandle, otherHandle, otherUd, force) {
@@ -832,7 +880,7 @@ export class Car {
     }
     const material = otherCar ? 'metal' : (ud.material || 'concrete');
     const mOther = this._otherMass(c);
-    // relative closing speed (approx.): our Î”v scaled by the mass ratio
+    // relative closing speed (approx.): our Δv scaled by the mass ratio
     const relSpeed = Number.isFinite(mOther) ? dvMag * (m + mOther) / mOther / 1.15 : dvMag / 1.15;
     const impulse = dvMag * m;
     // event (throttled for tiny repeated bumps)
@@ -844,7 +892,7 @@ export class Car {
         impulse, relSpeed, material,
       });
     }
-    // damage: our own Î”v (captures the mass ratio: a van hitting a hatch hurts the hatch more) Ã— hardness of what we hit
+    // damage: our own Δv (captures the mass ratio: a van hitting a hatch hurts the hatch more) × hardness of what we hit
     let hard = otherCar ? 0.85 : (MATERIAL_HARDNESS[material] ?? 0.8);
     if (kind === 'ragdoll') hard = 0.03; else if (kind === 'debris') hard = Math.min(hard, 0.15);
     const e = Math.max(0, dvMag - 3) / 26;
@@ -852,7 +900,7 @@ export class Car {
     const dmg = hard * Math.pow(e, 1.5) * 0.55 / T.durability * scale;
     if (otherCar) {
       this.lastAttacker = otherCar; this._lastAttackerT = this._time;
-      // nitro reward for damage dealt (estimated from the other car's Î”v)
+      // nitro reward for damage dealt (estimated from the other car's Δv)
       const dvO = dvMag * m / otherCar.spec.mass;
       const dmgO = 0.85 * Math.pow(Math.max(0, dvO - 3) / 26, 1.5) * 0.55 / (otherCar.tune?.durability || 1);
       if (dmgO > 0.002) this.addNitro(Math.min(0.25, dmgO * 1.1 + 0.02));
@@ -900,7 +948,7 @@ export class Car {
   }
 
   _resolveRemoteContacts(dt, vPost) {
-    // remote cars: no damage (their owner computes it) â€” only cosmetic impact events for collisions not involving our local cars
+    // remote cars: no damage (their owner computes it) — only cosmetic impact events for collisions not involving our local cars
     if (!this._nContacts) { this.scraping *= 0.9; return; }
     const c = this._pickContact();
     if (!c) return;

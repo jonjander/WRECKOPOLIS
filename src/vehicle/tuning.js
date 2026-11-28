@@ -42,8 +42,8 @@ const BASE = {
 
 export const TUNING = {
   // big-block muscle: torque monster, lazy steering, smoky RWD launches
-  brute: { drive: 'RWD', topSpeed: 208, launchAccel: 8.6, gearSpread: 2.7, grip: 0.98, gripRear: 0.93, slideTail: 0.76,
-    maxSteer: 0.54, steerSpeedRef: 20, suspFreq: 1.3, suspDamping: 0.38, antiRoll: [0.6, 0.25], comY: 0.04, comZ: 0.12,
+  brute: { drive: 'RWD', topSpeed: 208, launchAccel: 8.6, gearSpread: 2.8, grip: 0.99, gripRear: 0.97, slideTail: 0.76,
+    maxSteer: 0.54, steerSpeedRef: 20, suspFreq: 1.3, suspDamping: 0.38, antiRoll: [0.6, 0.25], comY: 0.04, comZ: 0.03,
     tireHeight: 0.45, inertia: [1.3, 1.15, 1.35], yawDamp: 1.0, csAssist: 0.5, rotAssist: 1.15, powerSlide: 0.38, nitroAccel: 6.5 },
   // 80s RWD sedan: the drift king — tail-happy, progressive, big countersteer assist
   vandal: { drive: 'RWD', topSpeed: 188, launchAccel: 7.0, gearSpread: 3.2, grip: 1.0, gripRear: 0.88, slipPeak: 0.17, slideTail: 0.82,
@@ -119,13 +119,13 @@ export function getTuning(spec) {
   t.reverseRatio = t.gears[0] * 1.1;
   t.efficiency = 0.85;
   // --- engine: peak torque that produces launchAccel in 1st gear
-  t.peakTorque = (m * t.launchAccel * R) / (r1 * t.efficiency) * 1.2;
+  t.peakTorque = (m * t.launchAccel * R) / (r1 * t.efficiency) * 1.75;
   t.engineInertia = 0.05 + m / 40000;
   // --- aero drag so that top gear tops out at vTop
   const rpmAtTop = 0.96;
   const fTop = t.peakTorque * torqueCurve(rpmAtTop) * rTop * t.efficiency / R;
   const fRoll = m * G * 0.012;
-  t.dragK = Math.max(0.15, (fTop - fRoll) / (vTop * vTop * 1.015));
+  t.dragK = Math.max(0.15, (fTop - fRoll) / (vTop * vTop * 1.09)); // equilibrium ~4% above topSpeed so it is actually reached
   // --- suspension (per-wheel), leveled for weight distribution
   const wFront = THREE_clamp(0.5 + t.comZ / d.wheelbase, 0.3, 0.7);
   t.frontWeight = wFront;

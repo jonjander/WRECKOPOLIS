@@ -159,7 +159,7 @@ export async function run(ctx, args) {
   const cars = new Map();
   const carId = typeof args.car === 'string' ? args.car : 'vandal';
   const startPos = new THREE.Vector3(0, 0.8, -150), startQ = yawQ(0);
-  const local = new Car({ ctx, spec: getSpec(carId), id: 'local', name: 'You', color: '#e8402a', position: startPos, quaternion: startQ, isLocal: true });
+  let local = new Car({ ctx, spec: getSpec(carId), id: 'local', name: 'You', color: '#e8402a', position: startPos, quaternion: startQ, isLocal: true });
   cars.set(local.id, local);
   const parked = [];
   const parkedDefs = args['dev-car-all']
@@ -179,8 +179,45 @@ export async function run(ctx, args) {
     ghost = new Car({ ctx, spec: local.spec, id: 'ghost', name: 'ghost', color: '#3fd1ff', position: startPos.clone().add(new THREE.Vector3(6, 0, 0)), quaternion: startQ, isLocal: false });
     cars.set(ghost.id, ghost);
   }
+  // --dyno: every car on a 3 km asphalt strip, full throttle in a straight line (or --dyno=nitro); logs 0-100 time,
+  // speeds at 5/10/20 s and top speed for each — balance check that all 8 cars are distinct and viable.
+  const dyno = [];
+  if (args.dyno) {
+    physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(70, 0.5, 1600).setTranslation(0, -0.5, 1300).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
+      { kind: 'static', material: 'concrete', surface: 'asphalt' });
+    const strip = new THREE.Mesh(track(new THREE.PlaneGeometry(140, 3200)), padMat);
+    strip.rotation.x = -Math.PI / 2; strip.position.set(0, 0.005, 1300); strip.receiveShadow = true; group.add(strip);
+    for (const p of parked) { cars.delete(p.id); p.dispose(); }
+    parked.length = 0;
+    cars.delete(local.id); local.dispose();
+    CAR_SPECS.forEach((s, i) => {
+      const x = -56 + i * 16;
+      const car = new Car({ ctx, spec: s, id: 'dyno' + i, name: s.id, color: CAR_COLORS[i % CAR_COLORS.length], position: new THREE.Vector3(x, 0.8, 200), quaternion: startQ, isLocal: true });
+      cars.set(car.id, car);
+      dyno.push({ car, x, t100: 0, v5: 0, v10: 0, v20: 0, vmax: 0, t: 0 });
+    });
+    local = dyno[0].car;
+  }
+  const camCar = local;
   for (const c of cars.values()) { try { ctx.audio.attachCar?.(c); } catch {} try { ctx.fx.attachCar?.(c); } catch {} }
-  ctx.cameraRig.setTarget(local);
+  ctx.cameraRig.setTarget(camCar);
+  const dynoStep = (dt) => {
+    for (const d of dyno) {
+      const c = d.car, k = c.controls;
+      d.t += dt;
+      const head = Math.atan2(c.forward.x, c.forward.z);
+      k.throttle = 1; k.brake = 0; k.handbrake = false; k.nitro = args.dyno === 'nitro' && c.nitro > 0;
+      k.steer = THREE.MathUtils.clamp(head * 3 + (c.position.x - d.x) * 0.05, -1, 1); // +X is the car's left
+      const kmh = c.speedKmh;
+      if (!d.t100 && kmh >= 100) d.t100 = d.t;
+      if (d.t <= 5) d.v5 = kmh; if (d.t <= 10) d.v10 = kmh; if (d.t <= 20) d.v20 = kmh;
+      d.vmax = Math.max(d.vmax, kmh);
+    }
+    if (dyno.length && !dyno.reported && dyno[0].t > (parseFloat(args.dynoTime) || 38)) {
+      dyno.reported = true;
+      for (const d of dyno) log(`DYNO ${d.car.spec.id.padEnd(9)} 0-100=${d.t100 ? d.t100.toFixed(1) + 's' : '--'} v5=${d.v5.toFixed(0)} v10=${d.v10.toFixed(0)} v20=${d.v20.toFixed(0)} vmax=${d.vmax.toFixed(0)} target=${d.car.tune.topSpeed} gear=${d.car.gear} hp=${(d.car.health * 100).toFixed(0)}`);
+    }
+  };
 
   // ---------------------------------------------------------------- telemetry + event log
   const subs = [];
@@ -283,7 +320,8 @@ export async function run(ctx, args) {
   return {
     def: { kind: 'dev' }, cars, ais: new Map(), localCar: local, localFinished: false, track: null,
     fixedUpdate(dt) {
-      if (auto.on) autopilot(dt);
+      if (dyno.length) dynoStep(dt);
+      else if (auto.on) autopilot(dt);
       else {
         const inp = ctx.input.getDriveInput(dt);
         const c = local.controls;
