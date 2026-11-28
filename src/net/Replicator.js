@@ -41,6 +41,7 @@ export class Replicator {
     let a = {};
     try { a = args() || {}; } catch {}
     this._log = !!(a.netlog || a.host || a.join);
+    this._follow = a.netFollow ? { at: parseFloat(a.netFollow) || 6, t0: 0, done: false } : null; // debug: chase cam on a remote car
     try {
       this._offs.push(net.on('rep', (data, from) => this._onSnap(data, from)));
       this._offs.push(net.on('rev', (m, from) => this._onEvent(m, from)));
@@ -125,12 +126,32 @@ export class Replicator {
         this._acc += dt;
         if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(now); }
       }
+      // Playout clock for remote cars: advances one fixed step per call (catch-up steps of one render frame sample
+      // consecutive times instead of the same wall-clock instant: no heading/position judder at low fps or after a
+      // hitch), never ahead of the wall clock, never more than 5 steps behind it; lag beyond 2 steps (left by slow-mo or
+      // by the loop dropping time after a long stall) is slewed away gently.
+      const dms = dt * 1000;
+      let pt = this._playT;
+      if (!(pt > now - 250 && pt <= now + 250)) pt = now;
+      else {
+        pt += dms;
+        if (pt < now - 2 * dms) pt += (now - 2 * dms - pt) * 0.02;
+        if (pt > now) pt = now; else if (pt < now - 5 * dms) pt = now - 5 * dms;
+      }
+      this._playT = pt;
       for (const e of this.cars.values()) {
         if (e.ownerId === this.localId || !e.buf.length) continue;
-        const delay = this._delayFor(e.lastFrom);
-        const t = this._sample(e, now - delay);
-        if (t) e.car.applyNetTarget(t);
+        // jitter-buffer changes are time-stretched instead of jumping the sample time: the buffer grows at half playback
+        // speed (a stall must not run it dry), shrinks at 10% faster playback
+        const want = this._delayFor(e.lastFrom);
+        let delay = e.delay;
+        if (!(delay > 0) || Math.abs(want - delay) > 400) delay = want;
+        else delay += Math.max(-0.1 * dms, Math.min(0.5 * dms, want - delay));
+        e.delay = delay;
+        const t = this._sample(e, pt - delay);
+        if (t) { if (this._log) this._headingCheck(e, t); e.car.applyNetTarget(t); }
       }
+      if (this._follow) this._followRemote(now);
       if (this._log && online && now - this._logAt > 3000) { this._logAt = now; this._debugLog(now); }
       if (now - (this._aiCheckAt || 0) > 1000) { this._aiCheckAt = now; this._fallbackAI(); }
     } catch (e) { console.error('[rep] fixedUpdate failed', e); }
@@ -216,16 +237,12 @@ export class Replicator {
     while (b.length > 2 && b[1].tl <= rt) b.shift();
     const a = b[0];
     if (rt <= a.tl || b.length === 1) { // too early (hold first) or only one snapshot (bounded extrapolation)
-      const dt = Math.max(0, Math.min(250, rt - a.tl)) / 1000;
-      copyState(T, a.s);
-      if (dt > 0) for (let i = 0; i < 3; i++) T.p[i] += a.s.v[i] * dt;
+      extrapolate(T, a.s, Math.max(0, rt - a.tl));
       return T;
     }
     const c = b[1];
     if (rt >= c.tl) { // late: extrapolate from newest (bounded)
-      const dt = Math.min(250, rt - c.tl) / 1000;
-      copyState(T, c.s);
-      for (let i = 0; i < 3; i++) T.p[i] += c.s.v[i] * dt;
+      extrapolate(T, c.s, rt - c.tl);
       return T;
     }
     const span = Math.max(1, c.tl - a.tl);
@@ -293,6 +310,68 @@ export class Replicator {
     const st = this.stats();
     console.log(`[rep] t=${Math.round(now % 1e6)} hz=${st.hz} delay=${st.delayMs} rx=${this._rx} owner=${this.session?.state?.leaderId?.slice(0, 10)} ${parts.join(' ')}`);
     this._rx = 0;
+    // heading check of remote proxies over the last window: yaw error max/mean (deg), steps > 3 deg / total, full rotation
+    // max, rendered (interpolated visual) yaw max, and the current snapshot/target/rendered yaws
+    const hd = [];
+    for (const [id, e] of this.cars) {
+      const h = e.hdg;
+      if (!h || !h.n || e.ownerId === this.localId) continue;
+      hd.push(`${id.slice(0, 10)}:${h.max.toFixed(1)}/${(h.sum / h.n).toFixed(2)} >3:${h.big}/${h.n} rot${h.rot.toFixed(1)} vis${h.vis.toFixed(1)} [${h.sy.toFixed(0)},${h.ty.toFixed(0)},${h.ry.toFixed(0)}]${h.air ? ' air' + h.air : ''}${h.big ? ' near' + h.near.toFixed(1) : ''}`);
+      h.n = 0; h.sum = 0; h.max = 0; h.big = 0; h.rot = 0; h.vis = 0; h.air = 0; h.near = 99;
+    }
+    if (hd.length) console.log(`[rep] hdg ${hd.join(' ')}`);
+  }
+
+  /**
+   * Debug (--netlog): time-aligned heading error of a remote proxy. The car's last post-physics pose represents the previous
+   * sample time + one step = this step's sample time, so it is compared with the target sampled now.
+   */
+  _headingCheck(e, T) {
+    const c = e.car, q = c._curQuat, vq = c.quaternion;
+    if (!q || !T.q) return;
+    const h = e.hdg || (e.hdg = { n: 0, sum: 0, max: 0, big: 0, rot: 0, vis: 0, air: 0, sy: 0, ty: 0, ry: 0, near: 99 });
+    const tq = T.q, tl = Math.hypot(tq[0], tq[1], tq[2], tq[3]) || 1;
+    const dot = Math.abs(q.x * tq[0] + q.y * tq[1] + q.z * tq[2] + q.w * tq[3]) / tl;
+    const rot = 2 * Math.acos(Math.min(1, dot)) * RAD2DEG;
+    const ty = yawOfQ(tq[0], tq[1], tq[2], tq[3]), ry = yawOfQ(q.x, q.y, q.z, q.w);
+    const nb = e.buf[e.buf.length - 1].s.q;
+    h.ty = ty * RAD2DEG; h.ry = ry * RAD2DEG; h.sy = yawOfQ(nb[0], nb[1], nb[2], nb[3]) * RAD2DEG;
+    if (rot > h.rot) h.rot = rot;
+    // heading is undefined with the nose pointing (nearly) straight up/down (tumbling): count those separately
+    const fy = 2 * (tq[1] * tq[2] - tq[3] * tq[0]) / (tl * tl);
+    if (Math.abs(fy) > 0.9) { h.air++; return; }
+    const err = Math.abs(wrapPi(ry - ty)) * RAD2DEG;
+    h.n++; h.sum += err; if (err > h.max) h.max = err;
+    if (err > 3) {
+      h.big++;
+      // nearest other car (contacts between proxies are resolved by our physics too and push them off their targets)
+      const p = c.position;
+      if (p) for (const o of this.cars.values()) {
+        if (o === e || !o.car.position) continue;
+        const d = p.distanceTo ? p.distanceTo(o.car.position) : 99;
+        if (d < h.near) h.near = d;
+      }
+    }
+    if (vq) { const ve = Math.abs(wrapPi(yawOfQ(vq.x, vq.y, vq.z, vq.w) - ty)) * RAD2DEG; if (ve > h.vis) h.vis = ve; }
+  }
+
+  /** Debug (--netFollow=<s>): N s after the first remote snapshot, point the chase cam at the leader's (else any) remote car. */
+  _followRemote(now) {
+    const f = this._follow;
+    if (f.done) return;
+    let pick = null;
+    const leader = this.session?.state?.leaderId;
+    for (const [id, e] of this.cars) {
+      if (e.ownerId === this.localId || !e.buf.length) continue;
+      if (!pick || id === leader || e.car.playerId === leader) pick = e;
+    }
+    if (!pick) return;
+    if (!f.t0) f.t0 = now;
+    if (now - f.t0 < f.at * 1000) return;
+    try {
+      const rig = (typeof window !== 'undefined' && window.__game?.cameraRig) || pick.car.ctx?.cameraRig;
+      if (rig) { rig.setTarget(pick.car); f.done = true; console.log('[rep] camera follows remote car ' + pick.car.id); }
+    } catch (err) { f.done = true; console.error('[rep] netFollow', err); }
   }
 
   dispose() {
@@ -309,6 +388,42 @@ function copyState(T, s) {
   T.h = s.h; T.n = s.n; T.rpm = s.rpm; T.wr = s.wr;
   copyExtras(T, s);
 }
+
+/**
+ * Bounded extrapolation from snapshot s by ms: position by velocity (<= 250 ms), rotation by angular velocity (<= 120 ms:
+ * covers a lost packet or two without a turning car's heading freezing, but limits overshoot when a crash reverses the spin
+ * during a stall). Past 250 ms the target is held still: velocities are zeroed, otherwise the proxy's velocity feed-forward
+ * would park it off the held target (v/kp ahead, w/kr rotated) until the owner comes back or the car is handed over.
+ */
+function extrapolate(T, s, ms) {
+  copyState(T, s);
+  if (!(ms > 0)) return;
+  const dt = Math.min(250, ms) / 1000;
+  for (let i = 0; i < 3; i++) T.p[i] += s.v[i] * dt;
+  rotateByAngVel(T.q, s.w, Math.min(0.12, dt));
+  if (ms > 250) for (let i = 0; i < 3; i++) { T.v[i] = 0; T.w[i] = 0; }
+}
+
+/** q (x,y,z,w array, in place) <- exp(w * dt / 2) * q : rotate by a WORLD-frame angular velocity w (rad/s) for dt s. */
+function rotateByAngVel(q, w, dt) {
+  if (!w || !(dt > 0)) return;
+  const wx = w[0] * dt, wy = w[1] * dt, wz = w[2] * dt;
+  const ang = Math.hypot(wx, wy, wz);
+  if (!(ang > 1e-9) || !Number.isFinite(ang)) return;
+  const s = Math.sin(ang / 2) / ang, dx = wx * s, dy = wy * s, dz = wz * s, dw = Math.cos(ang / 2);
+  const [x, y, z, qw] = q;
+  q[0] = dw * x + dx * qw + dy * z - dz * y;
+  q[1] = dw * y - dx * z + dy * qw + dz * x;
+  q[2] = dw * z + dx * y - dy * x + dz * qw;
+  q[3] = dw * qw - dx * x - dy * y - dz * z;
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  q[0] /= l; q[1] /= l; q[2] /= l; q[3] /= l;
+}
+
+const RAD2DEG = 180 / Math.PI;
+/** Heading (rad) of the car's local +Z (forward) axis in the world XZ plane; 0 = world +Z, + = toward world +X. */
+function yawOfQ(x, y, z, w) { return Math.atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y)); }
+function wrapPi(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
 
 const KNOWN_T = new Set(['p', 'q', 'v', 'w', 'c', 'h', 'n', 'rpm', 'wr']);
 function copyExtras(T, s) { for (const k in s) if (!KNOWN_T.has(k)) T[k] = s[k]; }

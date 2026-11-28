@@ -89,6 +89,20 @@ const tests = [
     }
     console.log(`       interpolated heading max error ${(maxErr * 180 / Math.PI).toFixed(3)} deg`);
     assert(maxErr * 180 / Math.PI < 0.5, 'interpolated heading error ' + (maxErr * 180 / Math.PI).toFixed(2) + ' deg');
+    // late snapshots (underrun): heading is extrapolated with the angular velocity (<= 120 ms), position with velocity (<= 250 ms)
+    let maxExt = 0;
+    for (const late of [30, 80, 120, 240]) {
+      const rt = 59 * 40 + late;
+      const T = rep._sample(e, rt);
+      const want = 2.6 + yawRate * (59 * 40 + Math.min(120, late)) / 1000, got = 2 * Math.atan2(T.q[1], T.q[3]);
+      maxExt = Math.max(maxExt, Math.abs(Math.atan2(Math.sin(got - want), Math.cos(got - want))));
+      assert(T.w[1] === yawRate, 'angular velocity kept while extrapolating');
+    }
+    console.log(`       extrapolated heading (30..240 ms late) max error ${(maxExt * 180 / Math.PI).toFixed(3)} deg`);
+    assert(maxExt * 180 / Math.PI < 0.5, 'extrapolated heading error ' + (maxExt * 180 / Math.PI).toFixed(2) + ' deg (rotation held instead of extrapolated?)');
+    // owner silent > 250 ms (crash / disconnect before the AI takeover): the target is held still, without velocities
+    const H = rep._sample(e, 59 * 40 + 1500);
+    assert(H.w[1] === 0 && H.v[0] === 0 && H.v[1] === 0 && H.v[2] === 0, 'held target has zero velocities');
   }],
 
   ['replication: remote car follows smoothly under loss/jitter; ownership hand-over', () => {

@@ -47,7 +47,7 @@ function stepCar(car, ctx) { car.fixedUpdate(DT); ctx.physics.step(DT); car.post
  * and a Replicator (no network loss here; Replicator interpolation is tested in replicator.test.mjs). Returns error stats of the
  * RENDERED proxy vs the target the Replicator handed to the car that step.
  */
-function runProxy(traj, seconds, { warm = 0.5 } = {}) {
+function runProxy(traj, seconds, { warm = 0.5, wall = null } = {}) {
   const ctx = makeCtx();
   const s0 = traj(0);
   const car = makeCar(ctx, 'remote1', s0.pos, s0.quat, false);
@@ -61,18 +61,20 @@ function runProxy(traj, seconds, { warm = 0.5 } = {}) {
   let maxYaw = 0, maxAng = 0, sumYaw = 0, n = 0, maxLead = 0, bad = 0, sendAcc = 1;
   const tq = new THREE.Quaternion(), rendered = new THREE.Quaternion();
   for (let i = 0; i < seconds * 60; i++) {
-    const t = i * DT; now = t * 1000;
+    const t = i * DT; now = wall ? wall(i) : t * 1000; // wall(i): wall-clock ms seen by fixed step i (render-frame batching)
     sendAcc += DT;
     if (sendAcc >= 0.04) {
       sendAcc = 0;
       const s = traj(t);
       const st = { p: [s.pos.x, s.pos.y, s.pos.z], q: [s.quat.x, s.quat.y, s.quat.z, s.quat.w], v: [s.vel.x, s.vel.y, s.vel.z], w: [s.angVel.x, s.angVel.y, s.angVel.z], c: [0.8, 0, 0, 0, 0], h: 1, n: 0, rpm: 3000, wr: 0 };
-      rep._onSnap(encodeSnapshots(now, [{ id: 'remote1', s: st, extras: '' }]), 'owner');
+      rep._onSnap(encodeSnapshots(t * 1000, [{ id: 'remote1', s: st, extras: '' }]), 'owner'); // owner's own clock; arrival = our (batched) clock
     }
     rep.fixedUpdate(DT);
     const target = car._netTarget;
     if (target) tq.set(target.q[0], target.q[1], target.q[2], target.q[3]).normalize();
-    if (t >= warm && target) {
+    // with render-frame batching only the pose after a frame's LAST step is ever drawn: measure those
+    const visible = !wall || i === 0 || wall(i) !== wall(i - 1);
+    if (t >= warm && target && visible) {
       const ye = Math.abs(wrap(yawOf(rendered) - yawOf(tq))) * DEG;
       const ae = qAngle(rendered, tq) * DEG;
       maxYaw = Math.max(maxYaw, ye); maxAng = Math.max(maxAng, ae); sumYaw += ye; n++;
@@ -134,6 +136,19 @@ const tests = [
       console.log(`       ${name}: yaw max ${r.maxYaw.toFixed(2)} / mean ${r.meanYaw.toFixed(2)} deg, full-rotation max ${r.maxAng.toFixed(2)} deg (same-step lead ${r.maxLead.toFixed(2)})`);
       assert(r.maxYaw < 3, `${name}: rendered heading off by ${r.maxYaw.toFixed(1)} deg`);
       assert(r.maxAng < 5, `${name}: rendered rotation off by ${r.maxAng.toFixed(1)} deg`);
+    }
+  }],
+
+  ['low fps (2 steps per render frame) and hitches: catch-up steps sample consecutive times', () => {
+    // the GameLoop runs several fixed steps per render frame; they all see the same wall clock
+    const fps30 = (i) => (Math.floor(i / 2) + 1) * 2 * DT * 1000;
+    // 60 fps with a 100 ms hitch every 1.5 s (the loop then runs 5-6 steps back to back)
+    const hitch = (i) => { const k = i % 90; return (i - k + (k < 6 ? 6 : k + 1)) * DT * 1000; };
+    for (const [name, wall] of [['30 fps', fps30], ['hitches', hitch]]) {
+      const r = runProxy(yawTraj({ yaw0: 0.5, yawRate: 2.5, speed: 18, slip: 0.3 }), 4, { wall });
+      console.log(`       ${name}, turning 2.5 rad/s: yaw max ${r.maxYaw.toFixed(2)} / mean ${r.meanYaw.toFixed(2)} deg, steps > 3 deg: ${r.bad}`);
+      // (before the playout clock + delay slew: 30 fps 1.4 deg, hitches 9 deg)
+      assert(r.maxYaw < (name === '30 fps' ? 1.2 : 2), `${name}: heading off by ${r.maxYaw.toFixed(2)} deg`);
     }
   }],
 
