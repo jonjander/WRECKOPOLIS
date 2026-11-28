@@ -17,6 +17,7 @@ import { createMode } from '../modes/index.js';
 import { CameraRig } from '../camera/CameraRig.js';
 import { UI } from '../ui/UI.js';
 import { DebugTools } from './debug.js';
+import { Updater } from '../update/Updater.js';
 
 export class Game {
   constructor(canvas) {
@@ -43,6 +44,7 @@ export class Game {
     this.session = new Session(this.net);
     this.ui = new UI(this);
     this.debug = new DebugTools(this);
+    this.updater = new Updater(this); // peer-to-peer auto-update (src/update); never throws
 
     bus.on('session:load-event', ({ event }) => this.loadEvent(event));
     bus.on('session:start-event', ({ event }) => { if (this.mode && this.mode.def.seed === event.def.seed) this.mode.start(event.startAt); else this._pendingStart = event; });
