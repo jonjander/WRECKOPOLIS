@@ -108,6 +108,7 @@ const P = {
   BACKFIRE: { pool: 'b', frame: F.FIRE0, frames: 4, life: [0.1, 0.18], size: [0.35, 0.6], ramp: R.BACKFIRE, drag: 4, spin: 3, shade: -1 },
   SCORCH: { pool: 'd', frame: F.SCORCH, mode: 2, life: [28, 32], size: [5, 6], ramp: R.DECAL },
   BLOOD_DECAL: { pool: 'd', frame: F.BLOODDECAL, mode: 2, life: [28, 32], size: [1.3, 2.1], ramp: R.DECAL },
+  BLOOD_POOL: { pool: 'd', frame: F.BLOODDECAL, mode: 2, life: [60, 75], size: [2.2, 3.0], ramp: R.DECAL }, // BLOOD MODE corpses
 };
 
 const QUALITY = {
@@ -208,6 +209,7 @@ export class FX {
       prevThrottle: 0, backfireCd: 0, backfirePops: 0, backfireT: 0,
       impactLocal: new THREE.Vector3(0, 0, 0), impactNormal: new THREE.Vector3(0, 1, 0), impactT: -10,
       lastImpactFx: -10, wreckBurst: false, lastHealth: car.health ?? 1, nitroLevel: 0, flames: null,
+      bloody: new Float32Array(4), btracks: null, // BLOOD MODE: metres of bloody tread left per wheel
     };
     this.cars.set(car, st);
   }
@@ -241,6 +243,7 @@ export class FX {
       this.alpha.setFog(fog); this.add.setFog(fog); this.decals.setFog(fog);
       this.alpha.update(dt, this.camera); this.add.update(dt); this.decals.update(dt);
       this.skids.update(dt, fog);
+      if (this.bloodSkids) this.bloodSkids.update(dt, fog);
     } catch (e) { if (!this._errLogged2) { this._errLogged2 = true; console.error('[fx] particle update failed', e && e.stack || e); } }
     if (this._stats) {
       this._statMs += performance.now() - t0; this._statN++; this._statT += dt;
@@ -469,6 +472,50 @@ export class FX {
     this._emitter(2, position.x, Math.max(gy, position.y - 0.3), position.z, duration, scale, gy);
   }
 
+  // ------------------------------------------------------------------ BLOOD MODE (src/blood) — additive API
+  /** Wheel `i` of `car` rolled through blood: it prints dark-red tread marks for the next `meters` (fading). */
+  bloodyTyre(car, i, meters = 45) {
+    if (settings.gore === false) return;
+    const st = this.cars.get(car); if (!st || i < 0 || i > 3) return;
+    if (meters > st.bloody[i]) st.bloody[i] = meters;
+  }
+  /** Big, long-lived blood pool decal on the ground (gore off: nothing). */
+  bloodPool(position, scale = 1) {
+    if (!position || settings.gore === false) return;
+    const floor = this._groundY(position.x, position.y, position.z, 2.5);
+    this._emit(P.BLOOD_POOL, position.x + sym(0.2), floor + 0.03, position.z + sym(0.2), 0, 0, 0, scale, 1, -1e9, 0.05, 0.5, 0.008, 0.012);
+  }
+  /** Directional jet of blood (stumps). Gore off: a few cartoon stars instead. */
+  bloodSpurt(position, dir = null, amount = 1) {
+    if (!position) return;
+    if (settings.gore === false) { if (Math.random() < 0.15) this._stars(position, 1); return; }
+    const dx = dir?.x ?? 0, dy = dir?.y ?? 1, dz = dir?.z ?? 0;
+    const floor = this._groundY(position.x, position.y, position.z, 3);
+    const n = Math.max(1, Math.round((2 + amount * 3) * this.Q.k));
+    for (let i = 0; i < n; i++) {
+      const sp = rnd(2.5, 5.5) * (0.6 + amount * 0.5);
+      this._emit(P.BLOOD, position.x, position.y, position.z, dx * sp + sym(0.8), dy * sp + rnd(0.5, 1.5), dz * sp + sym(0.8),
+        rnd(0.6, 1.1) * (0.6 + amount * 0.4), 1, floor + 0.03, 0, 0.85, 0.02, 0.03);
+    }
+    if (Math.random() < 0.06 * amount && position.y - floor < 1.5) {
+      this._emit(P.BLOOD_DECAL, position.x + sym(0.4), floor + 0.025, position.z + sym(0.4), 0, 0, 0, 0.35 + amount * 0.2, 1, -1e9, 0.3, 0.55, 0.01, 0.015);
+    }
+  }
+  _bloodTread(st, i, w, gx, gy, gz, speed, dt) {
+    if (!this.bloodSkids) this.bloodSkids = new Skidmarks({ max: Math.round(this.Q.skids * 0.6), texture: this.skidTex });
+    if (!this.bloodSkids.mesh.parent && this.scene) {
+      this.bloodSkids.uniforms.uFadeStart.value = 35; this.bloodSkids.uniforms.uFadeLen.value = 25;
+      this.scene.add(this.bloodSkids.mesh);
+    }
+    if (!st.btracks) st.btracks = [0, 1, 2, 3].map(() => this.bloodSkids.createTrack(0.3));
+    const left = st.bloody[i];
+    st.bloody[i] = Math.max(0, left - speed * dt);
+    const tr = st.btracks[i];
+    if (st.bloody[i] <= 0 || (w.surface || 'asphalt') === 'water') { this.bloodSkids.lift(tr); return; }
+    const f = clamp(left / 35, 0, 1);
+    this.bloodSkids.mark(tr, gx, gy + 0.03, gz, 0.12 + 0.68 * f, 0.42, 0.012, 0.018);
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
@@ -477,6 +524,7 @@ export class FX {
     this.cars.clear();
     this.flameGeo?.dispose(); this.flameMatInner?.dispose(); this.flameMatOuter?.dispose();
     this.alpha.dispose(); this.add.dispose(); this.decals.dispose(); this.skids.dispose();
+    this.bloodSkids?.dispose(); this.bloodSkids = null;
     for (const l of this.lights) { l.light.parent?.remove(l.light); l.light.dispose?.(); }
     this.lights.length = 0;
     this.atlas.dispose(); this.skidTex.dispose();
@@ -580,6 +628,7 @@ export class FX {
     const dist = cam ? cam.position.distanceTo(car.position) : 0;
     if (dist > 260) {
       for (const tr of st.tracks) this.skids.lift(tr);
+      if (st.btracks) for (const tr of st.btracks) this.bloodSkids.lift(tr);
       if (st.flames) for (const fl of st.flames) { fl.inner.visible = false; fl.outer.visible = false; }
       st.nitroLevel = 0;
       return;
@@ -598,8 +647,9 @@ export class FX {
     for (let i = 0; i < wheels.length && i < 4; i++) {
       const w = wheels[i];
       const tr = st.tracks[i];
-      if (!w || !w.contact || !w.worldPos) { this.skids.lift(tr); continue; }
+      if (!w || !w.contact || !w.worldPos) { this.skids.lift(tr); if (st.btracks) this.bloodSkids.lift(st.btracks[i]); continue; }
       const gx = w.worldPos.x - _up.x * wr, gy = w.worldPos.y - _up.y * wr, gz = w.worldPos.z - _up.z * wr;
+      if (st.bloody[i] > 0) this._bloodTread(st, i, w, gx, gy, gz, speed, dt);
       // slip in m/s of sliding (VEHICLE: slipLat = lateral contact-patch speed, slipLong = wheel surface speed - ground speed)
       let lat = Math.abs(w.slipLat || 0);
       const lon = Math.abs(w.slipLong || 0);

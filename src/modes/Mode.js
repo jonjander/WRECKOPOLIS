@@ -32,6 +32,7 @@ import { G, groups } from '../physics/physics.js';
 import { makeChaseCam } from './cams.js';
 import { args } from '../core/env.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
+import { BloodSystem } from '../blood/BloodSystem.js';
 
 // Ghosted cars keep colliding with the world but not with other cars.
 const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER);
@@ -497,6 +498,17 @@ export class Mode {
         if (list.length) try { this.ctx.replicator?.sendEvent?.('mode:score', { list }); } catch {}
       }
     }
+    if (this.blood) { try { this.blood.fixedUpdate(dt); } catch (e) { console.error('[mode] blood', e); } }
+  }
+
+  /** BLOOD MODE street crowd (src/blood): circuits only (no derby arena, no stunt stadium). */
+  _bloodFrame(dt) {
+    if (!this.blood && !this._bloodOff && this.track) {
+      if (this.track.path && !this.track.isArena && this.kind !== 'stunt' && this.kind !== 'derby') {
+        try { this.blood = new BloodSystem(this); } catch (e) { console.error('[mode] blood init', e); this._bloodOff = true; }
+      } else this._bloodOff = true;
+    }
+    if (this.blood) { try { this.blood.update(dt); } catch (e) { console.error('[mode] blood', e); } }
   }
 
   update(dt, alpha) {
@@ -516,6 +528,7 @@ export class Mode {
       }
     }
     try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
+    this._bloodFrame(dt);
     this._updateSlowmo();
     this._debugHooks(dt);
     if (this.started) {
@@ -669,6 +682,8 @@ export class Mode {
     }
     this.cars.clear();
     this.carState.clear();
+    try { this.blood?.dispose(); } catch (e) { console.error(e); }
+    this.blood = null;
     try { this.track?.dispose(); } catch (e) { console.error(e); }
   }
 }

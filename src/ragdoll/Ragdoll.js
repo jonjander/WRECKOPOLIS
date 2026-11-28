@@ -404,4 +404,46 @@ export class Ragdoll {
     // meshes use shared geometries/materials (character.js cache) — nothing else to free
     this.object.clear();
   }
+
+  // ------------------------------------------------------------- BLOOD MODE (src/blood) — additive API
+  /**
+   * Break a limb: the joint that holds part `name` (e.g. 'lowerLegL', 'lowerArmR', 'upperLegR') loses its muscle tone and
+   * its limits, and is held at a cartoon-wrong angle (knees bend forwards, elbows backwards). Returns true if it broke.
+   */
+  breakLimb(name, bend = 1) {
+    if (this.disposed) return false;
+    const i = this.joints.findIndex((j) => j.name === name);
+    if (i < 0) return false;
+    const j = this.joints[i];
+    this.joints.splice(i, 1); // out of the muscle loop (_setMuscles only drives this.joints)
+    (this.brokenJoints || (this.brokenJoints = [])).push(j);
+    (this.broken || (this.broken = new Set())).add(name);
+    try {
+      if (j.kind === 'rev') {
+        j.joint.setLimits(-3.0, 3.0);
+        const wrong = name.startsWith('lowerLeg') ? -1.35 * bend : 1.5 * bend;
+        j.joint.configureMotorPosition(wrong, 9, 0.6);
+      } else {
+        const A = RAPIER.JointAxis;
+        j.joint.configureMotorPosition?.(A.AngX, 0, 0, 0.2);
+        j.joint.configureMotorPosition?.(A.AngZ, 0, 0, 0.2);
+      }
+    } catch (e) { /* motor API missing: stays floppy */ }
+    const p = this.byName[name];
+    if (p) p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 2 * bend, y: (Math.random() - 0.5), z: (Math.random() - 0.5) * 2 * bend }, true);
+    return true;
+  }
+
+  /** Rip part `name` off (removes its joint; the part — and anything hanging from it — keeps simulating). Returns the part or null. */
+  detachLimb(name) {
+    if (this.disposed) return null;
+    let list = this.joints, i = list.findIndex((j) => j.name === name);
+    if (i < 0 && this.brokenJoints) { list = this.brokenJoints; i = list.findIndex((j) => j.name === name); }
+    if (i < 0) return null;
+    const j = list[i];
+    list.splice(i, 1);
+    try { this.ctx.physics.world.removeImpulseJoint(j.joint, true); } catch (e) { console.error('[ragdoll] detachLimb', e); }
+    (this.detached || (this.detached = new Set())).add(name);
+    return this.byName[name] || null;
+  }
 }

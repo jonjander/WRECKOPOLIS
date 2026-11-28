@@ -18,6 +18,7 @@ const DEFAULTS = {
   lastRoom: '',
   playerId: '',           // persistent random id so reconnects can reclaim their slot
   gore: true,             // blood splats on ragdolls
+  bloodMode: true,        // pedestrians + dogs on the tracks that break apart when hit (src/blood)
 };
 
 let data = { ...DEFAULTS };
