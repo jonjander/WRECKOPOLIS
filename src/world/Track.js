@@ -734,7 +734,7 @@ class Track {
       const dirt = sc.surface === 'dirt';
       const rb = this.sets.get(dirt ? 'dirt' : 'roadPlain');
       const fl = this.sets.get('flat');
-      const wallSet = this.sets.get(sc.style === 'alley' ? 'f_brick' : 'wood');
+      const wallSet = this.sets.get(sc.style === 'alley' ? 'f_brick' : sc.style === 'warehouse' ? 'f_warehouse' : 'wood');
       const phys = new MeshBuilder();
       const pts = sc.pts, m = pts.length, hw = sc.width / 2;
       let sAcc = 0;
@@ -748,7 +748,7 @@ class Track {
       }
       const up = new THREE.Vector3(0, 1, 0);
       const tint = dirt ? col(0xffffff) : col(0xd8d8dc);
-      const wallTint = sc.style === 'alley' ? col(0xc86048) : col(0xe8d0a0);
+      const wallTint = sc.style === 'alley' ? col(0xc86048) : sc.style === 'warehouse' ? col(0x8ec0dc) : col(0xe8d0a0);
       for (let k = 0; k < m - 1; k++) {
         const ds = pts[k].distanceTo(pts[k + 1]);
         const v0 = sAcc / 8, v1 = (sAcc + ds) / 8; sAcc += ds;
@@ -761,7 +761,7 @@ class Track {
         fl.quad(new THREE.Vector3(rights[k].x, rights[k].y - 1.5, rights[k].z), new THREE.Vector3(rights[k + 1].x, rights[k + 1].y - 1.5, rights[k + 1].z), rights[k + 1], rights[k], null, col(0x8a7a66));
       }
       this._trimesh(phys, sc.surface, 'concrete', 1.0);
-      const wallH = sc.style === 'alley' ? 6 : 2.4;
+      const wallH = sc.style === 'alley' ? 6 : sc.style === 'warehouse' ? 9 : 2.4;
       const stepK = 3;
       for (const side of [lefts, rights]) {
         for (let k = 0; k < m - stepK; k += stepK) {
@@ -773,10 +773,19 @@ class Track {
           const yaw = Math.atan2(b.x - a.x, b.z - a.z);
           const yb = Math.min(a.y, b.y) - 1.2;
           const q = [new THREE.Vector3(a.x, yb, a.z), new THREE.Vector3(b.x, yb, b.z), new THREE.Vector3(b.x, b.y + wallH, b.z), new THREE.Vector3(a.x, a.y + wallH, a.z)];
-          const uvW = sc.style === 'alley' ? [0, 0, len / 16, (wallH + 1.2) / 14] : [0, 0, len / 2, (wallH + 1.2) / 2];
+          const uvW = sc.style !== 'construction' ? [0, 0, len / 16, (wallH + 1.2) / 14] : [0, 0, len / 2, (wallH + 1.2) / 2];
           wallSet.quad(q[0], q[1], q[2], q[3], uvW, wallTint);
           wallSet.quad(q[1], q[0], q[3], q[2], uvW, shade(wallTint, 0.85));
           this._staticBox(mid.x, (a.y + b.y) / 2 + 1.0, mid.z, 0.3, 2.6, len / 2 + 0.3, yaw, sc.style === 'alley' ? 'concrete' : 'wood');
+        }
+      }
+      if (sc.style === 'warehouse') {
+        const met = this.sets.get('metal');
+        for (let k = 8; k < m - 9; k++) {
+          const yl = lefts[k].y + wallH, yr = rights[k].y + wallH, yl2 = lefts[k + 1].y + wallH, yr2 = rights[k + 1].y + wallH;
+          const A = new THREE.Vector3(lefts[k].x, yl, lefts[k].z), B = new THREE.Vector3(rights[k].x, yr, rights[k].z), C2 = new THREE.Vector3(rights[k + 1].x, yr2, rights[k + 1].z), D = new THREE.Vector3(lefts[k + 1].x, yl2, lefts[k + 1].z);
+          met.quad(A, B, C2, D, null, col(k % 6 < 1 ? 0xfff6c0 : 0x9aa4ae));
+          this.sets.get('neon').quad(B, A, D, C2, null, col(k % 6 < 1 ? 0xfff4c8 : (k % 2 ? 0x9eb0c0 : 0x95a8b8)));
         }
       }
       const e = pts[Math.min(m - 1, 6)], e2 = pts[Math.min(m - 1, 7)];

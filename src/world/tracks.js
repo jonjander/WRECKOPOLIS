@@ -48,6 +48,7 @@ export const TRACKS = [
       runoffs: [{ pos: [300, 60], len: 130, side: 'outer', depth: 22 }, { pos: [-300, 120], len: 110, side: 'outer', depth: 20 }, { pos: [160, 140], len: 90, side: 'outer', depth: 16 }],
       water: { nx: 0, nz: -1, c: 128, level: -1.6 },
       terrain: { paved: 'all' },
+      shortcuts: [{ from: [276, -2], to: [225, 103], side: 'R', via: [[250, 40], [235, 64]], width: 10, surface: 'asphalt', style: 'warehouse' }],
     },
   },
   { id: 'scrapbowl', name: 'The Scrapbowl', type: 'arena', theme: 'arena', timeOfDay: 'day', seed: 4004 },

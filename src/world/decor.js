@@ -336,7 +336,8 @@ function placeShortcutProps(ctx) {
   const { track, rng } = ctx;
   for (const sc of track.shortcuts || []) {
     const alley = sc.style === 'alley';
-    const kinds = alley ? ['dumpster', 'trash', 'trash', 'crate', 'crate', 'boom', 'cart', 'pallets', 'newsbox', 'tires', 'propane']
+    const kinds = sc.style === 'warehouse' ? ['crate', 'crate', 'crate', 'pallets', 'pallets', 'barrel', 'barrel_y', 'boom', 'boom', 'propane', 'tires']
+      : alley ? ['dumpster', 'trash', 'trash', 'crate', 'crate', 'boom', 'cart', 'pallets', 'newsbox', 'tires', 'propane']
       : ['cone', 'cone', 'barrier', 'pallets', 'hay', 'boom', 'propane', 'potty', 'crate', 'tires'];
     const pts = sc.pts, m = pts.length;
     for (let k = 10; k < m - 10; k += rng.int(2, 4)) {
@@ -351,7 +352,7 @@ function placeShortcutProps(ctx) {
       track.props.add(kind, x, a.y, z, Math.atan2(tx, tz) + (kind === 'dumpster' ? Math.PI / 2 : rng.range(-0.4, 0.4)));
     }
     // construction fence segments across the entries (smash through!)
-    if (!alley) {
+    if (sc.style === 'construction') {
       for (const k of [8, m - 9]) {
         const a = pts[k], b = pts[Math.min(m - 1, k + 1)];
         const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
