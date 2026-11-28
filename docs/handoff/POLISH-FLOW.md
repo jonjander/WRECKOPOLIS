@@ -81,7 +81,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
   - `--autokick=S` (host) kicks the first other driver through the lobby KICK row.
 - `--autoloop` (with `--host`): the leader restarts a tournament whenever the lobby comes back.
 - `node src/net/test/mpscenarios.mjs ui|kills|stuntkill|kick|loadsync` is a log-driven multi-instance scenario harness: it spawns instances, kills and restarts them at log-detected moments, then prints per-instance summaries and errors. Logs go to `scratch/mp_<i>.txt`.
-- `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). It also checks that an offline pause freezes the countdown. Result: **47 checks, fails=0**.
+- `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). It also checks that an offline pause freezes the countdown. It also checks that cup RESTART EVENT keeps the playlist, event index and seed. Result: **50 checks, fails=0**.
 
 ## Scenarios tested and results
 

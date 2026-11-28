@@ -157,6 +157,16 @@ export async function runUiTest(ui) {
     console.log('[uitest] cup playlist=' + (g.session.state?.playlist || []).map((e) => e.kind + ':' + (e.trackId || e.stuntId)).join(','));
     await wait(1500);
     await press('Escape'); expect('pause', 'cup pause');
+    {
+      const pl = (g.session.state?.playlist || []).length, seed = g.session.state?.event?.def?.seed;
+      await goto('RESTART EVENT'); await press('Enter'); await wait(3500); expect('hud', 'cup restart event');
+      const st = g.session.state;
+      const ok = st && st.playlist.length === pl && st.eventIndex === 0 && st.event?.def?.seed === seed && g.mode?.def?.seed === seed;
+      if (!ok) fails++;
+      console.log(`[uitest] ${ok ? 'ok  ' : 'FAIL'} cup restart keeps playlist/event: len ${pl}->${st?.playlist?.length} idx=${st?.eventIndex} seed ${seed}->${st?.event?.def?.seed}`);
+      await wait(1000);
+      await press('Escape'); expect('pause', 'cup pause 2');
+    }
     await goto('QUIT CUP'); await press('Enter'); await wait(300); expect('pause', 'quit cup asks first');
     await press('Enter'); await wait(600); expect('main', 'quit cup -> menu');
     if (g.session.state) { fails++; console.log('[uitest] FAIL session state not cleared after quitting the cup'); }
