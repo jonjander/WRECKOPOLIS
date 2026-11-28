@@ -201,6 +201,7 @@ export class Game {
 
   update(dt, scaledDt) {
     this.input.update();
+    this.input.driveEnabled = !!this.ui.wantsGameInput;
     if (this.input.pressed('debug')) this.debug.toggleOverlay();
     this.session.update(dt);
     if (this.mode && this.ctx) {

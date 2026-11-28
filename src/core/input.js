@@ -7,6 +7,8 @@
 // Gamepad: RT throttle, LT brake, left stick steer, A nitro, X handbrake, B look back,
 //   Y reset, RB eject, Back/View camera, Start pause, LB/RB also used in menus.
 
+import { settings } from './settings.js';
+
 const KEYMAP = {
   throttle: ['KeyW', 'ArrowUp'],
   brake: ['KeyS', 'ArrowDown'],
@@ -47,6 +49,7 @@ class Input {
     this.padState = { lx: 0, ly: 0, lt: 0, rt: 0, buttons: [] };
     this.usingPad = false;
     this.enabled = true;       // set false while a text field is focused
+    this.driveEnabled = true;  // Game sets false while a menu is open (online the sim keeps running)
     this._steerSmooth = 0;
     this.lastActivity = performance.now();
     window.addEventListener('keydown', (e) => {
@@ -106,7 +109,7 @@ class Input {
    * @returns {{throttle:number, brake:number, steer:number, handbrake:boolean, nitro:boolean, reset:boolean, lookBack:boolean, eject:boolean, ejectHeld:boolean, aimUp:number}}
    */
   getDriveInput(dt = 1 / 60) {
-    if (!this.enabled) return { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false, reset: false, lookBack: false, eject: false, ejectHeld: false, aimUp: 0 };
+    if (!this.enabled || !this.driveEnabled) return { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false, reset: false, lookBack: false, eject: false, ejectHeld: false, aimUp: 0 };
     const k = (a) => KEYMAP[a].some((c) => this.keys.has(c));
     const p = this.padState;
     let throttle = k('throttle') ? 1 : 0;
@@ -123,10 +126,11 @@ class Input {
     } else {
       this._steerSmooth = p.lx;
     }
+    const inv = settings.invertSteer ? -1 : 1;
     return {
       throttle,
       brake,
-      steer: Math.max(-1, Math.min(1, this._steerSmooth)),
+      steer: Math.max(-1, Math.min(1, this._steerSmooth * inv)),
       handbrake: this.held('handbrake'),
       nitro: this.held('nitro'),
       reset: this.pressed('reset'),
