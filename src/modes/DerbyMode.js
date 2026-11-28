@@ -11,7 +11,7 @@ import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { args } from '../core/env.js';
 
-const DERBY_DAMAGE_SCALE = 0.92, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
+const DERBY_DAMAGE_SCALE = 0.92, DERBY_DAMAGE_END = 1.45, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
 export class DerbyMode extends Mode {
@@ -102,6 +102,8 @@ export class DerbyMode extends Mode {
   }
 
   postPhysics(dt) {
+    // rising stakes: damage ramps up over the 3 minutes so the survivors keep dropping in the second half
+    if (this.started) this.ctx.damageScale = DERBY_DAMAGE_SCALE + (DERBY_DAMAGE_END - DERBY_DAMAGE_SCALE) * Math.min(1, this.elapsed / Math.max(30, this.timeLimit));
     super.postPhysics(dt);
     if (!this.started || this.endAt !== null) return;
     for (const car of this.cars.values()) if (this.alive(car)) this.stats.get(car.id).survival += dt;

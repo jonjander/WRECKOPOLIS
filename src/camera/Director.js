@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { bus } from '../core/events.js';
 import { args } from '../core/env.js';
-import { UP, clamp, lerp, smoothstep, easeInOut, expK, noise1, objPos, flatForward, flatSpeed, ChaseState, springTo } from './camUtil.js';
+import { CAM_RAY, UP, clamp, lerp, smoothstep, easeInOut, expK, noise1, objPos, flatForward, flatSpeed, ChaseState, springTo } from './camUtil.js';
 
 const TV_CHASE = { name: 'TV CHASE', dist: 7.4, height: 2.4, lookH: 1.0, fov: 58, speedDist: 2.8, speedFov: 9, yawK: 8, posK: 38, vK: 18 };
 const LOW_CHASE = { name: 'LOW CHASE', dist: 5.2, height: 0.95, lookH: 0.85, fov: 62, speedDist: 2.0, speedFov: 10, yawK: 11, posK: 55, vK: 24 };
@@ -282,7 +282,23 @@ export class Director {
         s.dur = s.type === 'boom' ? 3.6 : 3.8;
         s.center.copy(s.ev?.position || cp);
         s.ang = rand() * Math.PI * 2; s.angVel = pickSign() * 0.32;
-        s.r = s.type === 'boom' ? 15 : 9 + rand() * 3; s.h = s.type === 'boom' ? 5.5 : 3 + rand() * 1.5;
+        s.r = s.type === 'boom' ? 19 : 9 + rand() * 3; s.h = s.type === 'boom' ? 7.5 : 3 + rand() * 1.5;
+        // pick the orbit start angle with a clear view (city blocks would otherwise pull the lens into the fireball/smoke)
+        if (this.rig.getPhysics()) {
+          _c.copy(s.center); _c.y += 1.2;
+          let bestA = s.ang, bestClear = -1;
+          for (let k = 0; k < 8; k++) {
+            const a = s.ang + k * Math.PI / 4;
+            let clear = 0;
+            for (let m = -1; m <= 1; m++) { // the arc it will sweep must be clear too
+              const aa = a + m * s.angVel * 1.5;
+              _a.set(s.center.x + Math.sin(aa) * s.r, s.center.y + s.h, s.center.z + Math.cos(aa) * s.r);
+              if (this._los(_a, _c, 0)) clear++;
+            }
+            if (clear > bestClear) { bestClear = clear; bestA = a; if (clear === 3) break; }
+          }
+          s.ang = bestA;
+        }
         return true;
       }
       case 'ragdoll': {
@@ -417,7 +433,10 @@ export class Director {
     const L = _b.length();
     if (L < 0.1) return true;
     _b.multiplyScalar(1 / L);
-    const toi = this.rig.ray(a, _b, L);
+    // raw ray: a hit at toi 0 means the camera point itself is INSIDE a building/wall collider -> blocked
+    // (the rig's ray() treats toi 0 as "no hit", which let trackside towers spawn inside downtown buildings)
+    let toi = -1;
+    try { const h = this.rig.getPhysics().raycast(a, _b, L, CAM_RAY); if (h) toi = h.toi; } catch { toi = this.rig.ray(a, _b, L); }
     return toi < 0 || toi > L - 1.0;
   }
 
