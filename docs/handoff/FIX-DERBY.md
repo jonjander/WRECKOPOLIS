@@ -100,7 +100,7 @@ speedMul = 1 − fastTakes·k  (I was faster)   |   1 + slowTakes·|k|  (I was s
 - Every ramp is a truncated pyramid:
   - wooden incline and flat top;
   - **hazard-striped side flanks at 21°** (`FLANK_DEG`);
-  - a **sloped back at 27°** (`BACK_DEG`); the centre table-top gets a mirrored wooden down-ramp instead.
+  - a **sloped back at 22°** (`BACK_DEG`, first 27°, flattened to below the car's nose-chamfer angle); the centre table-top gets a mirrored wooden down-ramp instead.
 - The trimesh collider is built from exactly the same faces as the visual, wound outward automatically.
 - The centre piece is one table-top: x −12 … 6, 7 m up, 4 m flat, 7 m down, with flanks.
 - Footprints are kept as `track.ramps` (`rampFoot`). Props are not placed on them: junk piles, scattered cones and the
@@ -117,16 +117,37 @@ speedMul = 1 − fastTakes·k  (I was faster)   |   1 + slowTakes·|k|  (I was s
   header).
 - `--dev=vehicle --dyno=derbyturn [--surface=dirt|asphalt] [--derby] [--tests=c20,c35,c50,hb,st,rv] [--car=id]`.
 
-### Chassis CCD (all modes): hybrid soft/full (request from FIX-NORESPAWN)
-- **The problem:** full shape-cast CCD clamped the car's motion against one-way light props every step. A car shoving a cone
-  crawled while its speed still read 60–110 km/h, and props.js had to unpin it (kick + ghosting).
-- **The change** (`Car.js`, `SOFT_CCD`, `CCD_FULL_KMH`): every car always has **soft CCD with 0.5 m look-ahead**
-  (`setSoftCcdPrediction`). **Full CCD is switched on only above 115 km/h** (off again below 103 km/h, hysteresis).
-- Why not soft CCD alone: it let a car tunnel cleanly through a 1400 kg barrier at ≥ 200 km/h.
-- Why not a larger soft look-ahead: 1.5 m made phantom contacts with ramp slopes. A car hitting a 21° flank at 250 km/h
-  stopped dead and lost ~50 % health.
-- `--ccd=full` (old behaviour), `--ccd=soft` (never full), `--ccd=<m>` (another soft distance) are available for A/B tests.
-- Tunnel test: `--dev=vehicle --dyno=tunnel [--tunnelV=120,160,200]`.
+### Chassis CCD (request from FIX-NORESPAWN): measured; the default stays FULL CCD, the hybrid is opt-in
+- **The problem:** full shape-cast CCD clamps the car's motion against one-way light props. A car shoving a cone crawls
+  while its speed reads 60–110 km/h, and props.js unpins it (kick + ghosting).
+- **The suggestion** was soft CCD (`setSoftCcdPrediction(~0.5)`). I measured it (tables below) and did **not** make it
+  the default.
+- **What soft CCD gets right:**
+  - it removes the stalls (downtown 60 s: 25 → 0 stalls, 52 → 0 ghosted props; suburbs: 14 → 0);
+  - static walls, a zero-thickness trimesh wall, ramp flanks and trimesh landings hold at 120–400 km/h.
+- **What it gets wrong:**
+  - **Slopes.** At any soft distance ≥ 0.12 m, the car can't climb slopes steeper than about 25° (its nose chamfer) from
+    low speed: 27° fails 3/5, 32° fails 5/5, ≤ 24° is fine. Full CCD climbs all of them.
+  - **The Scrapbowl bank.** The concave floor-to-bank transition grabs the nose. A 60 km/h wall smack arrives at 52 km/h
+    instead of 59 km/h and does 5.1 % instead of 18.7 %. The steep top of the bank (28–37°) cannot be climbed from low
+    speed.
+  - **Heavy props.** Soft CCD alone tunnelled cleanly through a 1400 kg barrier at 200 and 250 km/h.
+- **The alternatives:**
+  - "No CCD below 115 km/h + full above" climbs everything, but the car rides over low heavy props untouched at 60–110 km/h.
+  - The hybrid "soft 0.5 always + full CCD above 115 km/h" fixes the tunnelling but keeps the slope and bank problems.
+- **The code** (`Car.js`, `CCD_ARG`): default = full CCD (unchanged behaviour).
+  - `--ccd=hybrid` = soft 0.5 + full above 115 km/h, with hysteresis; this is the best variant if the slope cost is
+    acceptable;
+  - `--ccd=<m>` = the same hybrid with another soft distance;
+  - `--ccd=nosoft` = no CCD below 115 km/h + full above;
+  - `--ccd=soft` = soft only.
+- Derby ramp backs were flattened 27° → 22° anyway, so they climb in every mode.
+- Tests:
+  - `--dev=vehicle --dyno=tunnel [--ccd=…] [--tunnelV=0,60,250] [--tunnelObst=box0.6,box1.2,triWall,flank21,barrier,landTri,slope27,…]`;
+  - `--quick=race --stats` for the props.js stall counters.
+- Suggestion for NORESPAWN: keep the props.js unpin. A cleaner fix would exclude light props from the car's CCD only (for
+  example by letting props.js handle car-vs-light-prop pushes itself and removing those pairs from the solver). That
+  needs props.js and can't be done from Car.js.
 
 ## Before / after numbers
 All runs: one Electron instance at a time, `--quality=low --width=960 --height=540`, muted.
@@ -181,18 +202,28 @@ Hank Hubcap   (mule, front 18 km/h k=-0.86 x2.64 -4.2%) <-> Big Earl (wedge, fro
 | after #4 | 7 (won by elimination at 173 s) | 33 s | 32 | 47 (11.0 % / 1.4 %) |
 | after #5 | 6 | 72 s | 55 69 | 33 (11.4 % / 2.2 %) |
 | after #6 | 3 | 50 s | 5 29 34 41 59 | 35 (10.8 % / 2.4 %) |
-| **merged** #7 (main + hybrid CCD) | 2 | 103 s | 5 17 27 32 38 45 | 40 (7.6 % / 2.2 %) |
-| **merged** #8 | 6 | 47 s | 9 10 | 50 (9.0 % / 2.7 %) |
-| **merged** #9 | 4 | 31 s | 23 24 37 39 | 40 (8.1 % / 1.9 %) |
+| merged #7 (main + soft-hybrid CCD, not the default) | 2 | 103 s | 5 17 27 32 38 45 | 40 (7.6 % / 2.2 %) |
+| merged #8 (soft hybrid) | 6 | 47 s | 9 10 | 50 (9.0 % / 2.7 %) |
+| merged #9 (soft hybrid) | 4 | 31 s | 23 24 37 39 | 40 (8.1 % / 1.9 %) |
+FINAL_DERBY_ROWS
 
 Across six final-number derbies: 2–7 cars out (mean 4.7), and every survivor ended at or below 69 % (most below 45 %).
 That meets the target: "usually ends by elimination or has most cars heavily damaged".
 
-Merged-build controlled tests reproduce the pre-merge numbers:
-- wall head-on at 64 km/h: 21.4 %; 60°: 18.6 %; head-on at 40 km/h: 9.1 %;
-- ring tire barrier: 12.6 % head-on, 7.7 % at 60°;
-- 64 km/h side ram on a parked brute: 19.2 % / 2.9–3.6 % (pre-merge, same matchup: 16–21 %);
-- ramps: see below; turning: identical (CCD does not touch handling).
+Merged build with the default full CCD (`--derbyTest=wall --dtestVerbose`) reproduces the pre-merge numbers:
+- wall head-on at 59 km/h: 18.7 %; 60°: 18.5 %; head-on at 40 km/h: 9.1 %; 45° at 86 km/h: 34.4 %;
+- ring tire barrier: 7.9 % head-on, 7.0 % at 60°;
+- every smack lands on the concrete wall (impact point u ≈ 1.16, 4.7–4.9 m up);
+- turning: identical (CCD does not touch handling).
+Final build (merged, full CCD default, 22° ramp backs):
+- ramps 20/20 on top;
+- tunnel spot check: 27° slope climbs from 0 and 60 km/h, the barrier is shoved at 0, 60 and 250 km/h, the 0.6 m wall holds at 250 km/h;
+- rams on a parked hauler (2100 kg pickup) at 64 km/h:
+  - side: victim 16.7 %, attacker 5.3 %;
+  - rear: 14.6 % / 5.1 %;
+  - side at 47 km/h: 9.8 % / 3.3 %;
+  - head-on, vandal at 59 km/h vs hauler at 47 km/h: hauler 9.8 %, vandal 16.4 %. The 720 kg-lighter vandal (1380 kg) still
+    loses a head-on despite being faster (×1.14 vs ×1.90 multipliers).
 
 Three earlier runs, with stronger interim numbers (`carDmgMul` 2.2, ramp end 1.8), had 6, 5 and 6 KOs. One of them lost
 4 cars in the first 38 s, which is why the numbers were toned down.
@@ -223,21 +254,25 @@ FPS 59–60, vehicle cost 0.4 ms/step, AI 0.11–0.14 ms/step.
 tops and hazard-striped sloped flanks.
 
 ### CCD (`--dyno=tunnel`, vandal, velocity set directly; "held" = did not pass through)
-| obstacle | full CCD | soft 0.5 only | soft 1.5 only | **hybrid (final)** |
-|---|---|---|---|---|
-| 0.6 m / 1.2 m static box wall, zero-thickness trimesh wall, 120–400 km/h | held | held | held | **held** |
-| 21° trimesh ramp flank, 120–400 km/h | rides up, ≤ 5 % | rides up, ≤ 5 % | stops dead, ~50 % at 250+ | **rides up, ≤ 5 %** |
-| 1400 kg barrier, 200–400 km/h | shoved 28–75 m | **clean tunnel** at 200 and 250 (barrier moved < 1.2 m, car undamaged) | clean tunnel at 250 | **shoved 28–75 m** |
-| landing on a trimesh floor (vertical 17–55 m/s) | held | held | held | **held** |
+| obstacle | **full CCD (default)** | soft 0.5 only | soft 1.5 only | hybrid soft 0.5 + full > 115 km/h | no CCD < 115 + full above |
+|---|---|---|---|---|---|
+| 0.6 m / 1.2 m static box wall, zero-thickness trimesh wall, 60–400 km/h | held | held | held | held | held |
+| 21° trimesh ramp flank, 60–400 km/h | rides up, ≤ 5 % | rides up, ≤ 5 % | stops dead, ~50 % at 250+ | rides up | rides up |
+| 1400 kg barrier, 40–110 km/h | shoved 4–11 m | shoved 3–5 m, car partly rides over | – | as soft | **car rides over untouched** |
+| 1400 kg barrier, 200–400 km/h | shoved 28–75 m | **clean tunnel** at 200 and 250 km/h | clean tunnel at 250 km/h | shoved 28–75 m | shoved 26–69 m |
+| landing on a trimesh floor (vertical 30–55 m/s) | held | held | held | held | held |
+| climb a 2 m slope from 0/20/40/60/90 km/h: 20°, 22°, 24° | all | all | – | all | all |
+| same, 27° / 32° | all / all | **2/5 / 0/5** | – | 2/5 / 0/5 | all / all |
+| Scrapbowl wall smack at 60 km/h, head-on: arrival speed / damage | 59 km/h / 18.7 % | – | – | 52 km/h / 5.1 % (bank foot grabs the nose) | – |
 
-At 120–160 km/h, in every mode, cars shove the barrier 10–20 m and then ride over it. That is not tunneling.
+At 120–160 km/h, in every mode with CCD, cars shove the barrier 10–20 m and then ride over it. That is not tunnelling.
 
 | 60 s, 12-car race | carStalls | ghosted light props | speedClamps |
 |---|---|---|---|
 | downtown, full CCD | 25 | 52 | 3 |
-| downtown, hybrid | **0** | **0** | 0 |
+| downtown, soft hybrid | **0** | **0** | 0 |
 | suburbs, full CCD | 14 (one crawl of 29 steps) | 20 | 1 |
-| suburbs, hybrid | **0** | 2 | 0 |
+| suburbs, soft hybrid | **0** | 2 | 0 |
 
 ## How to test
 ```
@@ -250,6 +285,8 @@ npx electron . --quick=derby --derbyTest=ramps --ai=0 --car=vandal --derbyTime=6
 npx electron . --dev=vehicle --dyno=derbyturn --derby --exitAfter=40 --timeout=80        # derby handling on dirt
 npx electron . --dev=vehicle --dyno=derbyturn --exitAfter=40 --timeout=80                # race handling on dirt (reverse fix)
 npx electron . --quick=derby --derbyOld ...                                               # old car physics, A/B
+npx electron . --dev=vehicle --dyno=tunnel [--ccd=hybrid] [--tunnelV=0,60,250] [--tunnelObst=slope27,barrier,box0.6] --exitAfter=8 --timeout=50
+npx electron . --quick=race --track=downtown --autodrive --ai=11 --stats [--ccd=hybrid] --exitAfter=60 --timeout=90   # "[props] runtime: … carStalls="
 ```
 (Add `--quality=low --width=960 --height=540` for light runs. Every test flag mutes audio and parks the window off-screen.)
 
@@ -266,8 +303,8 @@ npx electron . --quick=derby --derbyOld ...                                     
   was R 0.8 m with a 60° slide. Other cars reverse in a 5–8 m circle.
 - **Tire barriers.** AIs get shoved into them a lot (44–71 % total damage per derby, about 8 % of all damage). They are
   movable: a car can push one up the bank.
-- **Hybrid CCD.** Above 115 km/h, full CCD can still clamp a car against a light prop. props.js's unpin stays as the
-  fallback, and it saw 0 stalls in the hybrid runs.
+- **CCD unchanged by default.** The light-prop crawl that FIX-NORESPAWN reported is still there with full CCD (props.js
+  unpin/ghost handles it). The opt-in `--ccd=hybrid` fixes it, but changes slope and bank behaviour (see the CCD section).
 - **Harness quirks.** In `--derbyTest=ram|hits` the attacker sometimes stalls at about 25 km/h on a scenario (shows as 0 %
   damage). That is a harness issue, not physics.
 - **Scrape logging.** Scrape damage events below 1 % are not emitted (`silent`, unchanged), so the `[derby] REPORT`
@@ -277,7 +314,8 @@ npx electron . --quick=derby --derbyOld ...                                     
 - `Car.js` is the main overlap risk:
   - `fixedUpdate` gained 2 lines just before the `_remoteStep` call (speed history);
   - `_damage` has a new signature (`…, silent, kind`), and the `car:damage` payload gained `kind` and `info`;
-  - the constructor has the CCD switch;
+  - the constructor has the CCD switch (default unchanged: full), plus a per-step CCD toggle at the end of `_simulate`
+    (opt-in modes only);
   - the rest is in `_simulate`, `_updateDrivetrain`, `_impact`, `_scrape` and the new `_preSpeed` / `_speedK`.
 - `src/world/arena.js` (WORLD) has the ramps, tire barriers and prop filters. props.js is untouched: barrier props get a
   per-prop `type` copy from arena.js before `finalize`.
@@ -287,5 +325,12 @@ npx electron . --quick=derby --derbyOld ...                                     
 ## Requests to other modules
 - **LEAD**: the `src/game/debug.js` header could list `--derbyTest`, `--derbyLog`, `--derbyOld`, `--ccd`, and
   `--dyno=derbyturn|tunnel`. I didn't edit it; they are documented here and in the DerbyMode / devscene headers.
-- **NORESPAWN / WORLD**: with hybrid CCD the props.js unpin / ghost path should rarely trigger (0 stalls in the test races).
-  It can stay as a safety net.
+- **NORESPAWN / WORLD / LEAD (soft CCD)**: I did not switch the default. With soft CCD:
+  - slopes steeper than about 25° can't be climbed from low speed;
+  - the Scrapbowl bank foot slows every car heading for the wall (a 60 km/h head-on lands at 52 km/h: 5.1 % instead of
+    18.7 % damage);
+  - soft alone tunnels through a 1400 kg barrier at 200+ km/h.
+
+  If the light-prop crawl matters more than that, `--ccd=hybrid` is the variant to adopt; flip `CCD_MODE`'s default in
+  Car.js. Re-check with `--dyno=tunnel --tunnelObst=slope27,barrier` and `--derbyTest=wall --dtestVerbose`. The clean fix
+  would exclude light props from the car's CCD (props.js side).
