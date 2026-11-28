@@ -161,6 +161,48 @@ function makeBirdMaterial(white) {
   return m;
 }
 
+// ---- soft puffs (steam vents, sprinkler water): one instanced camera-facing draw call
+let PUFF_TEX = null;
+function puffTexture() {
+  if (PUFF_TEX) return PUFF_TEX;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 31);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  PUFF_TEX = new THREE.CanvasTexture(cv); PUFF_TEX.colorSpace = THREE.SRGBColorSpace;
+  return PUFF_TEX;
+}
+function makePuffMaterial() {
+  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null } }]);
+  uniforms.uMap.value = puffTexture();
+  return new THREE.ShaderMaterial({
+    uniforms, fog: true, transparent: true, depthWrite: false,
+    vertexShader: /* glsl */`
+      attribute vec4 iPos;   // xyz, size
+      attribute vec4 iCol;   // rgb, alpha
+      varying vec2 vUv; varying vec4 vCol;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv; vCol = iCol;
+        vec4 mvPosition = viewMatrix * vec4(iPos.xyz, 1.0);
+        mvPosition.xy += position.xy * iPos.w;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap;
+      varying vec2 vUv; varying vec4 vCol;
+      #include <fog_pars_fragment>
+      void main() {
+        float a = texture2D(uMap, vUv).a * vCol.a;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(vCol.rgb, a);
+        #include <fog_fragment>
+      }`,
+  });
+}
+
 const _v = new THREE.Vector3(), _m4 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3();
 
 export class LifeSystem {
@@ -233,6 +275,20 @@ export class LifeSystem {
       }
       this.flocks.push(flock);
     }
+    // steam vents (city / docks) and lawn sprinklers (suburbs / beach)
+    this.emitters = [];
+    if (!T.isArena && T.path && T.rights) {
+      const S = T.path.samples, n = S.length;
+      const vents = theme === 'downtown' || theme === 'industrial';
+      const step = Math.max(40, Math.floor(n / (vents ? 14 : 18)));
+      for (let i = Math.floor(rng.next() * step); i < n; i += step) {
+        const sg = rng.next() < 0.5 ? 1 : -1, r0 = T.rights[i], s = S[i];
+        const off = vents ? T.hw - rng.range(2, 4) : T.hw + (T.sw || 3) + rng.range(2.5, 5);
+        const x = s.position.x + r0.x * sg * off, z = s.position.z + r0.z * sg * off;
+        this.emitters.push({ kind: vents ? 0 : 1, x, y: gy(x, z) + (vents ? 0.05 : 0.15), z, acc: 0, ang: rng.next() * 6.28, phase: rng.next() * 6 });
+      }
+    }
+    this.maxPuffs = this.emitters.length ? (this.ctx.quality === 'low' ? 160 : 420) : 0;
     this._buildMeshes();
   }
 
@@ -263,6 +319,19 @@ export class LifeSystem {
       this.birdMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.birdMesh.frustumCulled = false; this.birdMesh.name = 'life:birds';
       group.add(this.birdMesh);
+    }
+    if (this.maxPuffs) {
+      const base = new THREE.PlaneGeometry(1, 1);
+      const g = new THREE.InstancedBufferGeometry();
+      g.index = base.index; g.setAttribute('position', base.attributes.position); g.setAttribute('uv', base.attributes.uv);
+      this.puffPos = new THREE.InstancedBufferAttribute(new Float32Array(this.maxPuffs * 4), 4); this.puffPos.setUsage(THREE.DynamicDrawUsage);
+      this.puffCol = new THREE.InstancedBufferAttribute(new Float32Array(this.maxPuffs * 4), 4); this.puffCol.setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute('iPos', this.puffPos); g.setAttribute('iCol', this.puffCol);
+      g.instanceCount = 0;
+      this.puffGeo = g; this._puffBase = base; this.puffMat = makePuffMaterial();
+      this.puffMesh = new THREE.Mesh(g, this.puffMat); this.puffMesh.frustumCulled = false; this.puffMesh.renderOrder = 3; this.puffMesh.name = 'life:puffs';
+      group.add(this.puffMesh);
+      this.puffs = []; // {x,y,z,vx,vy,vz,t,life,size,kind}
     }
     this._writeAll();
   }
@@ -315,6 +384,7 @@ export class LifeSystem {
     try {
       if (this.pedMesh) this._updatePeds(dt, cam, cl, blasts);
       if (this.birdMesh) this._updateBirds(dt, cam, cl, blasts);
+      if (this.puffMesh) this._updatePuffs(dt, cam);
     } catch (e) { console.error('[life] update', e); }
     blasts.length = 0;
     if (this._stats) {
@@ -468,12 +538,53 @@ export class LifeSystem {
     }
   }
 
+  _updatePuffs(dt, cam) {
+    const P = this.puffs, G = -9.81;
+    for (const e of this.emitters) {
+      if (cam) { const dx = e.x - cam.x, dz = e.z - cam.z; if (dx * dx + dz * dz > 140 * 140) continue; }
+      e.acc += dt * (e.kind === 0 ? 7 : 26);
+      e.ang += dt * 1.6;
+      while (e.acc >= 1 && P.length < this.maxPuffs) {
+        e.acc -= 1;
+        if (e.kind === 0) { // steam: slow rising, growing, drifting puffs (pulsing vent)
+          const pulse = 0.6 + 0.4 * Math.sin(this.time * 1.7 + e.phase);
+          P.push({ x: e.x + (Math.random() - 0.5) * 0.5, y: e.y, z: e.z + (Math.random() - 0.5) * 0.5, vx: 0.25 + (Math.random() - 0.5) * 0.4, vy: 1.6 + Math.random() * 1.2 * pulse, vz: (Math.random() - 0.5) * 0.4, t: 0, life: 2.4 + Math.random(), size: 0.7, kind: 0 });
+        } else { // sprinkler: rotating water jet arcs
+          const a = Math.sin(e.ang) * 1.3 + e.phase, sp = 5.5 + Math.random() * 1.2;
+          P.push({ x: e.x, y: e.y + 0.3, z: e.z, vx: Math.cos(a) * sp, vy: 3.6 + Math.random() * 0.8, vz: Math.sin(a) * sp, t: 0, life: 1.0, size: 0.22, kind: 1, y0: e.y });
+        }
+      }
+      if (e.acc > 1) e.acc = 1;
+    }
+    const pa = this.puffPos.array, ca = this.puffCol.array;
+    let w = 0;
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i];
+      p.t += dt;
+      if (p.t >= p.life) continue;
+      if (p.kind === 1) { p.vy += G * dt; if (p.y < p.y0 - 0.1) continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
+      if (p.kind === 0) { p.vy *= 1 - dt * 0.35; p.size += dt * 1.6; }
+      const k = p.t / p.life;
+      P[w++] = p;
+      const j = (w - 1) * 4;
+      pa[j] = p.x; pa[j + 1] = p.y; pa[j + 2] = p.z; pa[j + 3] = p.size;
+      if (p.kind === 0) { ca[j] = 1; ca[j + 1] = 1; ca[j + 2] = 1; ca[j + 3] = 0.3 * Math.min(1, k * 6) * (1 - k); }
+      else { ca[j] = 0.75; ca[j + 1] = 0.9; ca[j + 2] = 1; ca[j + 3] = 0.75 * (1 - k * k); }
+    }
+    P.length = w;
+    this.puffGeo.instanceCount = w;
+    if (w) { this.puffPos.needsUpdate = true; this.puffCol.needsUpdate = true; }
+  }
+
   dispose() {
     try { this._sub?.(); } catch {}
     if (typeof this._sub === 'object') try { bus.off?.('explosion', this._sub); } catch {}
     for (const m of [this.pedMesh, this.birdMesh]) if (m) m.parent?.remove(m);
     this._pedBase?.dispose(); this.pedGeo?.dispose(); this.pedMat?.dispose();
     this.birdGeo?.dispose(); this.birdMat?.dispose(); this.birdMesh?.dispose?.();
+    if (this.puffMesh) this.puffMesh.parent?.remove(this.puffMesh);
+    this._puffBase?.dispose(); this.puffGeo?.dispose(); this.puffMat?.dispose(); this.puffs = [];
     this.peds = []; this.birds = []; this.flocks = [];
   }
 }
