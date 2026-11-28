@@ -293,6 +293,25 @@ export const SFX = {
     for (const f of [392, 494]) chain(osc(ctx, 'sawtooth', f, t, 0.7), b);
     chain(b, shaper(ctx, 3), g, out);
   } },
+  // ---- city ambience details
+  bird: { dur: 1.0, variants: 4, gain: 0.35, fn(ctx, out, t, R) {
+    const n = 2 + Math.floor(R() * 5), base = rr(R, 2600, 4200);
+    let tt = t;
+    for (let i = 0; i < n; i++) {
+      const len = rr(R, 0.04, 0.09), f = base * rr(R, 0.85, 1.2);
+      const o = osc(ctx, 'sine', f, tt, len + 0.02);
+      o.frequency.setValueAtTime(f * (R() < 0.5 ? 0.8 : 1.25), tt); o.frequency.exponentialRampToValueAtTime(f, tt + len);
+      const l = osc(ctx, 'sine', rr(R, 30, 60), tt, len + 0.02); const lg = ctx.createGain(); lg.gain.value = f * 0.04; chain(l, lg, o.frequency);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, tt); g.gain.linearRampToValueAtTime(0.5, tt + 0.008); g.gain.linearRampToValueAtTime(0, tt + len);
+      chain(o, g, out);
+      tt += len + rr(R, 0.03, 0.12);
+    }
+  } },
+  dog: { dur: 1.2, variants: 2, gain: 0.4, fn(ctx, out, t, R) {
+    for (let i = 0, tt = t; i < 2; i++, tt += rr(R, 0.25, 0.4)) {
+      formantVoice(ctx, out, tt, R, { dur: 0.16, f0: [[0, rr(R, 380, 480)], [0.05, rr(R, 500, 600)], [0.16, 300]], vowels: [[0, 'aw'], [0.16, 'uh']], amp: [[0, 0], [0.015, 1], [0.08, 0.7], [0.16, 0]], vib: 30, vibDepth: 0.02, breath: 0.5, rasp: 6, shift: 1.3 });
+    }
+  } },
   // ---- UI / game stingers (chunky 90s)
   ui_move: { dur: 0.12, variants: 1, gain: 0.45, bus: 'ui', fn(ctx, out, t, R) {
     const o = osc(ctx, 'square', 1300, t, 0.06); o.frequency.exponentialRampToValueAtTime(800, t + 0.04);

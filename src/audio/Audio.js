@@ -354,6 +354,7 @@ export class AudioSystem {
         if (p) f.handle.setPosition(p);
       }
       this._propBudget = Math.min(6, this._propBudget + dt * 30);
+      this._updateAmbience(dt, now);
       // menu attract race: keep the world sounds in the background so the music leads
       this._attractT -= dt;
       if (this._attractT <= 0) {
@@ -366,6 +367,34 @@ export class AudioSystem {
     } catch (e) {
       if (this._errCount++ < 5) console.error('[audio] update failed', e && e.stack || e);
     }
+  }
+
+  /** Light city ambience during events: distant traffic hum + the odd bird, dog or far-away horn. */
+  _updateAmbience(dt, now) {
+    const active = this.cars.size > 0 && !this._attract && !this.paused;
+    if (!this._amb) {
+      const ctx = this.ctx;
+      const src = ctx.createBufferSource(); src.buffer = this.loops.brown; src.loop = true;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 380;
+      const src2 = ctx.createBufferSource(); src2.buffer = this.loops.pink; src2.loop = true; src2.playbackRate.value = 0.7;
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.6;
+      const g2 = ctx.createGain(); g2.gain.value = 0.25;
+      const g = ctx.createGain(); g.gain.value = 0;
+      src.connect(lp); lp.connect(g); src2.connect(bp); bp.connect(g2); g2.connect(g); g.connect(this.buses.sfx);
+      src.start(); src2.start(0, 0.7);
+      this._amb = { g, on: false, next: 3 };
+    }
+    const a = this._amb;
+    if (active !== a.on) { a.on = active; a.g.gain.setTargetAtTime(active ? 0.06 : 0, now, 0.8); }
+    if (!active) return;
+    a.next -= dt;
+    if (a.next > 0) return;
+    a.next = 3 + Math.random() * 7;
+    const L = this.L, ang = Math.random() * Math.PI * 2, r = Math.random();
+    const pos = this._ambPos || (this._ambPos = { x: 0, y: 0, z: 0 });
+    if (r < 0.55) { const d = 15 + Math.random() * 30; pos.x = L.x + Math.cos(ang) * d; pos.y = L.y + 6 + Math.random() * 6; pos.z = L.z + Math.sin(ang) * d; this.play('bird', { position: pos, volume: 0.6 + Math.random() * 0.4 }); }
+    else if (r < 0.7) { const d = 70 + Math.random() * 60; pos.x = L.x + Math.cos(ang) * d; pos.y = L.y; pos.z = L.z + Math.sin(ang) * d; this.play('horn', { position: pos, volume: 0.6, pitch: 0.8 + Math.random() * 0.4 }); }
+    else if (r < 0.8) { const d = 40 + Math.random() * 40; pos.x = L.x + Math.cos(ang) * d; pos.y = L.y; pos.z = L.z + Math.sin(ang) * d; this.play('dog', { position: pos, volume: 0.7, pitch: 0.85 + Math.random() * 0.3 }); }
   }
 
   _autoCountdown() {
