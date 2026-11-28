@@ -75,7 +75,8 @@ export class MainScreen extends Screen {
       { label: 'MULTIPLAYER', desc: 'Up to 20 maniacs. LAN or internet. No servers, no mercy.', action: () => ui.show('multiplayer') },
       { label: 'GARAGE', desc: 'Pick your ride, paint it loud, sign your name.', action: () => ui.show('garage') },
       { label: 'OPTIONS', desc: 'Volume, video, cameras and other boring stuff.', action: () => ui.show('options', { from: 'main' }) },
-      { label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', action: () => this.game.quit() },
+      { label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', labelFn: () => (this._quitArm ? 'REALLY QUIT?' : 'QUIT'),
+        action: () => { if (this._quitArm) { this.game.quit(); return; } this._quitArm = true; clearTimeout(this._quitT); this._quitT = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); } },
     ], { onBack: () => { this.menu.index = 5; this.menu.refresh(); } });
     this.desc = h('div', 'wk-menu-desc');
     m.appendChild(this.menu.el); m.appendChild(this.desc); el.appendChild(m);
@@ -116,7 +117,7 @@ export class MainScreen extends Screen {
     this.l3.classList.remove('wk-hide'); this.l3.classList.remove('in'); void this.l3.offsetWidth; this.l3.classList.add('in');
     clearTimeout(this._l3t); this._l3t = setTimeout(() => { this.l3.classList.add('wk-hide'); this._l3car = null; }, 4200);
   }
-  dispose() { super.dispose(); clearTimeout(this._l3t); }
+  dispose() { super.dispose(); clearTimeout(this._l3t); clearTimeout(this._quitT); }
   update(dt) {
     super.update(dt);
     if (this._descIx !== this.menu.index) { this._descIx = this.menu.index; this.desc.innerHTML = `<span>${escapeHtml(this.menu.current?.desc || '')}</span>`; this.desc.classList.remove('in'); void this.desc.offsetWidth; this.desc.classList.add('in'); }
@@ -183,15 +184,29 @@ export class QuickRaceScreen extends Screen {
     this.menu?.refresh();
   }
   surprise() {
+    if (this._spinning) return;
     const s = this.s;
-    s.kind = pick(EVENT_KINDS).kind;
-    s.trackId = pick(trackList(s.kind)).id;
-    s.stuntId = pick(stuntList()).stuntId;
-    s.laps = pick([2, 3, 3, 4, 5]);
-    s.aiCount = pick([5, 7, 9, 11, 15, 19]);
-    this.refreshCard();
-    this.ui.toast('THE WHEEL OF MAYHEM HAS SPOKEN!', { type: 'good', ms: 1500 });
-    clearTimeout(this._t); this._t = setTimeout(() => this.go(), 650);
+    const roll = () => {
+      s.kind = pick(EVENT_KINDS).kind;
+      s.trackId = pick(trackList(s.kind)).id;
+      s.stuntId = pick(stuntList()).stuntId;
+      s.laps = pick([2, 3, 3, 4, 5]);
+      s.aiCount = this.online ? s.aiCount : pick([5, 7, 9, 11, 15, 19]);
+      this.refreshCard();
+    };
+    // slot-machine spin: fast rolls that slow down, then lock in and go
+    this._spinning = true;
+    const delays = [60, 60, 60, 70, 80, 95, 115, 140, 175, 220];
+    let i = 0;
+    const step = () => {
+      if (this.disposed) return;
+      roll(); this.ui.sfx('move');
+      if (i < delays.length) { this._t = setTimeout(step, delays[i++]); return; }
+      this.ui.toast('THE WHEEL OF MAYHEM HAS SPOKEN!', { type: 'good', ms: 1500 });
+      this.cardEl.parentElement?.classList.add('locked');
+      this._t = setTimeout(() => { this._spinning = false; this.go(); }, 700);
+    };
+    step();
   }
   go() {
     const s = this.s;
@@ -205,8 +220,8 @@ export class QuickRaceScreen extends Screen {
     }
     this.ui.startQuick(opts);
   }
-  back() { this.ui.show(this.online ? 'lobby' : 'main'); }
-  dispose() { super.dispose(); clearTimeout(this._t); }
+  back() { clearTimeout(this._t); this._spinning = false; this.ui.show(this.online ? 'lobby' : 'main'); }
+  dispose() { super.dispose(); this.disposed = true; clearTimeout(this._t); }
 }
 
 // ================================================================== GARAGE

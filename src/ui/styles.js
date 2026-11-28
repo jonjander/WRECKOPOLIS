@@ -164,6 +164,9 @@ export const CSS = `
 .wk-card .chip { font-family: var(--ft); font-size: .95rem; padding: .15rem .55rem; background: var(--c); color: var(--ink); transform: skewX(-10deg); }
 .wk-card .icon { font-family: var(--ft); font-size: 7rem; line-height: 1; text-align:center; margin: .4rem 0 .2rem; color: #fff; text-shadow: .06em .06em 0 var(--m), .12em .12em 0 var(--ink); animation: wkFloat 3s ease-in-out infinite; }
 
+@keyframes wkPanelPop { 0% { transform: skewX(-8deg) scale(1.07) rotate(-1deg); } 100% { transform: skewX(-8deg) scale(1); } }
+.wk-card .wk-panel.locked { animation: wkPanelPop .35s ease-out; box-shadow: .5rem .5rem 0 var(--r), 1rem 1rem 0 rgba(21,18,31,.6); }
+
 /* ---------- garage ---------- */
 .wk-garage-canvas { position:absolute; right: 0; top: 0; width: 62%; height: 100%; pointer-events:auto; }
 .wk-garage-bg { position:absolute; inset:0; background: radial-gradient(ellipse at 68% 62%, #ffe27a 0%, #ffb43a 30%, #ff5a7a 62%, #6a2bd4 100%); }
