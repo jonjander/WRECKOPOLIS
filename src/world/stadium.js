@@ -85,9 +85,9 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
   const Z_LIP = Z_RAMP0 + RAMP_LEN;
   const profile = (z) => {
     if (z <= Z_TOWER_END) return TOWER_Y;
-    if (z <= Z_GROUND) { const f = (z - Z_TOWER_END) / (Z_GROUND - Z_TOWER_END); return TOWER_Y * (0.5 + 0.5 * Math.cos(Math.PI * f)); }
-    if (z <= Z_RAMP0) return 0;
-    if (z <= Z_LIP) { const f = (z - Z_RAMP0) / RAMP_LEN; return RAMP_H * (f * f * 0.35 + f * 0.65); }
+    if (z <= Z_GROUND) { const f = (z - Z_TOWER_END) / (Z_GROUND - Z_TOWER_END); return 0.06 + (TOWER_Y - 0.06) * (0.5 + 0.5 * Math.cos(Math.PI * f)); }
+    if (z <= Z_RAMP0) return 0.06;
+    if (z <= Z_LIP) { const f = (z - Z_RAMP0) / RAMP_LEN; return 0.06 + RAMP_H * (f * f * 0.35 + f * 0.65); }
     return 0;
   };
   const road = sets.get('road');
@@ -207,7 +207,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
         const xa = lx0 + gx * step, xb = Math.min(lx1, xa + step), za = lz0 + gz * step, zb = Math.min(lz1, za + step);
         const pa = V(xa, hAt(xa, za), za), pb = V(xa, hAt(xa, zb), zb), pc = V(xb, hAt(xb, zb), zb), pd = V(xb, hAt(xb, za), za);
         const wet = pa.y < -0.05 || pc.y < -0.05;
-        terrain.quad(pa, pb, pc, pd, [xa / 3, za / 3, xb / 3, zb / 3], wet ? col(0xe0cc90) : gcol);
+        terrain.quad(pa, pb, pc, pd, [xa / 3, za / 3, xb / 3, zb / 3], wet ? col(0xc0a870) : gcol);
         const k = bowl.pos.length / 3;
         bowl.pos.push(pa.x, pa.y, pa.z, pb.x, pb.y, pb.z, pc.x, pc.y, pc.z, pd.x, pd.y, pd.z);
         bowl.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
@@ -226,8 +226,8 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
       const p0 = V(c0.x + Math.cos(a0) * lake.radiusX, waterLevel, c0.z + Math.sin(a0) * lake.radiusZ), p1 = V(c0.x + Math.cos(a1) * lake.radiusX, waterLevel, c0.z + Math.sin(a1) * lake.radiusZ);
       wb.quad(V(c0.x, waterLevel, c0.z), V(c0.x, waterLevel, c0.z), p1, p0, [c0.x / 10, c0.z / 10, p1.x / 10, p1.z / 10], [1, 1, 1], V(0, 1, 0));
       // sandy shore ring
-      const s0 = V(c0.x + Math.cos(a0) * (lake.radiusX + 5), 0.015, c0.z + Math.sin(a0) * (lake.radiusZ + 5)), s1 = V(c0.x + Math.cos(a1) * (lake.radiusX + 5), 0.015, c0.z + Math.sin(a1) * (lake.radiusZ + 5));
-      lines.quad(V(p0.x, 0.016, p0.z), V(p1.x, 0.016, p1.z), s1, s0, null, col(0xf0dca0), V(0, 1, 0));
+      const s0 = V(c0.x + Math.cos(a0) * (lake.radiusX + 3), 0.015, c0.z + Math.sin(a0) * (lake.radiusZ + 3)), s1 = V(c0.x + Math.cos(a1) * (lake.radiusX + 3), 0.015, c0.z + Math.sin(a1) * (lake.radiusZ + 3));
+      lines.quad(V(p0.x, 0.016, p0.z), V(p1.x, 0.016, p1.z), s1, s0, null, col(0xc8a868), V(0, 1, 0));
     }
     // fix water uvs planar
     for (let k = 0; k < wb.pos.length / 3; k++) { wb.uv[k * 2] = wb.pos[k * 3] / 12; wb.uv[k * 2 + 1] = wb.pos[k * 3 + 2] / 12; }
@@ -246,7 +246,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
       for (let tier = 0; tier < 8; tier++) {
         const x = x0 + sg * tier * 1.6, y = tier * 1.2;
         const tq = sg < 0 ? [V(x, y + 1.2, z0), V(x, y + 1.2, z1), V(x - 1.6, y + 1.2, z1), V(x - 1.6, y + 1.2, z0)] : [V(x, y + 1.2, z1), V(x, y + 1.2, z0), V(x + 1.6, y + 1.2, z0), V(x + 1.6, y + 1.2, z1)];
-        fl.quad(tq[0], tq[1], tq[2], tq[3], null, col(tier % 2 ? 0x3a6ad8 : 0xe0281e));
+        fl.quad(tq[3], tq[2], tq[1], tq[0], null, col(tier % 2 ? 0x3a6ad8 : 0xe0281e));
         crowd.quad(V(x, y, z0), V(x, y, z1), V(x, y + 1.25, z1), V(x, y + 1.25, z0), [0, 0, 38 / 6, 1], [1, 1, 1]);
       }
       const xb = x0 + sg * 8 * 1.6;
