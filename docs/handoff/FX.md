@@ -50,6 +50,7 @@ node build.mjs
 node_modules\electron\dist\electron.exe . --dev=fx --shots=1.1,3,5.4,7 --shotPrefix=scratch/fx --exitAfter=8 --timeout=40
   --fxcam=wide|car|dirt|boom|wreck|props|nitro|chase|side   camera preset (chase/side follow the donut car and get boost post FX)
   --fxquality=low|medium|high   rebuild the post pipeline at that quality
+  --fxq=low|medium|high         recreate the FX instance at that particle quality
   --fxcrt                       CRT filter on
   --fxatlas[=path]              dump the particle atlas PNG (default scratch/atlas.png)
   --fxstats                     log FX CPU time + live particle counts every 2 s

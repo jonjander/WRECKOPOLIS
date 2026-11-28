@@ -50,7 +50,7 @@ const R = {
   AIR_RING: defineRamp([[0, '#ffffff', 1.0, 0.3, 0.1], [0.5, '#fff4e0', 0.7, 0.1, 0.75], [1, '#ffffff', 0.5, 0, 1.0]]),
   DUST_BURST: defineRamp([[0, '#ffffff', 1, 0.0, 0.45], [0.08, '#ffffff', 1, 0.6, 0.75], [0.5, '#ffffff', 1, 0.32, 1.5], [1, '#ffffff', 1, 0, 2.2]]),
   SOLID: defineRamp([[0, '#ffffff', 1, 1, 1], [0.85, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 0.8]]),
-  GLASS: defineRamp([[0, '#ffffff', 1.4, 1, 1], [0.8, '#e8f8ff', 1.2, 0.9, 1], [1, '#e8f8ff', 1, 0, 0.8]]),
+  GLASS: defineRamp([[0, '#ffffff', 1.1, 1, 1], [0.8, '#d8f4ff', 1.0, 0.85, 1], [1, '#d8f4ff', 0.9, 0, 0.8]]),
   GLINT: defineRamp([[0, '#ffffff', 8, 0, 0.3], [0.3, '#ffffff', 8, 1, 1], [1, '#d0f0ff', 4, 0, 0.2]]),
   EMBER: defineRamp([[0, '#ffffff', 9, 1, 1], [0.4, '#ffb040', 6, 1, 0.85], [1, '#ff3000', 2, 0, 0.3]]),
   NITRO_OUTER: defineRamp([[0, '#d8ecff', 3, 0.8, 0.5], [0.3, '#ffb040', 3.5, 0.95, 1], [0.7, '#ff5010', 2, 0.6, 1.2], [1, '#ff2000', 0.8, 0, 1.3]]),

@@ -11,6 +11,7 @@ import { getSpec } from '../vehicle/specs.js';
 import { bus } from '../core/events.js';
 import { nodeRequire } from '../core/env.js';
 import { getAtlasCanvas } from './textures.js';
+import { FX } from './FX.js';
 
 const CAMS = {
   wide: { pos: [0, 15, 36], look: [0, 0, -2] },
@@ -25,6 +26,10 @@ const CAMS = {
 };
 
 export async function run(ctx, args) {
+  if (args.fxq && ctx.fx) { // recreate the FX instance at another particle quality (low|medium|high)
+    try { ctx.fx.dispose(); } catch (e) { console.error(e); }
+    ctx.fx = new FX({ scene: ctx.scene, camera: ctx.camera, renderer: ctx.renderer, quality: String(args.fxq), physics: ctx.physics });
+  }
   const { scene, physics, fx, camera } = ctx;
   const env = createEnvironment(scene, { timeOfDay: 'day', quality: ctx.quality });
   fx.setPhysics?.(physics);
