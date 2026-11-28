@@ -421,6 +421,14 @@ export class SessionCore {
     } catch (e) { this._err('sendChat', e); }
   }
 
+  /** {ping (ms), via ('lan'|'direct'|'rtc'|'relay'|'local'), connected} for a player as seen from this machine (lobby list). */
+  peerStats(id) {
+    if (id === this.localId) return { ping: 0, via: 'local', connected: true };
+    if (this.state?.players[id]?.isAI) return { ping: 0, via: 'ai', connected: true };
+    const p = this.net.peers && this.net.peers.get ? this.net.peers.get(id) : null;
+    return p ? { ping: p.rtt, via: p.via, connected: !!p.connected } : { ping: null, via: null, connected: false };
+  }
+
   /** Seconds until the current deadline (results auto-advance, autostart, loading timeout) or null. */
   secondsLeft() {
     const s = this.state; if (!s || !s.deadline) return null;
@@ -1005,6 +1013,8 @@ export class SessionCore {
 
   _emitChanged() {
     const s = this.state; if (!s) return;
+    // not admitted yet (joining / rejected): keep the game out of it until we're in the player list
+    if (this.isOnline && !s.players[this.localId]) return;
     this._notices(s);
     this.bus.emit('session:changed', { state: s });
     this._emitTransitions(s);

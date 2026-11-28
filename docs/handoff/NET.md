@@ -105,7 +105,7 @@ oversized messages (fragmentation), unbounded queues (caps + link restart on ove
   `net.statusMessage`, `net.internetMessage`. Join input accepts a room code, `lan`, or `ip[:port]`.
   Lobby: `session.state.players`, `state.options`, `state.deadline/deadlineKind` (+ `session.secondsLeft()`),
   `session.setReady`, `session.setLocalPlayer`, `session.setOptions({aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds})`,
-  `session.startTournament()`, `session.isLeader`, `session.sendChat(text)` → bus `net:chat {from, name, text}`.
+  `session.startTournament()`, `session.isLeader`, `session.peerStats(id)` → `{ping, via, connected}`, `session.sendChat(text)` → bus `net:chat {from, name, text}`.
   Results screen: `session:results {results, standings, final, deadline}`; results carry `name, points, isAI`.
   New bus event `session:podium {standings, players, deadline}` after the last tournament event (lobby follows online).
   `session.advance()` lets the leader/offline player skip the results/podium wait. Notices come as `ui:message`.
