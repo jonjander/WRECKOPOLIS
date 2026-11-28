@@ -205,10 +205,15 @@ Hank Hubcap   (mule, front 18 km/h k=-0.86 x2.64 -4.2%) <-> Big Earl (wedge, fro
 | merged #7 (main + soft-hybrid CCD, not the default) | 2 | 103 s | 5 17 27 32 38 45 | 40 (7.6 % / 2.2 %) |
 | merged #8 (soft hybrid) | 6 | 47 s | 9 10 | 50 (9.0 % / 2.7 %) |
 | merged #9 (soft hybrid) | 4 | 31 s | 23 24 37 39 | 40 (8.1 % / 1.9 %) |
-FINAL_DERBY_ROWS
+| **final** #10 (merged, default full CCD, 22° ramp backs) | 5 | 61 s | 3 30 37 | 49 (9.4 % / 2.2 %) |
+| **final** #11 | 7 (won by elimination at 134 s) | 51 s | 76 | 43 (10.1 % / 2.4 %) |
+| **final** #12 | 5 | 124 s | 38 43 75 | 40 (8.1 % / 2.4 %) |
 
-Across six final-number derbies: 2–7 cars out (mean 4.7), and every survivor ended at or below 69 % (most below 45 %).
-That meets the target: "usually ends by elimination or has most cars heavily damaged".
+Across nine derbies at the final numbers: 2–7 cars out (mean 5.0), two won by elimination, first KO at 31–124 s. Nearly
+all survivors ended at or below 45 %, and none above 76 %. That meets the target: "usually ends by elimination or has
+most cars heavily damaged".
+Final race check: downtown, 12 cars, 60 s, default full CCD. 0 wrecks, 0 resets, 60 FPS. props.js handled 7 car stalls /
+15 ghosted props, which is the known full-CCD crawl.
 
 Merged build with the default full CCD (`--derbyTest=wall --dtestVerbose`) reproduces the pre-merge numbers:
 - wall head-on at 59 km/h: 18.7 %; 60°: 18.5 %; head-on at 40 km/h: 9.1 %; 45° at 86 km/h: 34.4 %;
