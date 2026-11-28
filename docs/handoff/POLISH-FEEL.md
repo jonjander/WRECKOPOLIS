@@ -19,10 +19,10 @@ screenshots after every change.
 ### Damage / wreck / ejection balance (task 2)
 - New `car.damageTakenScale` (default 1), set by RaceMode:
   - **0.55 for the local human player**. Attract mode is not affected.
-  - **1.5 for the AI field.** AIs wreck each other now and then; the player does not.
+  - **1.35 for the AI field.** AIs wreck each other now and then; the player does not.
 - A protected car (`damageTakenScale < 1`) needs a 30 % harder frontal stop (Δv > 22 m/s) before the driver is ejected.
 - **Per-blast damage cap**: one explosion can never wreck a healthy car on its own; the car still flies.
-  - The cap is 0.45 for normal cars and 0.22 for the protected player car.
+  - The cap is 0.45 for normal cars and 0.22 for the protected player car. On top of that, a blast never takes the protected player car below 10 % health: AI wrecks cooking off next to you can't deliver the final blow.
   - This stops a runaway where wreck → car explosion → wreck spread through a whole pack (it caused 7 wrecks in 30 s on docks).
   - The earlier boardwalk case, where a first-corner barrel chain wrecked the player 15 s into the race, is gone.
 - Explosive props: careful AIs (Pro, Grandma, skilled and calm) now steer around explosive barrels and propane tanks.
@@ -30,7 +30,7 @@ screenshots after every change.
   - The rest of the field still ploughs through. Barrel chains remain the main source of race-day explosions.
   - Making everyone avoid them killed the spectacle (0 wrecks per race).
 - **Derby pacing** (`DerbyMode`):
-  - `ctx.damageScale` ramps from 1.0 to 1.8 over the 3 minutes.
+  - `ctx.damageScale` ramps from 1.0 to 1.8 over the 3 minutes (`DERBY_DAMAGE_SCALE` / `DERBY_DAMAGE_END`).
   - `ctx.blastDamageScale = 0.6`.
   - `ctx.ejectDvScale = 1.5`: a frontal smack no longer throws the driver out, since head-ons are the point of a derby. Ejection on wreck still happens.
   - Before: 9 of 20 cars were out after 30 s and the derby was over well before 3:00. Now: early barrel-row chaos, then knock-outs spread over the whole clock.
@@ -68,7 +68,9 @@ screenshots after every change.
 - **Crash shake** for the followed car on `car:impact`, scaled by Δv, and **landing shake** on `car:land`, scaled by impact speed. Player cams only.
 - **Director**:
   - The line-of-sight test now treats "camera point inside a collider" as blocked. The rig's `ray()` treats toi 0 as no hit, which let trackside towers pass inside downtown buildings.
-  - BOOM and crash orbit cams pick a clear start angle (8 candidates, the swept arc is checked too) and orbit wider and higher (19 m / 7.5 m). Before, the attract menu sometimes showed a screen full of smoke.
+  - BOOM and crash orbit cams pick a clear start angle (8 candidates, the swept arc is checked too). In a tight street they hold that angle instead of sweeping into a wall.
+  - BOOM cam orbits at 24 m / 9 m with a 70→58° lens; crash cam at 11–14 m / 3.8–5.3 m. Before, the attract menu sometimes showed a screen full of smoke or fireball.
+  - Trackside telephoto widens fast as the car closes in. Before, a car passing at 150 km/h filled the whole frame.
   - Driverless cars are scored down; the ragdoll gets its own shot.
 - Hood and bumper offsets checked on boxer (tall) and wedge (low); both are correct.
 
@@ -82,7 +84,40 @@ screenshots after every change.
 - Cars flipping on kicker-ramp edges and on explosive barrels in road works were AI line choices, fixed in the AI (see above). Flip resets in 20-car races are now 0–5 per race.
 
 ## How verified
-FINAL_NUMBERS
+Commands: `node build.mjs`; `node src/modes/scoring.test.mjs`;
+`electron . --quick=race --track=<t> --autodrive --ai=19 --spectate --stats --exitAfter=270 --timeout=310` (full 3-lap race);
+`electron . --quick=derby --track=scrapbowl --autodrive --ai=19 --spectate --stats --exitAfter=192`;
+`--menuShot=main --shots=…` (attract); solo traces `--ai=0 --car=<id> --aiTrace=0 --aiTraceEvery=6`; `--aiPlow=2.5 --vehLog`;
+`--aiCut --aiLog`; `--kbdSteer`; `--camMode=2|3` (hood/bumper).
+
+**3-lap, 20-car races** (AI telemetry + spectacle counters at the end of the race; the local car is the autodrive AI, skill 0.9,
+standing in for a good human). No console errors in any run.
+
+| track | baseline AI stuck / resets / wall hits | after | baseline wrecks / ejections | after | player (autodrive) wrecks / ejections |
+|---|---|---|---|---|---|
+| downtown | 12 / 6 / 113 in only 100 s | 8 / 1–2 / 121 (full race) | n/a | 0–2 / 0–1 | 0 / 0 |
+| suburbs | 21 / 10 / 336 | 3–12 / 4–7 / 239–334 | 5 / 4 | 1–8 / 1–5 | 0 / 0 |
+| docks | 36 / 12 / 644 | 8–14 / 5–11 / 494–508 | 11 / 7 | 7 (final) / 2 | 0 / 0 (final) |
+| boardwalk | 6 / 3 / 308 | 4–14 / 0–6 / 215–235 | 5 / 2 (player wrecked) | 1–2 / 1–3 | 0 / 0 |
+
+- Explosions with shockwaves: 3–4 per race on downtown, 9–12 on boardwalk/suburbs, 20+ on docks.
+- AI shortcuts: 4–11 per race on downtown/suburbs/docks; boardwalk has none.
+- Best AI laps: downtown 68–75 s, suburbs 69–73 s, docks 58–60 s, boardwalk 60 s. Autodrive "player" laps: downtown 78–81, suburbs 77–81, docks 74, boardwalk 67–69, so the AI field is competitive with or faster than a good player.
+- Solo downtown trace before the steering fix: lap 1 89.7–100 s, wall taps every few seconds, 4–9 m wide in every 90° corner. After: corners on the line.
+
+**Derby** (20 cars, 3:00):
+- Before: 9 of 20 out after 30 s, and the derby ended long before the clock.
+- After (final settings): 5 out by 0:30, 6 by 1:00, 11 by 1:30, 15 by 2:00, 5 survivors at 3:00.
+- 240+ car-car hits, 98 blasts, 15 car explosions, 4 ejections, no console errors.
+- Screenshots at 0:30, 1:40 and 2:30 show constant fights, burning wrecks and tumbling cars.
+
+**Attract**: lively from 1.5 s (rolling start). Director checked at 2–20 s on docks/suburbs: chase, low chase, fly-by and trackside shots are good. The smoke-filled crash cam, fireball-filled boom cam and car-filled trackside telephoto were fixed and re-checked.
+
+**Performance**, single instance (other agents' electron instances were running too), downtown, 20 cars:
+- Vehicle 0.52–0.57 ms per physics step; AI 0.59 ms per step (budget 1.5 ms).
+- 60 FPS, p99 frame 22.6 ms.
+- No per-step allocations were added: combo strings are cached; shortcut tables are built once in the constructor; the derby target filter is a method, not a closure.
+- With 4–5 race instances running in parallel the logged cost roughly doubles; that is contention, not a regression.
 
 ## Open issues / requests to other modules
 - **FLOW (`src/ui/hud.js`)**:
