@@ -23,10 +23,11 @@ races on downtown/suburbs with 20 cars and a derby run at ~58-60 FPS, no console
   downforce. Measured: full lock at ~85 km/h = sustained 10–25° drift depending on car (no spin, no rollover even for van/pickup);
   handbrake = proper handbrake turn; curbs at 100+ km/h stay flat. Straight-line traction control above ~45 km/h (no smoky wheelspin
   cruising; launch burnouts and powerslides with steering/handbrake untouched).
-- **Dyno** (`--dev=vehicle --dyno`): 0-100 km/h 4.4 s (wedge) … 7.2 s (boxer), ~1 s quicker with nitro; top speeds 155–225+ km/h by car;
-  100→0 braking 28–35 m.
+- **Dyno** (`--dev=vehicle --dyno`): 0-100 km/h 4.4 s (wedge) … 7.0 s (boxer), ~1 s quicker with nitro; top speeds 155–225+ km/h by car;
+  100→0 braking 28–35 m. Full-lock bang-bang lane changes at 140–195 km/h (`--dyno=slalom`): 27–41° slides, no car rolls over.
 - **Air**: auto-level toward the ground below; throttle/brake = gentle nose down/up; **handbrake + W/S = flips, handbrake + A/D =
   barrel rolls** (leveling backs off). `car.airSpin` and the `car:land` payload carry the rotation done in the air (see events).
+  `airTime`, air tricks and air nitro only count free flight (a car tumbling along on its roof is not "in the air").
 - **Flip recovery**: on its side & slow → auto-rights after 0.9 s; upside down/stuck 2.5 s → `car.needsRespawn = true` (not for wrecks).
 - **Nitro**: 4 s full burn, tapered thrust, less drag; rear lateral grip ×0.72 and lighter/weaker front while boosting. Refill: drifting,
   airtime, damage dealt to other cars, `prop:broken` (`e.nitro` × 2.5, WORLD values), `addNitro()`.
@@ -62,7 +63,8 @@ node_modules\electron\dist\electron.exe . --dev=vehicle --timeout=90           #
 node_modules\electron\dist\electron.exe . --dev=vehicle --autodrive --stats --route=2 --closeup=side --exitAfter=16 --timeout=60
    --route=0 ramp+drift | 1 slalom+wall | 2 nitro wall crash (ejection over the wall) | 3 T-bone parked van | 4 big air | 5 skidpad | 6 curbs
    --car=<id>  --closeup[=side|front|chase]  --netghost (remote proxy via getNetState/applyNetTarget, 120 ms late)
-   --dyno | --dyno=nitro | --dyno=brake (all 8 cars on a 3 km strip: 0-100, top speed, 100-0)   --stack (car dropped on a van)
+   --dyno | --dyno=nitro | --dyno=brake | --dyno=slalom (all 8 cars on a 3 km strip)   --stack (car dropped on a van)
+   --booms[=sec] (periodic explosions beside the autopilot car)
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --ai=19 --stats --exitAfter=30 --timeout=70   # logs "[veh] perf: N cars, X ms/step"
 ```
 
