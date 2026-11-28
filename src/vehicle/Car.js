@@ -1193,6 +1193,7 @@ export class Car {
   // =====================================================================================================================
   /** Internal damage application. lp/dirLocal: car-local contact point & push direction (for dents). */
   _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false, kind = 'other') {
+    const info = this._dmgInfo; this._dmgInfo = null; // (set by _impact just before this call)
     if (!(amount > 0) || !this.isLocal) return;
     amount *= this.damageTakenScale; // modes protect the local human player a little (race: ordinary contact never wrecks you)
     if (this.wrecked) {
@@ -1213,8 +1214,7 @@ export class Car {
       this._steerPull = (this._pullSign || 1) * Math.min(0.09, (z.front - 0.35) * 0.18);
     }
     if (lp && dirLocal && dentStrength > 0) this._dent(lp, dirLocal, dentStrength);
-    if (!silent || amount > 0.01) bus.emit('car:damage', { car: this, amount, zone, health: this.health, source: source || null, kind, info: this._dmgInfo });
-    this._dmgInfo = null;
+    if (!silent || amount > 0.01) bus.emit('car:damage', { car: this, amount, zone, health: this.health, source: source || null, kind, info });
     this._checkParts(zone, amount);
     if (this.health <= 0) this._wreck();
   }
