@@ -490,7 +490,7 @@ function createSkipping(mode) {
 }
 
 export const STUNTS = [
-  { id: 'longjump', name: 'AIR MAIL', desc: 'Launch yourself through the windshield. Farthest landing wins.', unit: 'm', variant: 'field', aim: { min: 5, max: 60, def: 30 }, autoAngle: [32, 44], hint: 'Fast run-up, ~40 degree launch', create: createLongJump },
+  { id: 'longjump', name: 'AIR MAIL', desc: 'Launch yourself through the windshield. Farthest landing wins.', unit: 'm', variant: 'field', aim: { min: 5, max: 60, def: 30 }, autoAngle: [32, 44], hint: 'Fast run-up, ~40 degree launch', recordLine: true, create: createLongJump },
   { id: 'highjump', name: 'SKY SCRAPER', desc: 'Clear the bar between two towers. It goes up every time you make it.', unit: 'm', variant: 'field', aim: { min: 5, max: 70, def: 45 }, autoAngle: [48, 58], hint: 'Steep angle, max speed', create: createHighJump },
   { id: 'bowling', name: 'STRIKE KING', desc: 'You are the bowling ball. Ten giant pins. Do the math.', unit: 'pts', variant: 'field', aim: { min: 3, max: 50, def: 16 }, autoAngle: [14, 19], hint: 'Low and fast, slide into the pins', create: createBowling },
   { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 22 }, autoAngle: [18, 26], hint: 'Bullseye = 50, treble ring x3', create: createDarts },

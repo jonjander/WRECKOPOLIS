@@ -464,6 +464,7 @@ export class StuntMode extends Mode {
       }
     }
     this._updateArc();
+    if (this.stunt.recordLine) this._updateRecordLine();
     if (this._slowUntil && performance.now() > this._slowUntil) this._setSlowmo(1);
     if (this.ragdoll && this.ragOwned) { try { this.ragdoll.update(dt); } catch (e) { console.error(e); } }
     if (this.phase === 'scored' && this.phaseT > SCORED_HOLD) {
@@ -508,6 +509,31 @@ export class StuntMode extends Mode {
       arr[i * 3] = x0 + vx * t; arr[i * 3 + 1] = y0 + vy * t - 0.5 * g * t * t; arr[i * 3 + 2] = z0 + vz * t;
     }
     this._arc.geometry.attributes.position.needsUpdate = true;
+  }
+
+  /** "TO BEAT" line across the field at the current leader's distance (distance events). */
+  _updateRecordLine() {
+    const top = this._ranked()[0];
+    const best = top && top.best > 0 ? top.best : null;
+    const key = best === null ? '' : `${top.id}:${best}`;
+    if (key === this._recordKey) return;
+    this._recordKey = key;
+    if (!this._record) {
+      const g = this.D.add(new THREE.BoxGeometry(this.stadium.landing.width * 0.85 || 100, 0.12, 1.4));
+      const m = this.D.add(new THREE.MeshStandardMaterial({ color: 0xff2d92, emissive: 0xff2d92, emissiveIntensity: 0.8, roughness: 0.4 }));
+      this._record = { mesh: new THREE.Mesh(g, m), label: null };
+      this.ctx.scene.add(this._record.mesh);
+    }
+    const r = this._record;
+    r.mesh.visible = best !== null;
+    if (r.label) { this.ctx.scene.remove(r.label.sprite); r.label.dispose(); r.label = null; }
+    if (best === null) return;
+    const gy = this.stadium.groundY ?? 0;
+    this.toWorld(best, 0, gy + 0.08, r.mesh.position);
+    r.mesh.rotation.set(0, Math.atan2(this.L.dir.x, this.L.dir.z), 0);
+    r.label = makeLabelSprite(['TO BEAT', `${String(top.name).toUpperCase().slice(0, 14)} ${fmtScore(best, this.stunt.unit)} M`], { color: '#ff2d92', scale: 12 });
+    this.toWorld(best, -(this.stadium.landing.width * 0.3 || 30), gy + 6, r.label.sprite.position);
+    this.ctx.scene.add(r.label.sprite);
   }
 
   /** Cinematic fly-in during the first countdown: target overview -> behind the car. */
@@ -641,6 +667,7 @@ export class StuntMode extends Mode {
     this._disposeRagdoll();
     try { this._offAttempt?.(); } catch {}
     if (this._arc) { this.ctx.scene.remove(this._arc); this._arc = null; }
+    if (this._record) { this.ctx.scene.remove(this._record.mesh); if (this._record.label) { this.ctx.scene.remove(this._record.label.sprite); this._record.label.dispose(); } this._record = null; }
     for (const m of this.markers) { this.ctx.scene.remove(m.grp); m.label.dispose(); }
     this.markers.length = 0;
     try { this.event?.dispose(); } catch (e) { console.error(e); }

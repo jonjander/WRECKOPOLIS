@@ -3,10 +3,14 @@
 import { RaceMode } from './RaceMode.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { makeRng } from '../core/rng.js';
+import { CIRCUITS } from '../world/tracks.js';
 
 export class AttractMode extends RaceMode {
   constructor(def, ctx) {
-    super({ ...def, kind: 'attract', attract: true, laps: 999 }, ctx);
+    // a different city each time the menu comes up (local-only, so Math.random is fine here)
+    let trackId = def.trackId;
+    try { const cs = CIRCUITS(); if (cs.length && !def.fixedTrack) trackId = cs[Math.floor(Math.random() * cs.length)].id; } catch {}
+    super({ ...def, trackId, kind: 'attract', attract: true, laps: 999 }, ctx);
   }
 
   createAI(car, player) {
