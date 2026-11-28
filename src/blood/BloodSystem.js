@@ -196,6 +196,7 @@ export class BloodSystem {
       }
     } catch (e) { console.error('[blood] ragdoll spawn failed', e); }
     if (rd && !this.gore) rd.noBlood = true; // FX: dust + stars instead of blood on its impacts
+    if (rd) for (const p of rd.parts) if (!/^(pelvis|torso|head)$/.test(p.name)) p.mesh.castShadow = false; // pileups: halve shadow draws
     const jay = w.jay, onRoad = w.onRoad, crossing = w.mode === 1;
     crowd.kill(w);
     if (!rd) return;
