@@ -97,6 +97,7 @@ export class AIDriver {
     this.trafficEvery = s > 0.8 ? 2 : s > 0.55 ? 3 : 4;        // traffic scan interval (reaction time)
     this.lookScale = 1.08 - 0.12 * s;
     this.edgeMargin = 0.45 + (1 - s) * 0.6;
+    this.kMaxScale = 1.3;                                      // curvature demand cap vs. measured grip (0 = off)
 
     // ---- learned vehicle model (online) ----
     const dims = car?.spec?.dims;
@@ -105,7 +106,11 @@ export class AIDriver {
     const wb = dims?.wheelbase || 2.7;
     this.kc = new Float32Array(KC_BINS);
     for (let b = 0; b < KC_BINS; b++) { const v = b * KC_BIN; this.kc[b] = Math.tan(0.5) / wb / (1 + (v / 28) ** 2); }
-    this.aLat = 0.85 * GRAV;      // measured lateral grip (m/s^2)
+    // lateral limit prior from geometry: rollover threshold ~ g * track / (2 * h_cg) (static stability factor),
+    // capped by a typical tyre mu; refined online by measurement + corner outcomes
+    let ssf = 1.25;
+    if (dims && dims.track && dims.height) { const h = (dims.rideHeight || 0.2) + (dims.height - (dims.rideHeight || 0.2)) * 0.4; ssf = dims.track / (2 * h); }
+    this.aLat = clamp(Math.min(0.92, 0.62 * ssf) * GRAV, 5, 12.5);   // measured lateral grip (m/s^2)
     this.aBrake = 0.75 * GRAV;    // measured braking decel (m/s^2)
     this.gripScale = 1;           // global correction learned from corner outcomes
     this.segF = this.rl ? new Float32Array(this.rl.nSeg).fill(1) : new Float32Array(1);
@@ -126,7 +131,7 @@ export class AIDriver {
     this._noise = 0; this._noiseT = 0;
     this._mistakeSeg = -1; this._mistakeType = 0; this._mistakeAmt = 0; this._lastBindSeg = -1;
     this._cornerSeg = -1; this._cornerMaxDev = 0; this._cornerOvershoot = false; this._cornerMaxSteer = 0; this._overCool = 0;
-    this._rb = 0; this._rbT = 0; this._upY = 1; this._rolling = false; this._rollT = 0; this._aPerp = 0; this._aReq = 0;
+    this._rb = 0; this._rbT = 0; this._blockedT = 0; this._lastSideBySide = -10; this._upY = 1; this._roll = 0; this._rollPrev = 0; this._rollRate = 0; this._rolling = false; this._rollT = 0; this._aPerp = 0; this._aReq = 0;
     this._startLat = null;
     // recovery
     this.state = 'drive'; this._revT = 0; this._revDur = 1.2; this._revSteer = 0; this._graceT = 1.5;
@@ -195,9 +200,9 @@ export class AIDriver {
     this._lastSteer = c.steer; this._lastBrake = c.brake; this._lastThrottle = c.throttle;
     if (telemetry.enabled) {
       const s = telemetry.stat(this); if (car.speedKmh > s.maxKmh) s.maxKmh = car.speedKmh;
-      if (telemetry.trace !== null && (telemetry.trace === this._idx || telemetry.trace === car.name) && this._steps % 15 === 0) {
+      if (telemetry.trace !== null && telemetry.traceMatch(this) && this._steps % (telemetry.traceEvery || 15) === 0) {
         const q = car.quaternion, upY = 1 - 2 * (q.x * q.x + q.z * q.z);
-        console.log(`[ai:trace] t=${this.time.toFixed(1)} i=${me.i} lat=${me.lat.toFixed(1)} line=${rl ? (rl.off[me.i] * this.lineScale + this.laneOff).toFixed(1) : '-'} v=${car.speed.toFixed(1)} vt=${(this._vt ?? 0).toFixed(1)} R=${(this._bindR ?? 0).toFixed(0)} st=${c.steer.toFixed(2)} th=${c.throttle.toFixed(2)} br=${c.brake.toFixed(2)} hb=${c.handbrake ? 1 : 0} n=${c.nitro ? 1 : 0} yaw=${this._yawRate.toFixed(2)}/${this._rd.toFixed(2)} kc=${this._kcAt(Math.max(0, car.speed)).toFixed(3)} aLat=${this.aLat.toFixed(1)} aBr=${this.aBrake.toFixed(1)} grip=${this.gripScale.toFixed(2)} up=${upY.toFixed(2)} air=${car.airborne ? 1 : 0} st8=${this.state}`);
+        console.log(`[ai:trace] ${car.name} t=${this.time.toFixed(1)} flipT=${this._flipT.toFixed(1)} rc=${this._resetCool.toFixed(1)} wr=${this.wantsReset?1:0} i=${me.i} lat=${me.lat.toFixed(1)} line=${rl ? (rl.off[me.i] * this.lineScale + this.laneOff).toFixed(1) : '-'} v=${car.speed.toFixed(1)} vt=${(this._vt ?? 0).toFixed(1)} R=${(this._bindR ?? 0).toFixed(0)} st=${c.steer.toFixed(2)} th=${c.throttle.toFixed(2)} br=${c.brake.toFixed(2)} hb=${c.handbrake ? 1 : 0} n=${c.nitro ? 1 : 0} yaw=${this._yawRate.toFixed(2)}/${this._rd.toFixed(2)} kc=${this._kcAt(Math.max(0, car.speed)).toFixed(3)} aLat=${this.aLat.toFixed(1)} aBr=${this.aBrake.toFixed(1)} grip=${this.gripScale.toFixed(2)} up=${upY.toFixed(2)} roll=${this._roll.toFixed(2)} air=${car.airborne ? 1 : 0} st8=${this.state}`);
       }
     }
   }
@@ -227,7 +232,13 @@ export class AIDriver {
       const left = (W[0].contact ? 1 : 0) + (W[2].contact ? 1 : 0), right = (W[1].contact ? 1 : 0) + (W[3].contact ? 1 : 0);
       twoWheel = (left === 0 && right === 2) || (right === 0 && left === 2);
     }
-    this._rolling = v > 6 && Math.abs(this._yawRate) > 0.04 && (this._upY < 0.92 || twoWheel);
+    // lateral tilt only (pitch from braking must not count): sin(roll) = carUp . horizontalRight
+    const upX = 2 * (q.x * q.y - q.w * q.z), upZ = 2 * (q.y * q.z + q.w * q.x);
+    const roll = Math.abs(upX * -me.hz + upZ * me.hx);
+    const dRoll = (roll - this._rollPrev) / dt; this._rollPrev = roll;
+    this._rollRate += (dRoll - this._rollRate) * 0.3;
+    this._roll = roll;
+    this._rolling = v > 6 && this._aPerp > 2.5 && (roll > 0.38 || twoWheel || (roll > 0.18 && this._rollRate > 0.12));
     if (grounded && v > 4) {
       // slip angle (velocity vs heading)
       const vh = me.speed || 1;
@@ -248,9 +259,9 @@ export class AIDriver {
       const rolling = this._rolling;
       const sat = (Math.abs(st) > 0.9 && Math.abs(this._yawRate) < 0.75 * Math.abs(this._rd) && v > 10) || Math.abs(sinB) > 0.2;
       const demand = v * Math.abs(this._rd);
-      if (rolling && v > 8 && aMeas > 0.5 * this.aLat) this.aLat += (clamp(aMeas * 0.88, 4, 30) - this.aLat) * Math.min(1, dt * 2);
+      if (rolling && v > 8 && aMeas > 0.6 * this.aLat) this.aLat += (clamp(aMeas * 0.9, 4, 30) - this.aLat) * Math.min(1, dt * 1.5);
       else if (sat && v > 10 && demand > 0.7 * this.aLat && aMeas > 0.5 * this.aLat) this.aLat += (clamp(aMeas * 1.03, 4, 30) - this.aLat) * Math.min(1, dt * 0.6);
-      else if (aMeas > this.aLat && Math.abs(sinB) < 0.12 && this._upY > 0.97) this.aLat += (Math.min(30, aMeas) - this.aLat) * Math.min(1, dt * 0.3);
+      else if (aMeas > this.aLat && Math.abs(sinB) < 0.12 && this._roll < 0.15) this.aLat += (Math.min(30, aMeas) - this.aLat) * Math.min(1, dt * 0.3);
       // braking decel
       if (this._lastBrake > 0.75 && this._lastThrottle < 0.05 && v > 5 && this._vPrev > v) {
         const dec = (this._vPrev - v) / dt;
@@ -295,7 +306,7 @@ export class AIDriver {
     if (this._rbT <= 0) { this._rbT = 0.5; this._rb = (this.rubberBand && !autopilot) ? this._rubberBand(world) : 0; }
 
     // traffic + obstacles
-    if ((this._steps + this._idx) % this.trafficEvery === 0) this._scanTraffic(world, me, elapsed, autopilot);
+    if ((this._steps + this._idx) % this.trafficEvery === 0) this._scanTraffic(world, me, elapsed, autopilot, dt * this.trafficEvery);
     if ((this._steps + this._idx) % 3 === 0) this._scanObstacles(me, v);
 
     // lane offset: start spread decays, pass/avoid targets from traffic
@@ -322,7 +333,7 @@ export class AIDriver {
     this._steerTo(px, pz, me, v, dt);
     // anti-roll reflex: tipping over -> unwind the wheel (it cuts lateral load) and lift
     if (this._rolling && !car.airborne) { this._rollT = 0.25; }
-    if (this._rollT > 0) { this._rollT -= dt; c.steer *= 0.45; }
+    if (this._rollT > 0) { this._rollT -= dt; c.steer *= 0.15; }
 
     // ---- target speed ----
     let vt = this._plan(me, v, autopilot);
@@ -367,6 +378,11 @@ export class AIDriver {
     let kd;
     if (ahead > 0.5) kd = 2 * right / d2;
     else kd = sgn(right) * 0.25;               // target beside/behind: full lock towards it
+    // never ask for more curvature than the tyres (or the roll limit) can deliver: rejoin the line gradually
+    if (v > 6 && this.kMaxScale > 0) {
+      const kMax = this.kMaxScale * this.aLat * this.gripScale * this.cornerFrac / (v * v);
+      if (kd > kMax) kd = kMax; else if (kd < -kMax) kd = -kMax;
+    }
     const kc = this._kcAt(v);
     const vv = Math.max(v, 3);
     this._rd = kd * vv;
@@ -431,6 +447,7 @@ export class AIDriver {
 
   _speedControl(vt, v, dt) {
     const c = this.car.controls;
+    const pb = this._lastBrake, pt = this._lastThrottle;
     const err = vt - v;
     // feed-forward braking: decel the binding corner needs / measured max decel, plus feedback on the speed error
     const ff = this._aReq > 0 && err < 0.8 ? this._aReq / Math.max(2, this.aBrake) : 0;
@@ -442,6 +459,10 @@ export class AIDriver {
     // leader rubber band: ease off throttle a touch
     if (this._rb < 0 && c.throttle > 0) c.throttle *= 1 + this._rb * 1.5;
     if (this.car.speed < -1 && this.state === 'drive') { c.brake = 0; c.throttle = Math.max(c.throttle, 0.6); }
+    // pedal smoothing (kills throttle/brake chatter on the limit curve); releases are faster than applies
+    const kb = Math.min(1, dt * (c.brake > pb ? 14 : 20)), kt = Math.min(1, dt * (c.throttle > pt ? 10 : 20));
+    c.brake = pb + (c.brake - pb) * kb; if (c.brake < 0.02) c.brake = 0;
+    c.throttle = pt + (c.throttle - pt) * kt; if (c.throttle < 0.02) c.throttle = 0;
   }
 
   _nitro(v, vt, autopilot) {
@@ -480,11 +501,11 @@ export class AIDriver {
       const as = Math.abs(this.car.controls.steer); if (as > this._cornerMaxSteer) this._cornerMaxSteer = as;
       const lim = this._limAt(i);
       const nearWall = -me.lat * sgn(k) > lim + 0.3; // beyond usable width on the outside
-      if ((dev > 1.4 + (1 - this.skill) * 1.2 || nearWall || this._rolling) && this._overCool <= 0 && this.time - this._lastColl > 0.5) {
+      if ((dev > 1.4 + (1 - this.skill) * 1.2 || nearWall || this._rolling) && v > 12 && this._overCool <= 0 && this.time - this._lastColl > 1.0 && this.time - this._lastSideBySide > 0.6) {
         this._overCool = 0.35; this._cornerOvershoot = true;
         this._adjustSegs(this._cornerStart, i, (nearWall || this._rolling) ? 0.95 : 0.97);
         this.gripScale = Math.max(0.55, this.gripScale * 0.993);
-        if (telemetry.enabled) telemetry.event(this, 'overshoot');
+        if (telemetry.enabled) { telemetry.event(this, 'overshoot'); if (telemetry._traceAi === this) console.log(`[ai:over] i=${i} dev=${dev.toFixed(2)} wall=${nearWall} roll=${this._rolling} up=${this._upY.toFixed(2)} v=${v.toFixed(1)} k=${k.toFixed(4)}`); }
       }
     } else if (this._cornerSeg >= 0) {
       // corner finished
@@ -539,13 +560,13 @@ export class AIDriver {
   }
 
   // ------------------------------------------------------------------ traffic
-  _scanTraffic(world, me, elapsed, autopilot) {
+  _scanTraffic(world, me, elapsed, autopilot, dtScan) {
     const cars = world.cars || this.mode?.cars;
     const rl = this.rl, car = this.car, n = rl.n, time = this.time;
     this._follow = Infinity; this._sidePush = 0;
     if (this._passUntil < time) { this._passSide = 0; this.laneTarget = 0; }
     if (this._ramCar && (this._ramUntil < time)) { this._ramCar = null; this._ramCooldown = (3 + 7 * (1 - this.aggression)) * (0.7 + this.rng.next() * 0.6); }
-    this._ramCooldown -= this.trafficEvery / 60;
+    this._ramCooldown -= dtScan;
     if (!cars) return;
     const stamp = car.ctx?.physics?.time ?? this._steps;
     const v = Math.max(0, car.speed);
@@ -565,13 +586,14 @@ export class AIDriver {
       const gapW = this.halfW + e.halfW + 0.5;
       // side by side: keep apart (unless we're the one doing the shoving)
       if (Math.abs(dS) < this.halfL + e.halfL + 0.8 && Math.abs(dLat) < gapW + 0.6) {
+        this._lastSideBySide = this.time;
         if (o !== this._ramCar) this._sidePush += -sgn(dLat) * (gapW + 0.6 - Math.abs(dLat)) * (1 - 0.6 * this.aggression);
         // aggressive nudge into the wall: rival between us and the edge
         if (!autopilot && !this._ramCar && this._ramCooldown <= 0 && elapsed > 10) {
           const edge = this._limAt(e.i) + 1.2 - sgn(dLat) * e.lat;
           const grudge = this._grudgeCar === o && this._grudgeUntil > time ? 3 * this.personality.grudge : 0;
-          const p = this.aggression * this.aggression * 0.12 * (1 + grudge) * (edge < 3 ? 2 : 0.5);
-          if (this.rng.next() < p) this._startRam(o);
+          const rate = this.aggression > 0.45 ? this.aggression * this.aggression * (edge < 3 ? 0.45 : 0.12) * (1 + grudge) : 0; // rams per second alongside
+          if (this.rng.next() < rate * dtScan) this._startRam(o);
         }
         continue;
       }
@@ -581,7 +603,7 @@ export class AIDriver {
       const closing = me.vAlong - e.vAlong;
       // spun/perpendicular car ahead: wreckers T-bone it, everyone else avoids
       const crossways = Math.abs(e.hx * rl.tx[e.i] + e.hz * rl.tz[e.i]) < 0.5 && e.speed < 15;
-      if (crossways && !autopilot && !this._ramCar && this._ramCooldown <= 0 && dS < 30 && elapsed > 6 && this.rng.next() < this.aggression * this.aggression * 0.08) { this._startRam(o); continue; }
+      if (crossways && !autopilot && !this._ramCar && this._ramCooldown <= 0 && dS < 30 && elapsed > 6 && this.aggression > 0.6 && this.rng.next() < this.aggression * 0.5 * dtScan) { this._startRam(o); continue; }
       if (Math.abs(e.lat - pl) < gapW) {
         const ttc = (dS - this.halfL - e.halfL) / Math.max(0.1, closing);
         if ((closing > 0.3 && ttc < 3.0) || dS < this.halfL + e.halfL + 3) {
@@ -629,6 +651,12 @@ export class AIDriver {
         if (Math.abs(e.lat - leftLat) < this.halfW + e.halfW + 0.3) leftOK = false;
         if (Math.abs(e.lat - rightLat) < this.halfW + e.halfW + 0.3) rightOK = false;
       }
+      // stuck behind something slow/parked for a while: squeeze past on the roomier side, else shove it
+      if (bv < 3 && blockDS < 16) this._blockedT += dtScan; else this._blockedT = Math.max(0, this._blockedT - dtScan * 2);
+      if (!leftOK && !rightOK && this._blockedT > 1.0) {
+        const roomL = leftLat + L + 0.8, roomR = L + 0.8 - rightLat;
+        if (roomL > 0 || roomR > 0) { if (roomL >= roomR) leftOK = true; else rightOK = true; }
+      }
       let side = this._passSide;
       if ((side === -1 && !leftOK) || (side === 1 && !rightOK)) side = 0;
       if (side === 0 && (leftOK || rightOK)) {
@@ -650,6 +678,7 @@ export class AIDriver {
         // nowhere to go: follow (aggressive drivers bump-draft)
         const gap = this.halfL * 2 + 1.5 + v * 0.22 * (1 - this.aggression * 0.8);
         this._follow = bv + clamp((blockDS - gap) * 0.6, -6, 8);
+        if (this._blockedT > 2.5) this._follow = Math.max(this._follow, 6); // shove the obstacle out of the way
         if (!autopilot && isCar && this.aggression > 0.75 && elapsed > 10 && this._ramCooldown <= 0 && this.rng.next() < 0.03) this._follow = bv + 4; // shove from behind
       }
     }

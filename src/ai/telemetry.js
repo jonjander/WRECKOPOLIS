@@ -24,8 +24,16 @@ class AITelemetry {
     this._init = true;
     const a = flags();
     this.verbose = !!a.aiLog;
+    this.traceEvery = a.aiTraceEvery ? parseInt(a.aiTraceEvery, 10) : 15;
     this.enabled = !!(a.stats || a.aiLog || a.aiTrace !== undefined || a.dev === 'ai');
     this.trace = a.aiTrace === undefined ? null : (/^\d+$/.test(String(a.aiTrace)) ? parseInt(a.aiTrace, 10) : (a.aiTrace === true ? 0 : String(a.aiTrace)));
+  }
+  /** --aiTrace=<instance#|name|specId|personality> traces the first matching AI. --aiTraceEvery=<steps> */
+  traceMatch(ai) {
+    if (this._traceAi) return this._traceAi === ai;
+    const tr = this.trace;
+    if (tr === ai._idx || tr === ai.car.name || tr === ai.car.spec?.id || (typeof tr === 'string' && tr.toLowerCase() === ai.personality.name.toLowerCase())) { this._traceAi = ai; return true; }
+    return false;
   }
   reset() { this.cars.clear(); this.stepMs = 0; this.steps = 0; this.carSteps = 0; this.maxStepMs = 0; this.simTime = 0; this.nextSummary = 10; this._lastStamp = -1; }
   stat(ai) {
