@@ -85,8 +85,8 @@ function makePaintMaterial(map, quality) {
         float g = clamp(uGrime * (0.55 + 0.9 * low) * (0.5 + n), 0.0, 1.0);
         vec3 dirt = mix(vec3(0.33, 0.25, 0.17), vec3(0.45, 0.22, 0.10), step(0.72, n));
         diffuseColor.rgb = mix(diffuseColor.rgb, dirt * (0.7 + 0.3 * n), g * 0.75);
-        float scratch = step(0.93 - uGrime * 0.12, carHash(floor(vCarPos * vec3(60.0, 9.0, 60.0))));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72), scratch * uGrime * 0.6);
+        float scratch = step(0.975 - uGrime * 0.025, carHash(floor(vCarPos * vec3(40.0, 6.0, 9.0))));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.40, 0.38), scratch * uGrime * 0.5);
       }`);
   };
   m.customProgramCacheKey = () => 'wreck-carpaint-' + (quality === 'low' ? 's' : 'p');
@@ -584,7 +584,7 @@ export class CarModel {
     const SH = shared();
     const zF = T.zF, zR = T.zR, hw = T.hw;
     const nose = T.stations[0].p, tail = T.stations[T.stations.length - 1].p;
-    const chromeParts = [];
+    const chromeParts = [], trimF = [], trimR = [];
     const L = S.lamps;
     this.headlightOffsets = []; this.taillightOffsets = []; this.exhaustOffsets = [];
 
@@ -617,12 +617,12 @@ export class CarModel {
           const lamps = L.quad ? [[x, L.r], [x - sx * L.r * 2.25, L.r * 0.85]] : [[x, L.r]];
           for (const [lx, r] of lamps) {
             const g = new THREE.CircleGeometry(r, 14); g.translate(lx, L.y, zF + 0.012); headGeos.push(prep(g));
-            const bz = new THREE.TorusGeometry(r * 1.08, r * 0.16, 5, 14); bz.translate(lx, L.y, zF + 0.012); chromeParts.push(prep(bz, { vc: [1, 1, 1] }));
+            const bz = new THREE.TorusGeometry(r * 1.08, r * 0.16, 5, 14); bz.translate(lx, L.y, zF + 0.012); trimF.push(prep(bz, { vc: [1, 1, 1] }));
             this.headlightOffsets.push(new THREE.Vector3(lx, L.y, zF + 0.02));
           }
         } else {
           const g = new THREE.PlaneGeometry(L.w, L.h); g.translate(x, L.y, zF + 0.012); headGeos.push(prep(g));
-          const fr = chamferBox(L.w + 0.04, L.h + 0.04, 0.03, 0.01); fr.translate(x, L.y, zF + 0.002); chromeParts.push(prep(fr, { vc: S.grille.chrome ? [1, 1, 1] : [0.12, 0.12, 0.13] }));
+          const fr = chamferBox(L.w + 0.04, L.h + 0.04, 0.03, 0.01); fr.translate(x, L.y, zF + 0.002); trimF.push(prep(fr, { vc: S.grille.chrome ? [1, 1, 1] : [0.12, 0.12, 0.13] }));
           this.headlightOffsets.push(new THREE.Vector3(x, L.y, zF + 0.02));
         }
       }
@@ -649,7 +649,7 @@ export class CarModel {
       const g = new THREE.PlaneGeometry(gw, gh); g.translate(0, (G.y0 + G.y1) / 2, zF + 0.008);
       const gm = new THREE.Mesh(this._geo(g), grilleMat(G.kind, G.chrome));
       this.root.add(gm); this._addRigid(gm, new THREE.Vector3(0, (G.y0 + G.y1) / 2, zF));
-      if (G.redline) { const r = new THREE.PlaneGeometry(gw, 0.018); r.translate(0, G.y0 - 0.02, zF + 0.009); chromeParts.push(prep(r, { vc: [0.9, 0.05, 0.05] })); }
+      if (G.redline) { const r = new THREE.PlaneGeometry(gw, 0.018); r.translate(0, G.y0 - 0.02, zF + 0.009); trimF.push(prep(r, { vc: [0.9, 0.05, 0.05] })); }
     }
     // ---- plates
     const plateSeed = Math.floor(rnd() * 1000);
@@ -673,7 +673,7 @@ export class CarModel {
         g.translate(sx * (TL.x0 === 0 ? TL.x1 / 2 : (TL.x0 + TL.x1) / 2), TL.y, tz); tailGeos.push(prep(g));
       } else {
         const w = TL.x1 - TL.x0; const g = new THREE.PlaneGeometry(w, TL.h); g.rotateY(Math.PI); g.translate(sx * (TL.x0 + TL.x1) / 2, TL.y, tz); tailGeos.push(prep(g));
-        if (TL.type === 'bar') { const g2 = new THREE.PlaneGeometry(w, TL.h * 0.22); g2.rotateY(Math.PI); g2.translate(sx * (TL.x0 + TL.x1) / 2, TL.y, tz - 0.002); chromeParts.push(prep(g2, { vc: [1, 1, 1] })); }
+        if (TL.type === 'bar') { const g2 = new THREE.PlaneGeometry(w, TL.h * 0.22); g2.rotateY(Math.PI); g2.translate(sx * (TL.x0 + TL.x1) / 2, TL.y, tz - 0.002); trimR.push(prep(g2, { vc: [1, 1, 1] })); }
       }
       this.taillightOffsets.push(new THREE.Vector3(sx * (TL.x0 + TL.x1) / 2, TL.y, zR));
       const rg = new THREE.PlaneGeometry(0.09, Math.min(0.07, TL.h * 0.6)); rg.rotateY(Math.PI);
@@ -829,8 +829,8 @@ export class CarModel {
     for (const x of exX) {
       const y = tail.yb + 0.05, z = zR - 0.02;
       const mtx = new THREE.Matrix4().makeRotationX(Math.PI / 2).premultiply(new THREE.Matrix4().makeTranslation(x, y, z + 0.05));
-      chromeParts.push(cyl(0.042, 0.042, 0.2, 10, [1, 1, 1], mtx));
-      const inner = new THREE.CircleGeometry(0.033, 10); inner.rotateY(Math.PI); inner.translate(x, y, z - 0.051); chromeParts.push(prep(inner, { vc: [0.05, 0.05, 0.05] }));
+      trimR.push(cyl(0.042, 0.042, 0.2, 10, [1, 1, 1], mtx));
+      const inner = new THREE.CircleGeometry(0.033, 10); inner.rotateY(Math.PI); inner.translate(x, y, z - 0.051); trimR.push(prep(inner, { vc: [0.05, 0.05, 0.05] }));
       this.exhaustOffsets.push(new THREE.Vector3(x, y, z - 0.06));
     }
     if (S.roofRack && T.roofSt) {
@@ -841,6 +841,9 @@ export class CarModel {
       }
       for (const z of [r0 - 0.35, (r0 + r1) / 2, r1 + 0.35]) chromeParts.push(cyl(0.014, 0.014, rx * 2, 6, [0.9, 0.9, 0.9], new THREE.Matrix4().makeRotationZ(Math.PI / 2).premultiply(new THREE.Matrix4().makeTranslation(0, ry + 0.01, z))));
     }
+    const tfGeo = mergeOrEmpty(trimF), trGeo = mergeOrEmpty(trimR);
+    if (tfGeo) { const m = new THREE.Mesh(this._geo(tfGeo), SH.chromeVC); this.root.add(m); this._addRigid(m, new THREE.Vector3(0, L.y, zF)); }
+    if (trGeo) { const m = new THREE.Mesh(this._geo(trGeo), SH.chromeVC); this.root.add(m); this._addRigid(m, new THREE.Vector3(0, S.tails.y, zR)); }
     const chromeGeo = mergeOrEmpty(chromeParts);
     if (chromeGeo) { this.trimMesh = new THREE.Mesh(this._geo(chromeGeo), SH.chromeVC); this.root.add(this.trimMesh); }
   }
@@ -984,7 +987,7 @@ export class CarModel {
       const dx = r.anchor.x - _P.x, dy = r.anchor.y - _P.y, dz = r.anchor.z - _P.z;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 >= R2) continue;
-      const t = 1 - d2 / R2, a = amount * t * t;
+      const t = 1 - d2 / R2, a = amount * t * t * 0.7;
       r.off.addScaledVector(_D, a);
       if (r.off.length() > maxD) r.off.setLength(maxD);
       r.obj.position.copy(r.base).add(r.off);
