@@ -45,8 +45,8 @@ function shared() {
     paintedVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.15, roughness: 0.45, vertexColors: true }),
     rubber: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true }),
     trim: new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.65, metalness: 0.1 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x223448, roughness: 0.04, metalness: 0.65, transparent: true, opacity: 0.5, envMapIntensity: 1.6, depthWrite: false }),
-    glassCracked: new THREE.MeshStandardMaterial({ color: 0x2a3c50, roughness: 0.1, metalness: 0.6, transparent: true, opacity: 0.72, envMapIntensity: 1.4, map: crackTexture(), depthWrite: false }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x2e4a66, roughness: 0.03, metalness: 0.35, transparent: true, opacity: 0.62, envMapIntensity: 2.6, depthWrite: false, side: THREE.DoubleSide }),
+    glassCracked: new THREE.MeshStandardMaterial({ color: 0x2a3c50, roughness: 0.1, metalness: 0.6, transparent: true, opacity: 0.8, side: THREE.DoubleSide, envMapIntensity: 1.4, map: crackTexture(), depthWrite: false }),
     interior: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05, vertexColors: true }),
     grille: new Map(),
     plate: new Map(),
@@ -1246,3 +1246,4 @@ export class CarModel {
     this.root.removeFromParent();
   }
 }
+export { getTemplate as _getCarTemplate };

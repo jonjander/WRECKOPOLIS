@@ -19,10 +19,8 @@ import * as ragdollTest from '../ragdoll/devtest.js';
 function lotTexture() {
   const c = document.createElement('canvas'); c.width = 512; c.height = 512;
   const g = c.getContext('2d');
-  g.fillStyle = '#6e717a'; g.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 9000; i++) { const v = 90 + Math.random() * 40; g.fillStyle = `rgba(${v},${v},${v + 6},0.35)`; g.fillRect(Math.random() * 512, Math.random() * 512, 2, 2); }
-  g.fillStyle = 'rgba(40,40,45,0.25)';
-  for (let i = 0; i < 14; i++) { g.beginPath(); g.ellipse(Math.random() * 512, Math.random() * 512, 20 + Math.random() * 40, 10 + Math.random() * 20, Math.random() * 3, 0, 7); g.fill(); }
+  g.fillStyle = '#4c4f57'; g.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 9000; i++) { const v = 60 + Math.random() * 40; g.fillStyle = `rgba(${v},${v},${v + 6},0.4)`; g.fillRect(Math.random() * 512, Math.random() * 512, 2, 2); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(10, 10); t.anisotropy = 8;
   return t;
 }
@@ -42,7 +40,7 @@ export async function run(ctx, args) {
     envTex = pm.fromScene(new RoomEnvironment(), 0.04).texture;
     pm.dispose();
     if (!scene.environment) scene.environment = envTex;
-    scene.environmentIntensity = 0.9;
+    scene.environmentIntensity = 0.45;
   } catch (e) { console.error('[cars dev] env failed', e); }
 
   // ---- lot: asphalt + painted bays + a little sunny backdrop
@@ -51,7 +49,7 @@ export async function run(ctx, args) {
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
   const grass = new THREE.Mesh(keep(new THREE.RingGeometry(60, 400, 32)), keep(new THREE.MeshStandardMaterial({ color: 0x74c94e, roughness: 1 })));
   grass.rotation.x = -Math.PI / 2; grass.position.y = 0.01; scene.add(grass);
-  const lineM = keep(new THREE.MeshStandardMaterial({ color: 0xf6f2e0, roughness: 0.8 }));
+  const lineM = keep(new THREE.MeshStandardMaterial({ color: 0xbdb8a8, roughness: 0.9 }));
   const lineG = keep(new THREE.PlaneGeometry(0.14, 6.2));
   const spacing = 3.6, n = CAR_SPECS.length;
   for (let i = 0; i <= n; i++) { const l = new THREE.Mesh(lineG, lineM); l.rotation.x = -Math.PI / 2; l.position.set((i - n / 2) * spacing, 0.012, 0); l.receiveShadow = true; scene.add(l); }
@@ -67,10 +65,12 @@ export async function run(ctx, args) {
   // ---- the cars
   const focusId = typeof args.car === 'string' ? args.car : null;
   const entries = [];
+  const solo = !!args.solo && focusId;
   CAR_SPECS.forEach((spec, i) => {
+    if (solo && spec.id !== focusId) return;
     const color = (focusId === spec.id && args.color) ? '#' + args.color : CAR_COLORS[(i * 3 + 1) % CAR_COLORS.length];
     const model = createCarModel(spec, { color, number: (i * 7 + 3) % 99, decal: typeof args.livery === 'string' ? args.livery : undefined });
-    const x = (i - (n - 1) / 2) * spacing;
+    const x = solo ? 0 : (i - (n - 1) / 2) * spacing;
     model.root.position.set(x, spec.dims.wheelRadius, 0);
     scene.add(model.root);
     if (args.lights === '0' || args.lights === 0) model.setLights({ head: false });
@@ -88,13 +88,16 @@ export async function run(ctx, args) {
   const camMode = typeof args.cam === 'string' ? args.cam : 'orbit';
   const look = new THREE.Vector3();
   let t = 0;
+  const fov0 = camera.fov;
+  const fov = args.fov ? parseFloat(args.fov) : (camMode === 'orbit' || camMode.startsWith('row') ? 50 : 38);
   ctx.cameraRig?.setOverride?.((cam) => {
+    if (cam.fov !== fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
     const f = focus.model.root.position, L = focus.spec.dims.length;
     switch (camMode) {
-      case 'front': cam.position.set(f.x + 3.6, 1.5, f.z + L * 0.95 + 1.4); look.set(f.x, 0.6, f.z); break;
-      case 'rear': cam.position.set(f.x - 3.4, 1.7, f.z - L * 0.95 - 1.3); look.set(f.x, 0.6, f.z); break;
+      case 'front': cam.position.set(f.x + 2.6, 2.3, f.z + L * 0.5 + 3.6); look.set(f.x, 0.55, f.z + 0.2); break;
+      case 'rear': cam.position.set(f.x - 2.6, 2.3, f.z - L * 0.5 - 3.6); look.set(f.x, 0.55, f.z - 0.2); break;
       case 'side': cam.position.set(f.x + 7.5, 1.2, f.z + 0.2); look.set(f.x, 0.7, f.z); break;
-      case 'close': cam.position.set(f.x + 2.3, 1.3, f.z + L * 0.55 + 1.2); look.set(f.x + 0.3, 0.7, f.z + L * 0.25); break;
+      case 'close': cam.position.set(f.x + 1.6, 1.25, f.z + L * 0.5 + 1.9); look.set(f.x + 0.2, 0.55, f.z + L * 0.3); break;
       case 'top': cam.position.set(f.x + 0.01, 9, f.z + 0.01); look.set(f.x, 0, f.z); break;
       case 'low': cam.position.set(f.x + 4.0, 0.45, f.z + L * 0.7 + 1.0); look.set(f.x, 0.8, f.z); break;
       case 'row': cam.position.set(-3, 5.5, 13.5); look.set(0, 0.4, 0); break;
@@ -170,6 +173,7 @@ export async function run(ctx, args) {
     isOver() { return false; },
     dispose() {
       ctx.cameraRig?.setOverride?.(null);
+      camera.fov = fov0; camera.updateProjectionMatrix();
       for (const r of ragdolls) r.rd.dispose();
       for (const e of entries) { e.model.dispose(); physics.removeBody(e.body); }
       physics.removeBody(gb);
