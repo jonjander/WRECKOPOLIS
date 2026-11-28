@@ -194,18 +194,35 @@ export class PropSystem {
     this.maxPieces = MAX_PIECES_PER_BREAK[ctx.quality || 'high'] || 9;
     this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.08 });
     this.colliderToProp = new Map();
+    this.hash = new Map();
     this._offs = [];
   }
 
   add(kind, x, y, z, yaw = 0) {
     const type = PROP_TYPES[kind];
     if (!type) { console.warn('[props] unknown kind', kind); return null; }
-    const p = { kind, type, x, y, z, yaw, body: null, collider: null, index: -1, broken: false, awake: false, hitBy: null, lastHit: -9, knocked: false, armed: false };
+    // reject overlapping placements (overlapping sleeping bodies would explode apart when woken)
+    const sh = type.shape;
+    const r = sh[0] === 'box' ? Math.max(sh[1], sh[3]) : sh[0] === 'cyl' ? sh[2] : sh[1];
+    const cx = Math.floor(x / 4), cz = Math.floor(z / 4);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
+      const cell = this.hash.get(gx * 73856093 ^ gz * 19349663);
+      if (!cell) continue;
+      for (const q of cell) {
+        const lim = (r + q.r) * 0.85;
+        if ((q.x - x) ** 2 + (q.z - z) ** 2 < lim * lim && Math.abs(q.y - y) < 3) return null;
+      }
+    }
+    const p = { kind, type, x, y, z, yaw, r, body: null, collider: null, index: -1, broken: false, awake: false, hitBy: null, lastHit: -9, knocked: false, armed: false };
+    const key = cx * 73856093 ^ cz * 19349663;
+    let cell = this.hash.get(key); if (!cell) { cell = []; this.hash.set(key, cell); }
+    cell.push(p);
     this.props.push(p);
     return p;
   }
 
   finalize(group) {
+    this.hash.clear();
     const { physics } = this.ctx;
     // group by kind
     for (const p of this.props) {

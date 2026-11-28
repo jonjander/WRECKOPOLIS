@@ -107,8 +107,8 @@ export async function buildArena(track, rng) {
   // junk piles (props!) around the bowl
   const piles = [[-50, -28], [50, 28], [-48, 30], [48, -30], [0, -44], [0, 44], [-62, 0], [62, 0]];
   for (const [px, pz] of piles) {
-    for (let k = 0; k < 14; k++) {
-      const a = rng.next() * Math.PI * 2, r = rng.range(0.5, 6);
+    for (let k = 0; k < 30; k++) {
+      const a = rng.next() * Math.PI * 2, r = rng.range(0.5, 7.5);
       const kind = rng.pick(['tires', 'tires', 'barrel', 'barrel_y', 'boom', 'boom', 'crate', 'tirewall', 'pallets', 'propane', 'cone']);
       track.props.add(kind, px + Math.cos(a) * r, 0, pz + Math.sin(a) * r, rng.next() * 6.28);
     }
@@ -122,7 +122,15 @@ export async function buildArena(track, rng) {
     track.props.add('tirewall', x, 0, z, -a + Math.PI / 2);
   }
   // cones scattered
-  for (let k = 0; k < 40; k++) { const a = rng.next() * Math.PI * 2, u = rng.range(0.25, 0.85); track.props.add('cone', Math.cos(a) * A * u, 0, Math.sin(a) * B * u, 0); }
+  for (let k = 0; k < 90; k++) { const a = rng.next() * Math.PI * 2, u = rng.range(0.25, 0.85); track.props.add('cone', Math.cos(a) * A * u, 0, Math.sin(a) * B * u, 0); }
+  // explosive barrel rows guarding the kicker ramps + crate walls
+  for (const [cx, cz, yaw] of [[-30, 0, Math.PI / 2], [30, 0, -Math.PI / 2], [0, -26, 0], [0, 26, Math.PI]]) {
+    const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    for (let k = -3; k <= 3; k++) track.props.add(k % 2 ? 'boom' : 'barrel_y', cx - fx * 9 + rx * k * 0.9, 0, cz - fz * 9 + rz * k * 0.9, 0);
+    for (let k = -2; k <= 2; k++) { track.props.add('crate', cx + fx * 9 + rx * k * 1.15, 0, cz + fz * 9 + rz * k * 1.15, yaw); }
+  }
+  // hay bale chicane + potties + stands near the walls for comedy
+  for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2 + 0.13; track.props.add(rng.pick(['hay', 'potty', 'stand', 'pallets', 'propane', 'trash', 'gnome']), Math.cos(a) * A * 0.9, 0, Math.sin(a) * B * 0.9, -a); }
   // grandstands outside the wall
   const crowd = sets.get('crowd');
   const standSeg = 24;

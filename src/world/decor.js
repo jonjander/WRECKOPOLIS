@@ -288,7 +288,7 @@ function placeSidewalkFurniture(ctx) {
       propAt(track, lampKind, f.x, f.z, f.yaw);
     }
     // furniture between lamps
-    for (let s = rng.range(4, 9); s < total; s += rng.range(5, 10)) {
+    for (let s = rng.range(3, 7); s < total; s += rng.range(3.5, 7.5)) {
       const i = Math.floor(s / ds) % n;
       const kind = rng.pick(pool);
       if (kind === 'lamp' || kind === 'palm') continue;

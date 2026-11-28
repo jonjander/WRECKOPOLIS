@@ -216,6 +216,14 @@ class Track {
     scene.add(this.group);
     this._makeMaterials();
     this.props = new PropSystem(this.ctx);
+    // neon signs pulse + rare flicker (one material uniform, zero allocations)
+    { let tt = 0, flick = 0; const M = this.materials;
+      this.animated.push((dt) => {
+        tt += dt;
+        if (flick > 0) flick -= dt; else if (Math.random() < dt * 0.15) flick = 0.12;
+        M.sign.emissiveIntensity = flick > 0 ? 0.35 : 0.85 + 0.15 * Math.sin(tt * 2.4);
+        M.banner.emissiveIntensity = 0.22 + 0.06 * Math.sin(tt * 3.1);
+      }); }
     this.staticBody = physics.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.bodies.push(this.staticBody);
     this.sets = new BuilderSet();
