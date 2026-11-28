@@ -10,12 +10,12 @@ Each boot picks one of 5 panel palettes plus an accent color ("pseudo-generated"
 ### Screens: `ui.show(name, data)`
 | screen | notes |
 |---|---|
-| `main` | Animated chrome logo with wobble and shine, plus a random tagline each boot. Menu: QUICK RACE, STUNT SHOW, MULTIPLAYER, GARAGE, OPTIONS, QUIT, with a description line for the focused item. Also: a WRECK-TV "LIVE" bug showing the director shot label and featured driver, a TV lower-third driver card on each director cut, a now-playing chip, and a scrolling "WRECK NEWS" ticker. The attract race plays behind. Camera `frameBias` keeps the action on the right third. |
+| `main` | First boot plays a TV intro: logo slam, flash, an "ON AIR / WRECK-TV PRESENTS" lower third, and the menu staggers in. Animated chrome logo with wobble and shine, plus a random tagline each boot. Menu: QUICK RACE, STUNT SHOW, MULTIPLAYER, GARAGE, OPTIONS, QUIT, with a description line for the focused item. Also: a WRECK-TV "LIVE" bug showing the director shot label and featured driver, a TV lower-third driver card on each director cut, a now-playing chip, and a scrolling "WRECK NEWS" ticker. The attract race plays behind. Camera `frameBias` keeps the action on the right third. |
 | `quickrace` / `stunts` | One compact setup screen. Rows: EVENT (Race/Derby/Stunt), TRACK (circuits or arenas), STUNT, LAPS, OPPONENTS. Buttons: LET'S WRECK!, SURPRISE ME (randomizes, then auto-starts), BACK. A preview card sits on the right. Offline it calls `game.quickRace({kind,trackId,laps,aiCount,stuntId,name})`. With `{online:true}` (from the lobby) it calls `session.startEvent(def)` (leader only). Stunts come from `EVENT_TYPES` entries `{kind:'stunt', stuntId}`; if there are none it falls back to the local list (AIR MAIL, SKY SCRAPER, STRIKE KING, BULLSEYE BLAST, SLAM DUNK, STONE COLD SKIP). |
 | `garage` | Car select, paint (select row plus a clickable swatch grid), name input, stat bars and spec line. The 3D turntable is its own `WebGLRenderer` with RoomEnvironment PMREM (glossy paint); drag to spin; it is disposed on leave. Saves `settings.carId/carColor/playerName` and calls `session.setLocalPlayer?.()` when a session exists. |
 | `multiplayer` | HOST GAME (`await game.hostGame()` → lobby). LAN GAME selector plus clickable LAN room list, auto-refreshed every 1 s from `net.getLanRooms()`. Join by room code or by IP:port (`await game.joinGame(code)` → `{ok,error}`). Errors appear as toasts. A status line shows bus `net:status`. |
-| `lobby` | Big room code. Player list: color chip, leader crown, car, ping and connection type, READY/WAIT, CPU entries, struck-through disconnected entries. READY toggle. Leader-only: START TOURNAMENT, QUICK EVENT, EVENTS, CPU FILL, LAPS, EVENT MIX. Also GARAGE, CHAT (T), LEAVE (Esc focuses LEAVE, a second Esc leaves). Shows an auto-start countdown if the session exposes one. Without a session (menuShot) it shows fake players. |
-| `loading` | Opaque, bright animated yellow hazard stripes, a magenta band, event kind badge, event/track name, sub-line, a humorous pro tip and a spinning tire. |
+| `lobby` | Big room code (click it or COPY ROOM CODE to copy via `electron.clipboard`). Player list: color chip, leader crown, car, ping and connection type, READY/WAIT, CPU entries, struck-through disconnected entries. READY toggle. Leader-only: START TOURNAMENT, QUICK EVENT, EVENTS, CPU FILL, LAPS, EVENT MIX. Also GARAGE, CHAT (T), LEAVE (Esc focuses LEAVE, a second Esc leaves). Shows an auto-start countdown if the session exposes one. Without a session (menuShot) it shows fake players. |
+| `loading` | Opaque, bright animated yellow hazard stripes, a magenta band, event kind badge, event/track name, sub-line, tournament pips, a progress stripe, a humorous pro tip and a spinning tire. After 8 s an escape hatch appears (Esc → menu / leave session). |
 | `results` | Animated rows: rank, chip, name + car, time or score, +pts, total. Enter: offline → `game.returnToMenu()`, or podium after the last tournament event; online leader → `session.returnToLobby()`. Shows "NEXT UP IN n" if the session exposes a deadline. Online, Esc twice leaves the session. Without data it shows fake results. |
 | `podium` | 2-1-3 blocks drop in, with confetti, places 4–10 list, and a quip for the local player. |
 | `pause` | RESUME, OPTIONS, RESTART (offline; re-runs the last quick race), QUIT TO MENU (online: LEAVE SESSION). Uses `game.setPaused`. Esc/P resumes. |
@@ -34,14 +34,14 @@ Polled every frame from `game.mode.getHudState()`, read defensively. All DOM is 
 - **Top-left column:** big position ("3RD /12", pops on change); lap tag (pulses red on the final lap); TIME/LAST/BEST and a CARNAGE score (race, when `score > 0`); live standings ticker (top 3 plus a window around you, with gaps, FIN, WRECK and DC states).
 - **Dials and bars:** analog speedometer canvas (speed needle, tach band with redline, digital km/h, gear badge); segmented nitro bar (blinks when full, shakes and turns orange while active); top-down damage silhouette (front/rear/left/right zones going green→red) plus health bar.
 - **Minimap:** heading-up, centered on the local car. It uses `hs.minimap`, or falls back to `mode.track.path.samples` + `mode.cars`.
-- **Countdown:** "3, 2, 1, WRECK 'EM!", plays `countdown`/`go` sounds.
+- **Countdown:** "GET READY… 3, 2, 1, WRECK 'EM!" with a starburst, plays `countdown`/`go` sounds. Red screen-edge flash on local `car:damage`; funny callouts on local `driver:ejected` (race/derby).
 - **Big messages:** WRONG WAY, FINAL LAP, NEW BEST LAP, FINISHED, WRECKED, plus `ui:message` and `hs.message`. DNF timer.
 - **Trick text (THPS style):** stacked names, points × multiplier, then a total pop. Driven by `score:trick` / `score:combo-end` / `hs.combo`.
-- **Spectator:** TV bug with the shot label, plus a "SPECTATING name ◀ ▶" bar (left/right or click to switch).
+- **Spectator:** TV bug with the shot label, plus a "SPECTATING name ◀ ▶" bar (left/right or click to switch). The minimap re-centers on, and the standings highlight, the spectated car.
 - **Derby and stunt:** derby panel (ALIVE / TIME / POINTS). Stunt panel (name, attempt pips, phase, last/best, leaderboard), aim meter during `phase==='aim'` and score popups.
 - **Overlays:**
   - Tab scoreboard (gap, ping, tournament points).
-  - FPS counter, only when `settings.showFps` is on.
+  - FPS counter (any screen), only when `settings.showFps` is on.
   - Toasts (top-right).
   - THPS-style music slide-in "♪ Artist – Title" on `audio:track`.
 
