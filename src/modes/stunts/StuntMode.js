@@ -260,7 +260,11 @@ export class StuntMode extends Mode {
     // camera framing target (event's target, else the leader's mark / 100 m)
     let ft = null; try { ft = this.event.aimTarget?.() || null; } catch {}
     if (ft) this.toWorld(ft.s, 0, ft.y, this._camTarget);
-    else { const top = this._ranked()[0]; const d = this.stunt.unit === 'm' && top && top.best ? top.best : 110; this.toWorld(Math.min(170, Math.max(80, d)), 0, 1, this._camTarget); }
+    else {
+      const g = -(this.ctx.physics.gravityY || -12.26), gy = this.stadium.water ? (this.stadium.water.level ?? 0) : (this.stadium.groundY ?? 0);
+      const y0 = R.pos.y - gy, tl = (vel.y + Math.sqrt(Math.max(0, vel.y * vel.y + 2 * g * y0))) / g;
+      this._camTarget.set(R.pos.x + vel.x * tl, gy + 1, R.pos.z + vel.z * tl);
+    }
     this._flightCam = this._makeFlightCam();
     this.ctx.cameraRig.setOverride(this._flightCam);
     if (this._perfect) this.flash('PERFECT TIMING!', '+SPEED BONUS', 'good', 1100);
@@ -549,8 +553,8 @@ export class StuntMode extends Mode {
         }
         st.focus.copy(p);
         if (flying) {
-          const d = p.distanceTo(this._camTarget);
-          st.focus.lerp(this._camTarget, d > 6 ? 0.16 : 0.06);
+          const ahead = (this._camTarget.x - p.x) * L.dir.x + (this._camTarget.z - p.z) * L.dir.z;
+          if (ahead > 4) st.focus.lerp(this._camTarget, Math.min(0.18, (ahead - 4) * 0.01));
         }
         st.look.lerp(st.focus, 1 - Math.exp(-dt * 7));
         cam.position.copy(st.pos);
@@ -897,7 +901,10 @@ export class StuntMode extends Mode {
     s.attemptTimeLeft = this.phase === 'runup' && this.started ? Math.max(0, ATTEMPT_TIME - this.attemptT) : null;
     s.distanceToRamp = this.localCar && this.phase === 'runup' ? Math.max(0, -this.frameOf(this.localCar.position).s) : null;
     s.canEject = this.phase === 'runup' && s.distanceToRamp !== null && s.distanceToRamp < 90;
-    s.label = this.event?.label ? this.event.label() : null;
+    let lab = null;
+    if ((this.phase === 'flight' || this.phase === 'scored') && this.event?.liveLabel && this.ragdoll) { try { lab = this.event.liveLabel(this.R); } catch {} }
+    if (!lab && this.event?.label) { try { lab = this.event.label(); } catch {} }
+    s.label = lab;
     s.timeLeft = Math.max(0, EVENT_TIME_LIMIT - this.elapsed);
     const ranked = this._ranked();
     for (let i = 0; i < ranked.length; i++) {

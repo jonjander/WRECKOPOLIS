@@ -55,6 +55,7 @@ function createLongJump(mode) {
       const score = Math.round(d * 10) / 10;
       return { score, text: `${score.toFixed(1)} M`, sub: d > 120 ? 'POSTAGE PAID!' : d > 95 ? 'Special delivery!' : d > 60 ? 'Return to sender' : 'Insufficient postage', landing: landingOf(R), great: d > 100 };
     },
+    liveLabel(R) { const d = Math.max(0, mode.frameOf(R.touchdown || R.pos).s); return R.touchdown ? `LANDED ${d.toFixed(1)} M` : `${d.toFixed(1)} M`; },
     aiAttempt(rng, skill) {
       const d = clamp(85 + skill * 55 + rng.gauss() * 12, 30, 158);
       return { score: Math.round(d * 10) / 10, s: d, lat: rng.gauss() * 8 };
@@ -155,6 +156,7 @@ function createHighJump(mode) {
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
+    liveLabel() { return st.crossed ? (st.cleared ? `CLEARED ${st.crossed.y.toFixed(1)} M!` : 'BONK!') : null; },
     aimTarget() { return { s: S_BAR, y: st.barH + 3.4 + Math.random() * 14 }; },
     update() {
       const t = barBody.translation(), r = barBody.rotation();
@@ -256,6 +258,7 @@ function createBowling(mode) {
       return { score: n * 10 + (n === 10 ? 100 : 0), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
     },
     aimTarget() { return { s: S_PINS - 1.5, y: 2.2 }; },
+    liveLabel(R) { if (!R.touchdown) return null; const n = countDown(); return n ? `PINS DOWN: ${n}` : 'ROLLING...'; },
     update() {
       for (const p of pins) {
         if (p.body.isSleeping()) continue;
@@ -353,6 +356,7 @@ function createDarts(mode) {
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
     aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.3 }; },
+    liveLabel(R) { if (!R.touchdown) return null; const f = mode.frameOf(R.touchdown); const d = dartScore(f.s - S_C, f.lat); return d.score ? d.label : 'MISS!'; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
   };
@@ -433,6 +437,7 @@ function createHoops(mode) {
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
     aimTarget() { return { s: S_H + 0.4, y: RIM_Y + 0.6 }; },
+    liveLabel() { return st.dunk ? 'SWOOSH!' : null; },
     update() {},
     dispose() { B.disposeBase(); },
   };
@@ -459,6 +464,7 @@ function createSkipping(mode) {
   return {
     reset() { st.skips = 0; st.sunk = false; st.sunkAt = 0; st.lastSkipT = -9; st.landedDry = false; },
     carryStop(p) { return p.y < level + 2; },
+    liveLabel() { return st.skips ? `SKIPS x${st.skips}` : null; },
     aimTarget() { return null; },
     onLaunch() {},
     step(dt, R) {
