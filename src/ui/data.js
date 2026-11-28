@@ -55,7 +55,7 @@ export const CONTROLS = [
   ['RESPAWN', 'R', 'Y'],
   ['LAUNCH DRIVER (STUNTS)', 'E  (AIM W / S)', 'RB  (AIM STICK)'],
   ['CAMERA  ·  LOOK BACK', 'C  ·  B', 'VIEW  ·  B'],
-  ['SCOREBOARD', 'TAB', 'VIEW'],
+  ['SCOREBOARD (HOLD)', 'TAB', 'R-STICK CLICK'],
   ['PAUSE', 'ESC  ·  P', 'START'],
   ['CHAT (LOBBY)  ·  FULLSCREEN', 'T  ·  F11', '—'],
 ];

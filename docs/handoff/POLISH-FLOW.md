@@ -60,6 +60,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Backing out of a pending host/join:** leaving the Multiplayer screen while a host or join is still pending now leaves that session. Before, a hidden session could keep running behind the main menu and later yank you into a race.
 - **Menu focus:** if the focused item becomes hidden or disabled (for example, leadership changes in the lobby), focus moves to a usable item.
 - **No double starts:** LET'S WRECK / SURPRISE ME / START THE CUP can't start twice (Enter + click, key repeat).
+- **Gamepad:** the scoreboard moved from VIEW (which also cycled the camera) to holding the right-stick click. HOW TO PLAY shows the new binding.
 - **Loading escape hatch** (after 8 s) is clickable and says LEAVE SESSION when online.
 - **Duplicate leader toasts removed:** the session already announces "X is the host now". The UI only adds a small HUD "YOU ARE THE HOST ♛".
 - **`ui:message` routing:** "mostly caps" callouts ("SKIP x3!") go to the big HUD text instead of stacking 12 toasts during a stone-skip.
@@ -106,5 +107,4 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **FEEL (Mode.js):** `mode.start()` is called twice per event: once by `Game.loadEvent` (pending or `event.startAt`) and once by `session:start-event`. It's harmless (same startAt), just a double log line.
 - **NET (`_finishEvent`), minor:** when an event is cut short, a *reported* DNF ranks above *missing* results. This only happens with the `--eventSecs` test flag, because modes report every owned car at the end in normal play.
 - **WebRTC:** `rtc room error handshake-failed / peer-connect-failed` warnings appear when instances share one machine and the internet path races LAN. They're harmless (LAN route wins) and logged as warnings.
-- **Gamepad:** VIEW is mapped to both camera cycle and scoreboard in `src/core/input.js`, so pressing it does both. Consider moving the scoreboard to hold-VIEW or the right stick.
 - Not done: gamepad text entry for chat and room codes (keyboard only). Join by LAN list or "rejoin last room" works on a pad.

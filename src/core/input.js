@@ -5,7 +5,7 @@
 //   Space handbrake, Shift or N nitro, R reset/respawn, C camera, B or Q look back,
 //   E eject/launch driver (stunts), Esc pause, Enter confirm, Tab scoreboard.
 // Gamepad: RT throttle, LT brake, left stick steer, A nitro, X handbrake, B look back,
-//   Y reset, RB eject, Back/View camera, Start pause, LB/RB also used in menus.
+//   Y reset, RB eject, Back/View camera, R-stick click scoreboard, Start pause, LB/RB also used in menus.
 
 import { settings } from './settings.js';
 
@@ -38,7 +38,7 @@ const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, BACK: 8, START
 const PADMAP = {
   nitro: [PAD.A], handbrake: [PAD.X], lookBack: [PAD.B], reset: [PAD.Y], eject: [PAD.RB],
   camera: [PAD.BACK], pause: [PAD.START], confirm: [PAD.A], back: [PAD.B],
-  up: [PAD.UP], down: [PAD.DOWN], menuLeft: [PAD.LEFT, PAD.LB], menuRight: [PAD.RIGHT, PAD.RB], scoreboard: [PAD.BACK],
+  up: [PAD.UP], down: [PAD.DOWN], menuLeft: [PAD.LEFT, PAD.LB], menuRight: [PAD.RIGHT, PAD.RB], scoreboard: [PAD.RS],
 };
 
 class Input {
