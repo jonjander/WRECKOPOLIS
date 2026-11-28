@@ -17,6 +17,7 @@
 //   model.setDamageLevel(0..1)   grime / rust / cracked windshield ; model.repair()
 //   model.setLights({brake, reverse, head}) ; model.setHeadlightReal(bool)
 //   model.setDriverVisible(bool) ; model.driverVariant ; model.driverShirt (use these for the ejected Ragdoll)
+//   model.ejectDriver(ctx, velocity, {shatter=true}) -> {ragdoll, glass:Vector3[]} | null   (spawns the matching seated Ragdoll)
 //   model.update(dt, car?)       loose-part hinge physics, pop-up lights, driver head sway, batched normal recompute
 //   model.setColor(color) ; model.dispose()
 //   Offsets (car-local): seatOffset (driver hip), windshieldOffset, exhaustOffsets[], headlightOffsets[], taillightOffsets[]
@@ -25,6 +26,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { getStyle } from './styles.js';
 import { ATLAS, getLiveryTexture, releaseLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, glassTexture, seededRand } from './textures.js';
 import { createSeatedDriver, pickVariant, SEATED_HAND_POS, SEATED_HEAD_TOP } from '../ragdoll/character.js';
+import { Ragdoll } from '../ragdoll/Ragdoll.js';
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
 
@@ -930,8 +932,8 @@ export class CarModel {
   /** i: 0 FL, 1 FR, 2 RL, 3 RR. steer (rad, + = toward car's left), spin (rad accumulated, + = rolling forward), compression 0..1, suspOffset (m) */
   setWheelState(i, { steer = 0, spin = 0, compression = 0, suspOffset = 0 } = {}) {
     const w = this.wheels[i]; if (!w) return;
-    w.steerGroup.rotation.y = steer;
-    w.spinGroup.rotation.x = spin;
+    w.steerGroup.rotation.y = Number.isFinite(steer) ? steer : 0;
+    w.spinGroup.rotation.x = Number.isFinite(spin) ? spin % (Math.PI * 2) : 0;
     let o = suspOffset; if (!(o > -0.45)) o = -0.45; if (o > 0.32) o = 0.32;
     w.pivot.position.y = w.baseY + o;
     if (i === 3 && this._normalsDirty) this._flushNormals();
@@ -943,12 +945,13 @@ export class CarModel {
   }
 
   _deform(localPoint, localDir, strength) {
-    if (!(strength > 0.01)) return null;
+    if (!(strength > 0.01) || !localPoint || !Number.isFinite(localPoint.x + localPoint.y + localPoint.z)) return null;
     const s = Math.min(strength, 2.5);
     const d = this.spec.dims;
     _P.copy(localPoint);
     _D.copy(localDir || _v1.set(0, 0, 0)); if (_D.lengthSq() < 1e-8) _D.set(-_P.x, 0, -_P.z);
     _D.normalize();
+    if (!Number.isFinite(_D.x + _D.y + _D.z)) _D.set(-Math.sign(_P.x) || 0, 0, -Math.sign(_P.z) || -1).normalize();
     _v1.set(_P.x, _P.y - 0.2, _P.z);
     if (_D.dot(_v1) > 0) _D.negate();
     const cx = Math.abs(_P.x) / (d.width / 2), cz = Math.abs(_P.z) / (d.length / 2);
@@ -1154,6 +1157,24 @@ export class CarModel {
     const dot = _v1.dot(_v3) / dist;
     const vis = this.lights.head && dot > 0 ? dot * dot : 0;
     this.flareMat.opacity = vis * (this.popups ? Math.max(0, this._popT ?? 1) : 1) * 0.8;
+  }
+
+  /**
+   * Convenience for Car.ejectDriver: spawns the matching ragdoll at the seat (same character/shirt, seated pose,
+   * car-collision grace period), optionally smashes the windshield, hides the seated driver.
+   * Returns {ragdoll, glass: Vector3[]} or null. The caller owns the ragdoll (fixedUpdate/update/dispose).
+   */
+  ejectDriver(ctx, velocity = null, { shatter = true, angularVelocity = null } = {}) {
+    try {
+      if (this.driver && !this.driver.root.visible) return null;
+      this.root.updateMatrixWorld(true);
+      const glass = shatter ? this.shatterGlass('windshield') : [];
+      const p = this.root.localToWorld(this.seatOffset.clone());
+      const q = this.root.getWorldQuaternion(new THREE.Quaternion());
+      const ragdoll = new Ragdoll(ctx, { position: p, quaternion: q, velocity: velocity || new THREE.Vector3(), angularVelocity, variant: this.driverVariant, shirtColor: this.driverShirt, pose: 'seated', ignoreCarsFor: 0.6 });
+      this.setDriverVisible(false);
+      return { ragdoll, glass };
+    } catch (e) { console.error('[cars] ejectDriver failed', e); return null; }
   }
 
   /** Show/hide the driver mesh (hidden after ejection). */

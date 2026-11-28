@@ -53,6 +53,7 @@ node build.mjs
 node_modules\electron\dist\electron.exe . --dev=cars --timeout=60 --exitAfter=20                 # showroom + damage demo (orbit cam)
   --cam=front|rear|side|close|top|low|row|rowrear|tour  --car=<id> --solo  --demo=0  --wear=0.6  --lights=0
   --livery=stripes|flames|sidestripe|checker|twotone|wood|van  --many=12 (20-car perf test)  --dumpTex (writes scratch/livery_<id>.png)
+  --night (night + real headlight SpotLights on the focused car)  --tod=sunset|dawn|overcast  --fov=40
 node_modules\electron\dist\electron.exe . --dev=cars --ragdolltest [--cam=wide|close|seat|face|follow] [--rdBurst] [--ejectTest]
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --car=hauler --timeout=60 --exitAfter=10
 ```
@@ -73,10 +74,13 @@ Perf: 20 cars on screen (8 showroom + 12 extra) = ~860 draw calls incl. shadow p
 - Parts: poll `model.takePendingDetach()` each frame; for a name, `const r = model.detachPart(name)` then
   `ctx.debris.spawn({object:r.object, halfExtents:r.halfExtents, position:r.object.position, quaternion:r.object.quaternion, velocity, angularVelocity, mass:r.mass})`
   and `bus.emit('car:part', {car, part:name, object:r.object})`. `model.partState(name)` → `{damage, loose, detached}`.
-- Ejection: `new Ragdoll(ctx, {position: car.object.localToWorld(model.seatOffset.clone()), quaternion: car.quaternion,
-  velocity, variant: model.driverVariant, shirtColor: model.driverShirt, pose:'seated'})`, then `model.setDriverVisible(false)`;
-  the owner must call `rd.fixedUpdate(dt)` after `physics.step` and `rd.update(dt)` per frame, and `rd.dispose()`.
-  `model.shatterGlass('windshield')` first for extra drama.
+- Ejection — one call: `const ej = model.ejectDriver(ctx, launchVelocity, {shatter:true})` → `{ragdoll, glass}` (or null if the
+  driver is already out). It spawns the matching ragdoll (same character + shirt as the seated driver, `pose:'seated'`
+  at `seatOffset`, car-collision grace period), smashes the windshield (returns pane positions for FX/audio) and hides
+  the seated driver. Manual equivalent: `new Ragdoll(ctx, {position: car.object.localToWorld(model.seatOffset.clone()),
+  quaternion: car.quaternion, velocity, variant: model.driverVariant, shirtColor: model.driverShirt, pose:'seated'})` +
+  `model.setDriverVisible(false)`. The owner must call `rd.fixedUpdate(dt)` after `physics.step`, `rd.update(dt)` per
+  frame, and `rd.dispose()`; `model.repair()` puts the driver back.
 - `setLights({brake, reverse, head})` each frame is cheap. `setHeadlightReal(true)` adds two SpotLights (local car at night only).
 - Offsets (car-local): `seatOffset`, `windshieldOffset`, `exhaustOffsets[]` (tip positions, pointing -Z),
   `headlightOffsets[]`, `taillightOffsets[]`.

@@ -13,7 +13,6 @@ import { createEnvironment } from '../world/environment.js';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { CAR_SPECS, CAR_COLORS } from '../vehicle/specs.js';
 import { createCarModel } from './CarModel.js';
-import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import * as ragdollTest from '../ragdoll/devtest.js';
 import { nodeRequire } from '../core/env.js';
 
@@ -151,7 +150,6 @@ export async function run(ctx, args) {
   const ragdolls = [];
   let nextEvent = 1.2, step = 0, repairedAt = -1;
   const partsOrder = ['hood', 'doorL', 'bumperF', 'trunk', 'mirrorL', 'spoiler', 'doorR', 'bumperR', 'mirrorR'];
-  const tmpQ = new THREE.Quaternion();
   const doEvent = () => {
     const e = entries[step % n];
     if (!e || e.extra) { step++; return; }
@@ -177,13 +175,9 @@ export async function run(ctx, args) {
     }
     if (kind === 2) m.shatterGlass(Math.random() < 0.5 ? 'windshield' : 'all');
     if (kind === 0 || kind === 2) {
-      m.root.updateMatrixWorld(true);
-      const p = m.root.localToWorld(m.seatOffset.clone());
       const v = new THREE.Vector3((Math.random() - 0.5) * 4, 9 + Math.random() * 5, 12 + Math.random() * 6);
-      m.root.getWorldQuaternion(tmpQ);
-      const rd = new Ragdoll(ctx, { position: p, quaternion: tmpQ.clone(), velocity: v, variant: m.driverVariant, shirtColor: m.driverShirt, pose: 'seated', ignoreCarsFor: 0.6 });
-      m.setDriverVisible(false);
-      ragdolls.push({ rd, model: m });
+      const ej = m.ejectDriver(ctx, v, { shatter: kind === 2 });
+      if (ej) { ragdolls.push({ rd: ej.ragdoll, model: m }); if (ej.glass.length) ctx.fx?.glass?.(ej.glass[0], v); }
       while (ragdolls.length > 8) { const o = ragdolls.shift(); o.rd.dispose(); o.model.setDriverVisible(true); }
     }
     if (step % (n * 3) === 0 && repairedAt !== step) { repairedAt = step; for (const en of entries) en.model.repair(); }
