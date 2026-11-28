@@ -15,6 +15,7 @@
 // Every geometry and material is cached at module level (shirt / pants materials by colour), so instances only create
 // Groups + Meshes. Instance dispose() just detaches; shared GPU assets live for the whole session (tiny).
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 // ---------------------------------------------------------------- dimensions (meters)
 export const DIMS = {
@@ -280,27 +281,83 @@ function buildLowerLeg(style, shirtHex) {
   return g;
 }
 
-/** All body parts for one character (see header for origin conventions). */
+// ---------------------------------------------------------------- baking (1 draw call per part)
+// Parts are authored as groups of small primitives with flat colours, then baked ONCE into a single vertex-coloured
+// geometry per (part, variant, shirt) and shared by every instance: a ragdoll = 11 draws, a seated driver = 2 draws.
+const _baked = new Map();
+let _vcMat = null;
+/** Shared vertex-colour material used by every character mesh. */
+export function characterMaterial() {
+  return _vcMat || (_vcMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.02, flatShading: true }));
+}
+const _m4 = new THREE.Matrix4();
+const _inv = new THREE.Matrix4();
+/** Merge every mesh under root (in root space) into one geometry with position/normal/color. */
+function bakeTree(root, skip = null) {
+  root.updateMatrixWorld(true);
+  _inv.copy(root.matrixWorld).invert();
+  const geos = [];
+  root.traverse((o) => {
+    if (!o.isMesh || (skip && skip(o))) return;
+    const src = o.geometry;
+    const g = src.index ? src.toNonIndexed() : src.clone();
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'color') g.deleteAttribute(k);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    g.applyMatrix4(_m4.multiplyMatrices(_inv, o.matrixWorld));
+    if (!g.attributes.color) {
+      const n = g.attributes.position.count, col = new Float32Array(n * 3);
+      const c = o.material.color, e = o.material.emissive, ei = o.material.emissiveIntensity || 0;
+      const r = c.r + (e ? e.r * ei : 0), gg = c.g + (e ? e.g * ei : 0), b = c.b + (e ? e.b * ei : 0);
+      for (let i = 0; i < n; i++) { col[i * 3] = r; col[i * 3 + 1] = gg; col[i * 3 + 2] = b; }
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    }
+    geos.push(g);
+  });
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+const BUILDERS = {
+  pelvis: (st, sk, sh) => buildPelvis(st, sh),
+  torso: (st, sk, sh) => buildTorso(st, sk, sh),
+  head: (st, sk, sh) => buildHead(st, sk, sh),
+  upperArm: (st, sk, sh) => buildUpperArm(st, sk, sh),
+  lowerArm: (st, sk, sh) => buildLowerArm(st, sk, sh),
+  upperLeg: (st, sk, sh) => buildUpperLeg(st, sh),
+  lowerLeg: (st, sk, sh) => buildLowerLeg(st, sh),
+};
+const PART_BUILDER = {
+  pelvis: 'pelvis', torso: 'torso', head: 'head', upperArmL: 'upperArm', lowerArmL: 'lowerArm', upperArmR: 'upperArm', lowerArmR: 'lowerArm',
+  upperLegL: 'upperLeg', lowerLegL: 'lowerLeg', upperLegR: 'upperLeg', lowerLegR: 'lowerLeg',
+};
+export const PART_NAMES = Object.keys(PART_BUILDER);
+
+function normVariant(variant) { return ((variant | 0) % VARIANT_COUNT + VARIANT_COUNT) % VARIANT_COUNT; }
+function partGeometry(builder, v, shirtHex) {
+  const key = builder + '|' + v + '|' + shirtHex;
+  let g = _baked.get(key);
+  if (!g) {
+    const style = STYLE[v % STYLE_COUNT];
+    const skin = SKINS[Math.floor(v / STYLE_COUNT) % SKINS.length];
+    g = bakeTree(BUILDERS[builder](style, skin, shirtHex));
+    _baked.set(key, g);
+  }
+  return g;
+}
+
+/** All body parts for one character (see header for origin conventions). Each part is a single Mesh. */
 export function createCharacterParts({ shirtColor = '#3355aa', variant = 0 } = {}) {
-  const v = ((variant | 0) % VARIANT_COUNT + VARIANT_COUNT) % VARIANT_COUNT;
-  const style = STYLE[v % STYLE_COUNT];
-  const skin = SKINS[Math.floor(v / STYLE_COUNT) % SKINS.length];
+  const v = normVariant(variant);
   const shirtHex = '#' + new THREE.Color(shirtColor).getHexString();
-  const parts = {
-    pelvis: buildPelvis(style, shirtHex),
-    torso: buildTorso(style, skin, shirtHex),
-    head: buildHead(style, skin, shirtHex),
-    upperArmL: buildUpperArm(style, skin, shirtHex),
-    lowerArmL: buildLowerArm(style, skin, shirtHex),
-    upperArmR: buildUpperArm(style, skin, shirtHex),
-    lowerArmR: buildLowerArm(style, skin, shirtHex),
-    upperLegL: buildUpperLeg(style, shirtHex),
-    lowerLegL: buildLowerLeg(style, shirtHex),
-    upperLegR: buildUpperLeg(style, shirtHex),
-    lowerLegR: buildLowerLeg(style, shirtHex),
-  };
-  for (const k in parts) parts[k].name = k;
-  return { parts, dims: DIMS, style: style.name };
+  const parts = {};
+  for (const name of PART_NAMES) {
+    const m = new THREE.Mesh(partGeometry(PART_BUILDER[name], v, shirtHex), characterMaterial());
+    m.name = name; m.castShadow = true;
+    parts[name] = m;
+  }
+  return { parts, dims: DIMS, style: STYLE[v % STYLE_COUNT].name };
 }
 
 /** Joint positions of the standing rest pose, relative to the pelvis origin (character space). */
@@ -348,10 +405,33 @@ function solveTwoBone(s, h, a, b, pole) {
  * @returns {{root: THREE.Group, head: THREE.Object3D, dispose: Function}}
  */
 export function createSeatedDriver({ shirtColor = '#3355aa', variant = 0 } = {}) {
-  const D = DIMS;
-  const { parts } = createCharacterParts({ shirtColor, variant });
+  const v = normVariant(variant);
+  const shirtHex = '#' + new THREE.Color(shirtColor).getHexString();
+  const key = 'seated|' + v + '|' + shirtHex;
+  let entry = _baked.get(key);
+  if (!entry) {
+    const posed = poseSeated(createCharacterParts({ shirtColor: shirtHex, variant: v }).parts);
+    entry = {
+      body: bakeTree(posed.root, (o) => o.name === 'head'),
+      headPos: posed.head.position.clone(), headQuat: posed.head.quaternion.clone(),
+    };
+    _baked.set(key, entry);
+  }
   const root = new THREE.Group();
   root.name = 'driver';
+  const body = new THREE.Mesh(entry.body, characterMaterial());
+  body.castShadow = true; body.name = 'driverBody';
+  const head = new THREE.Mesh(partGeometry('head', v, shirtHex), characterMaterial());
+  head.castShadow = true; head.name = 'head';
+  head.position.copy(entry.headPos); head.quaternion.copy(entry.headQuat);
+  root.add(body, head);
+  return { root, head, body, dispose() { root.parent?.remove(root); } };
+}
+
+/** Pose character parts into the sitting pose (helper for baking). */
+function poseSeated(parts) {
+  const D = DIMS;
+  const root = new THREE.Group();
   for (const k in parts) root.add(parts[k]);
 
   // pelvis at origin, upright
@@ -390,16 +470,8 @@ export function createSeatedDriver({ shirtColor = '#3355aa', variant = 0 } = {})
     const ll = side > 0 ? parts.lowerLegL : parts.lowerLegR;
     aimLimb(ul, hip, knee);
     aimLimb(ll, knee, ankle);
-    // keep the shoe sole roughly flat (aimLimb tilts it with the shin): rotate around the shin's X a bit
-    ll.rotateX(0.0);
   }
-  root.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
-  return {
-    root,
-    head: parts.head,
-    parts,
-    dispose() { root.parent?.remove(root); },
-  };
+  return { root, head: parts.head };
 }
 
 /** Assemble parts into a standing pose (used by dev scenes / podiums). Returns a Group with origin on the ground. */
