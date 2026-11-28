@@ -141,7 +141,7 @@ export class ParticlePool {
    * @param {number} [o.renderOrder]
    * @param {boolean} [o.decal] ground decals: polygon offset, no near fade
    */
-  constructor({ max, texture, additive = false, renderOrder = 10, decal = false }) {
+  constructor({ max, texture, additive = false, renderOrder = 10, decal = false, sort = false }) {
     this.max = max;
     this.count = 0;
     const n = max;
@@ -168,6 +168,16 @@ export class ParticlePool {
     this.cursor = 0;
 
     this.data = new Float32Array(n * 16);
+    // optional back-to-front sorting (alpha pool): simulate into a staging buffer, radix-sort by view depth, copy in order
+    this.sortEnabled = sort;
+    if (sort) {
+      this.stage = new Float32Array(n * 16);
+      this.keys = new Uint32Array(n);
+      this.keysTmp = new Uint32Array(n);
+      this.counts = new Uint32Array(256);
+      this._cp = new THREE.Vector3();
+      this._cd = new THREE.Vector3(0, 0, -1);
+    }
     const ib = new THREE.InstancedInterleavedBuffer(this.data, 16, 1);
     ib.setUsage(THREE.DynamicDrawUsage);
     this.ib = ib;
@@ -263,8 +273,17 @@ export class ParticlePool {
     this.mode[i] = this.mode[j]; this.ramp[i] = this.ramp[j]; this.flags[i] = this.flags[j];
   }
 
-  update(dt) {
-    const pos = this.pos, vel = this.vel, age = this.age, life = this.life, D = this.data, R = rampData;
+  update(dt, camera = null) {
+    const sorting = this.sortEnabled && camera && this.count > 1;
+    const D = sorting ? this.stage : this.data;
+    const pos = this.pos, vel = this.vel, age = this.age, life = this.life, R = rampData;
+    let cx = 0, cy = 0, cz = 0, dx = 0, dy = 0, dz = -1;
+    if (sorting) {
+      camera.getWorldDirection(this._cd);
+      cx = camera.position.x; cy = camera.position.y; cz = camera.position.z;
+      dx = this._cd.x; dy = this._cd.y; dz = this._cd.z;
+    }
+    const keys = this.keys;
     const gdt = GRAVITY * dt;
     let i = 0;
     while (i < this.count) {
@@ -274,6 +293,7 @@ export class ParticlePool {
       const o = i * 16;
       if (a < 0) { // delayed spawn: invisible
         D[o + 3] = 0; D[o + 7] = 0;
+        if (sorting) keys[i] = i;
         i++; continue;
       }
       const i3 = i * 3;
@@ -332,9 +352,16 @@ export class ParticlePool {
       }
       D[o + 11] = rot;
       D[o + 12] = this.frame[i] + this.mode[i] * 64; D[o + 13] = fl > -1e8 ? fl - 0.15 : -1e6; D[o + 14] = this.shade[i]; D[o + 15] = this.addMix[i];
+      if (sorting) {
+        let q = ((px - cx) * dx + (py - cy) * dy + (pz - cz) * dz + 10) * 20; // 5 cm steps
+        q = q < 0 ? 0 : q > 65535 ? 65535 : q | 0;
+        keys[i] = (65535 - q) * 65536 + i; // ascending key = far first
+      }
       i++;
     }
     const c = this.count;
+    if (sorting && c > 1) this._sortAndCopy(c);
+    else if (sorting) this.data.set(this.stage.subarray(0, 16));
     this.geometry.instanceCount = c;
     this.mesh.visible = c > 0;
     if (c > 0) {
@@ -342,6 +369,28 @@ export class ParticlePool {
       ib.clearUpdateRanges();
       ib.addUpdateRange(0, c * 16);
       ib.needsUpdate = true;
+    }
+  }
+
+  _sortAndCopy(c) {
+    // LSD radix sort on the upper 16 bits (depth) of the keys: 2 passes x 8 bits
+    let src = this.keys, dst = this.keysTmp;
+    const cnt = this.counts;
+    for (let shift = 16; shift <= 24; shift += 8) {
+      cnt.fill(0);
+      for (let k = 0; k < c; k++) cnt[(src[k] >>> shift) & 255]++;
+      let sum = 0;
+      for (let b = 0; b < 256; b++) { const t = cnt[b]; cnt[b] = sum; sum += t; }
+      for (let k = 0; k < c; k++) { const key = src[k]; dst[cnt[(key >>> shift) & 255]++] = key; }
+      const tmp = src; src = dst; dst = tmp;
+    }
+    const S = this.stage, D = this.data;
+    for (let k = 0; k < c; k++) {
+      const so = (src[k] & 0xffff) * 16, d0 = k * 16;
+      D[d0] = S[so]; D[d0 + 1] = S[so + 1]; D[d0 + 2] = S[so + 2]; D[d0 + 3] = S[so + 3];
+      D[d0 + 4] = S[so + 4]; D[d0 + 5] = S[so + 5]; D[d0 + 6] = S[so + 6]; D[d0 + 7] = S[so + 7];
+      D[d0 + 8] = S[so + 8]; D[d0 + 9] = S[so + 9]; D[d0 + 10] = S[so + 10]; D[d0 + 11] = S[so + 11];
+      D[d0 + 12] = S[so + 12]; D[d0 + 13] = S[so + 13]; D[d0 + 14] = S[so + 14]; D[d0 + 15] = S[so + 15];
     }
   }
 

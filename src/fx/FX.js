@@ -149,7 +149,7 @@ export class FX {
 
     this.atlas = createAtlasTexture();
     this.skidTex = createSkidTexture();
-    this.alpha = new ParticlePool({ max: this.Q.alpha, texture: this.atlas, additive: false, renderOrder: 20 });
+    this.alpha = new ParticlePool({ max: this.Q.alpha, texture: this.atlas, additive: false, renderOrder: 20, sort: true });
     this.add = new ParticlePool({ max: this.Q.add, texture: this.atlas, additive: true, renderOrder: 21 });
     this.decals = new ParticlePool({ max: this.Q.decals, texture: this.atlas, additive: false, renderOrder: 3, decal: true });
     this.skids = new Skidmarks({ max: this.Q.skids, texture: this.skidTex });
@@ -227,7 +227,7 @@ export class FX {
     try {
       const fog = this.scene?.fog;
       this.alpha.setFog(fog); this.add.setFog(fog); this.decals.setFog(fog);
-      this.alpha.update(dt); this.add.update(dt); this.decals.update(dt);
+      this.alpha.update(dt, this.camera); this.add.update(dt); this.decals.update(dt);
       this.skids.update(dt, fog);
     } catch (e) { if (!this._errLogged2) { this._errLogged2 = true; console.error('[fx] particle update failed', e && e.stack || e); } }
     if (this._stats) {
