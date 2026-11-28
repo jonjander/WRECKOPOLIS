@@ -110,8 +110,11 @@ export class UI {
     return lc ? car === lc || car.id === lc.id : false;
   }
 
-  _uiMessage({ text, sub, style = 'small', ms } = {}) {
+  _uiMessage({ text, sub, style = 'small', ms, source } = {}) {
     if (!text) return;
+    // gameplay callouts from the event still running behind results/podium/loading/lobby are noise there
+    // (e.g. "AIM! — UP / DOWN…" over the podium); session notices (joins/leaves/host) always get through
+    if (source !== 'session' && !GAME_SCREENS.has(this.screen) && this.screen !== 'pause') return;
     // Convention: SHOUTED (all-caps) callouts are gameplay -> big HUD text ('WRECKED!', 'LAP 2/3');
     // sentence-case notices (joins/leaves/host changes from the session) -> toasts, so they never cover the action.
     // "mostly caps" counts as shouted too ("SKIP x3!", "120 M BULLSEYE!") so gameplay callouts never spam the toast stack

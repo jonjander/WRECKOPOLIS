@@ -18,6 +18,7 @@
 //   --eventSecs=N                         flow testing: the leader ends every event N s after GO (missing results = DNF)
 //   --autoflow                            flow testing: confirm results/podium screens after ~4 s (drives the real UI path)
 //   --uiTest                              scripted menu smoke test (src/ui/uitest.js)
+//   --shotScreen=podium:scratch/p.png     screenshot 1.5 s after a UI screen opens (first time only; comma-separate several)
 import { args, ipcSendSync, quitApp, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { AIDriver } from '../ai/AIDriver.js';
@@ -152,6 +153,16 @@ export class DebugTools {
         console.log('[debug] eventSecs reached -> reportFinished');
         try { if (!g.reportedLocalResult) { g.reportedLocalResult = true; g.session.reportResult(g.mode.getLocalResult()); } } catch (e) { console.error(e); }
         g.session.reportFinished();
+      }
+    }
+    if (a.shotScreen) {
+      const scr = g.ui.screen;
+      if (scr !== this._shotScr) { this._shotScr = scr; this._shotScrT = 0; }
+      this._shotScrT += dt;
+      this._shotDone = this._shotDone || new Set();
+      for (const spec of String(a.shotScreen).split(',')) {
+        const [name, file] = spec.split(':');
+        if (name === scr && file && !this._shotDone.has(name) && this._shotScrT > 1.5) { this._shotDone.add(name); this.pendingShots.push({ at: this.t, path: file }); }
       }
     }
     if (a.autoflow) {

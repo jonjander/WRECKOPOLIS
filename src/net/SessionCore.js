@@ -1170,7 +1170,7 @@ export class SessionCore {
   }
 
   _notice(text, style = 'small', sub) {
-    try { this.bus.emit('ui:message', { text, sub, style, ms: 3000 }); } catch {}
+    try { this.bus.emit('ui:message', { text, sub, style, ms: 3000, source: 'session' }); } catch {}
   }
 
   _onChat(m, from) {
