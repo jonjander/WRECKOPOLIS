@@ -93,12 +93,14 @@ Commands: `node build.mjs`; `node src/modes/scoring.test.mjs`;
 **3-lap, 20-car races** (AI telemetry + spectacle counters at the end of the race; the local car is the autodrive AI, skill 0.9,
 standing in for a good human). No console errors in any run.
 
-| track | baseline AI stuck / resets / wall hits | after | baseline wrecks / ejections | after | player (autodrive) wrecks / ejections |
+| track | baseline AI stuck / resets / wall hits | after (2–4 runs) | baseline wrecks / ejections | final build | player (autodrive) wrecks / ejections, final build |
 |---|---|---|---|---|---|
-| downtown | 12 / 6 / 113 in only 100 s | 8 / 1–2 / 121 (full race) | n/a | 0–2 / 0–1 | 0 / 0 |
-| suburbs | 21 / 10 / 336 | 3–12 / 4–7 / 239–334 | 5 / 4 | 1–8 / 1–5 | 0 / 0 |
-| docks | 36 / 12 / 644 | 8–14 / 5–11 / 494–508 | 11 / 7 | 7 (final) / 2 | 0 / 0 (final) |
-| boardwalk | 6 / 3 / 308 | 4–14 / 0–6 / 215–235 | 5 / 2 (player wrecked) | 1–2 / 1–3 | 0 / 0 |
+| downtown | 12 / 6 / 113 in only 100 s | 8 / 1–2 / 121 (full race) | n/a | 0 / 0 (0–2 / 0–1 over all runs) | 0 / 0 |
+| suburbs | 21 / 10 / 336 | 3–12 / 4–7 / 239–334 | 5 / 4 | 1 / 4 | 0 / 0 |
+| docks | 36 / 12 / 644 | 8–14 / 5–11 / 494–508 | 11 / 7 | 7 / 2 | 0 / 0 |
+| boardwalk | 6 / 3 / 308 | 4–14 / 0–6 / 215–235 | 5 / 2 (player wrecked) | 2 / 0 | 0 / 0 |
+
+The final build ran a full 3-lap race on every circuit plus a derby: no console errors. Results were reported (`race: over`, `derby: over`).
 
 - Explosions with shockwaves: 3–4 per race on downtown, 9–12 on boardwalk/suburbs, 20+ on docks.
 - AI shortcuts: 4–11 per race on downtown/suburbs/docks; boardwalk has none.
@@ -107,7 +109,7 @@ standing in for a good human). No console errors in any run.
 
 **Derby** (20 cars, 3:00):
 - Before: 9 of 20 out after 30 s, and the derby ended long before the clock.
-- After (final settings): 5 out by 0:30, 6 by 1:00, 11 by 1:30, 15 by 2:00, 5 survivors at 3:00.
+- After (final settings, two runs): 5 out by 0:30, 6 by 1:00, 11 by 1:30, 15 by 2:00, 5 survivors at 3:00 in one; 11 out, 9 survivors in the other (it depends on how the opening barrel-row chain goes).
 - 240+ car-car hits, 98 blasts, 15 car explosions, 4 ejections, no console errors.
 - Screenshots at 0:30, 1:40 and 2:30 show constant fights, burning wrecks and tumbling cars.
 
