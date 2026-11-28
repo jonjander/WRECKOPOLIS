@@ -55,7 +55,7 @@ export class Updater {
     });
     const info = this.agent.info;
     if (!info.enabled) return; // dev run without --updTest: completely inert
-    console.log(`[upd] build ${info.build}${info.override ? ' (installed update)' : ''}, electron ${info.electron}${info.have > info.build ? `, build ${info.have} installed (restart pending)` : ''}`);
+    this._log(`renderer up: build ${info.build}${info.override ? ' (installed update)' : ''}, electron ${info.electron}${info.have > info.build ? `, build ${info.have} installed (restart pending)` : ''}`);
     this.agent.start();
     bus.on('net:peer-joined', ({ peerId } = {}) => this.agent.onPeerJoined(peerId));
     bus.on('net:peer-reset', ({ peerId } = {}) => this.agent.onPeerJoined(peerId));
@@ -64,8 +64,9 @@ export class Updater {
     // an update installed in an earlier run whose restart never happened (game closed first) boots next launch anyway;
     // one installed but not booted yet in THIS process (e.g. the copy next to us downloaded it) -> restart when possible
     if (info.have > info.build) {
+      this.agent.installed = info.have;
       if (args().updRelaunched) this._log(`build ${info.have} is installed but this restart still runs ${info.build}: not restarting again`);
-      else { this.agent.installed = info.have; this.status = { state: 'installed', build: info.have, name: '' }; }
+      else this.status = { state: 'installed', build: info.have, name: '' };
     }
     const code = args().updRejoin;
     if (code && !args().host && !args().join) setTimeout(() => this._rejoin(String(code)), 1200);
@@ -117,12 +118,19 @@ export class Updater {
 
   _restart() {
     this._restarting = true;
+    let ok = false;
+    try { ok = this.ipc.sendSync('upd:can-relaunch') === true; } catch {}
+    if (!ok) { this._log(`build ${this.status.build} is not bootable here (main process says no): not restarting`); return; }
     const s = this.status;
     const from = s.name || this.agent.installedFrom?.name || '';
     this.game.ui?.toast?.(from ? `NY VERSION från ${from} — startar om…` : 'NY VERSION — startar om…', { type: 'good', ms: RESTART_DELAY_MS + 2000 });
     this._log(`restarting into build ${s.build}`);
     setTimeout(() => {
       if (!this._canRestart()) { this._restarting = false; return; } // an event started meanwhile: try again later
+      // only leave the room if the main process really will boot a newer build (else we'd drop out for nothing)
+      let ok = false;
+      try { ok = this.ipc.sendSync('upd:can-relaunch') === true; } catch {}
+      if (!ok) { this._log('restart cancelled: the main process has no verified newer build to boot'); return; } // _restarting stays set: no retry loop
       const net = this.game.net;
       const rejoin = this.game.session?.isOnline && net?.roomCode && net.roomCode !== '*' ? net.roomCode : null;
       try { this.agent.dispose(); } catch {}

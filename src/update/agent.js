@@ -27,7 +27,7 @@ export const PROFILES = {
   event: { chunk: 16 * 1024, window: 1, clientRate: 48 * 1024, serveRate: 48 * 1024, timeout: 30000 },
 };
 /** Serving cost multiplier per route: internet/relay uplinks are slower and shared with gameplay. */
-const ROUTE_COST = { lan: 1, direct: 4, rtc: 4, relay: 10 };
+const ROUTE_COST = { lan: 1, direct: 6, rtc: 6, relay: 12 };
 const ROUTE_RANK = { lan: 0, direct: 1, rtc: 2, relay: 3 };
 const HI_EVERY_MS = 15000;
 const MANIFEST_TIMEOUT_MS = 15000;
@@ -102,7 +102,10 @@ export class UpdateAgent {
     if (this.dl && this.dl.peer === id) this._fail(`${this.dl.name} left`, { cooldown: 5000 });
   }
 
-  _hi(q) { return { t: 'hi', b: this.info.build | 0, h: this.servable, e: this.info.electron, s: this.servable > 0, v: this.info.version || '', q: q ? 1 : 0 }; }
+  _hi(q) {
+    const h = Math.max(this.servable, this.info.advertise || 0); // advertise: dev-only rejection test (--updEvil=forged)
+    return { t: 'hi', b: this.info.build | 0, h, e: this.info.electron, s: h > 0, v: this.info.version || '', q: q ? 1 : 0 };
+  }
   _send(id, msg) { try { return this.net.send(id, CH, msg, { reliable: true }); } catch { return false; } }
   _sendHi(id, q) { this._send(id, this._hi(q)); }
 
@@ -158,6 +161,7 @@ export class UpdateAgent {
     for (const q of this.serveQ) if (q.peer === from) mine++;
     if (mine >= MAX_QUEUE_PER_PEER || this.serveQ.length >= MAX_QUEUE) { this._send(from, { t: 'cno', id: d.id, why: 'busy' }); return; }
     this.serveQ.push({ peer: from, id: d.id, b: d.b, f: d.f, o: d.o, n: d.n, at: this.now() });
+    this._pump('serve');
   }
 
   _serveTick(now, prof) {
@@ -170,7 +174,7 @@ export class UpdateAgent {
       const q = this.serveQ.shift();
       if (this.net.isConnected && !this.net.isConnected(q.peer)) continue;
       this.serving++;
-      const cost = ROUTE_COST[this.routeOf(q.peer)] || 4;
+      const cost = ROUTE_COST[this.routeOf(q.peer)] || 6;
       bk.tokens -= q.n * 0.4 * cost; // provisional (typical compression); corrected when the real size is known
       Promise.resolve().then(() => this.backend.read(q.b, q.f, q.o, q.n)).then((buf) => {
         this.serving--;
@@ -182,6 +186,7 @@ export class UpdateAgent {
         msg.set(buf, 9);
         try { this.net.send(q.peer, CH_DATA, msg, { reliable: true }); } catch {}
         this.stats.servedBytes += msg.length; this.stats.servedChunks++;
+        this._pump('serve'); // keep the pipe full between ticks (still bounded by the token bucket)
       }).catch((e) => { this.serving--; this.log('chunk read failed', e && e.message || e); this._send(q.peer, { t: 'cno', id: q.id, why: 'error' }); });
     }
   }
@@ -300,6 +305,7 @@ export class UpdateAgent {
       file.written += r.n; dl.doneBytes += r.n;
       this._status();
       if (file.written >= file.size && file.pending === 0 && !file.done) this._fileDone(dl, file);
+      else this._pump('client'); // request the next chunk right away (window + token bucket still apply)
     }).catch((e) => { if (this.dl === dl) this._fail('chunk write failed: ' + (e && e.message || e)); });
   }
 
@@ -354,12 +360,38 @@ export class UpdateAgent {
     this.onStatus({ state: dl.state, build: dl.build, peer: dl.peer, name: dl.name, progress });
   }
 
+  /** Event-driven step between ticks: a chunk was served / written -> keep the pipeline moving. */
+  _pump(which) {
+    if (!this.started) return;
+    try {
+      const now = this.now();
+      const prof = this.profiles[this.phase() === 'event' ? 'event' : 'menu'];
+      if (which === 'serve') this._serveTick(now, prof);
+      else if (this.dl && this.dl.state === 'downloading') this._clientTick(now, prof);
+    } catch (e) { this.log('pump', e); }
+  }
+
   /** Call every ~100 ms (independent of rendering). */
   tick() {
     if (!this.started) return;
     const now = this.now();
     const prof = this.profiles[this.phase() === 'event' ? 'event' : 'menu'];
-    if (now - this.lastHiAt > HI_EVERY_MS) {
+    // what we can serve changes over time (main-process self-check finishes after startup, another local copy installs
+    // a build into the shared dir...): re-read it and re-advertise at once when it changes
+    let changed = false;
+    if (now - (this.lastInfoAt || 0) > 2000) {
+      this.lastInfoAt = now;
+      const before = this.servable;
+      this.refreshInfo();
+      changed = this.servable !== before;
+      if (this.info.have > this.installed && this.info.have > (this.info.build | 0) && !this.dl) {
+        // another copy of the game on this PC installed it into the shared updates dir
+        this.installed = this.info.have;
+        this.log(`build ${this.installed} was installed by another copy of the game`);
+        this.onStatus({ state: 'installed', build: this.installed, name: '' });
+      }
+    }
+    if (changed || now - this.lastHiAt > HI_EVERY_MS) {
       this.lastHiAt = now;
       try { for (const id of this.net.connectedPeerIds?.() || []) this._sendHi(id, !this.peers.has(id)); } catch {}
     }

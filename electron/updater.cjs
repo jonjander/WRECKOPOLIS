@@ -134,6 +134,15 @@ function init({ app, ipcMain }) {
 
   // self-check after startup: our own signed manifest + every file hash -> only then do we serve ourselves to peers
   if (enabled) setTimeout(() => { try { selfCheck(keys); } catch (e) { state.selfCheck = 'error: ' + e.message; } log('self-check: ' + state.selfCheck); }, 1500);
+  // housekeeping: installed builds that are not newer than what runs (e.g. the player unzipped a newer full release)
+  // are dead weight; keep the pointer targets that are still newer + the override we run from
+  if (enabled) setTimeout(() => {
+    try {
+      const cur = store.readCurrent();
+      const keep = [runningOverride ? runningBuild : 0, ...(cur ? [cur.build, cur.prev] : [])].filter((b) => b && (b > runningBuild || (runningOverride && b === runningBuild)));
+      if (cur || store.installedBuilds().length) store.prune(keep);
+    } catch (e) { log('prune failed: ' + e.message); }
+  }, 20000);
 
   ipcMain.on('upd:info', (e) => { try { e.returnValue = info(); } catch (err) { e.returnValue = { enabled: false, error: String(err) }; } });
   ipcMain.handle('upd:manifest', (_e, b) => serveManifest(b));
@@ -160,6 +169,7 @@ function init({ app, ipcMain }) {
     if (runningOverride) { try { store.markReady(runningBuild); } catch {} }
     if (enabled) log(`game ready: build ${runningBuild}${runningOverride ? ' (installed override, crash counter reset)' : ''}`);
   });
+  ipcMain.on('upd:can-relaunch', (e) => { try { e.returnValue = canRelaunch(); } catch { e.returnValue = false; } });
   ipcMain.on('upd:relaunch', (_e, o) => relaunch(app, o || {}));
   ipcMain.on('upd:log', (_e, line) => { if (enabled) log('[r] ' + String(line).slice(0, 600)); });
   return state;
@@ -188,13 +198,16 @@ function pendingBuild() {
 
 function info() {
   const s = state;
-  let have = s.enabled ? pendingBuild() : 0;
-  if (s.evil === 'forged') have = 999999999999;
-  return {
+  const out = {
     enabled: s.enabled, build: s.runningBuild, version: s.version, electron: process.versions.electron, override: s.runningOverride,
-    canServe: s.canServe || s.evil === 'forged', selfCheck: s.selfCheck, have, bad: s.enabled ? s.store.badBuilds() : [], updatesDir: s.updatesDir, evil: s.evil,
+    canServe: s.canServe, selfCheck: s.selfCheck, have: s.enabled ? pendingBuild() : 0, bad: s.enabled ? s.store.badBuilds() : [], updatesDir: s.updatesDir,
   };
+  if (s.evil) { out.evil = s.evil; if (s.evil === 'forged') out.advertise = 999999999999; } // dev-only rejection tests
+  return out;
 }
+
+/** Would a relaunch boot a newer build? (asked synchronously before the renderer leaves its room) */
+function canRelaunch() { return !!(state.enabled && pendingBuild() && !state.args.updNoOverride); }
 
 function sourceFor(b) {
   if (!Number.isSafeInteger(b) || b <= 0) return null;
@@ -273,8 +286,12 @@ async function serveChunk(q) {
 function relaunch(app, { rejoin } = {}) {
   const pend = pendingBuild();
   if (!pend) { log('relaunch requested but no verified newer build is installed: ignored'); return; }
-  const keep = process.argv.slice(1).filter((a) => !/^--upd(Rejoin|Relaunched)(=|$)/.test(a));
-  if (typeof rejoin === 'string' && /^[A-Z0-9]{4,8}$/.test(rejoin)) keep.push('--updRejoin=' + rejoin);
+  if (state.args.updNoOverride) { log('relaunch skipped: --updNoOverride would boot the same build again'); return; }
+  const code = typeof rejoin === 'string' && /^[A-Z0-9]{4,8}$/.test(rejoin) ? rejoin : null;
+  // "rejoin this room" supersedes startup host/join instructions (test runs); everything else is kept as-is
+  const drop = code ? /^--(upd(Rejoin|Relaunched)|host|join|autostart|autoevent)(=|$)/ : /^--upd(Rejoin|Relaunched)(=|$)/;
+  const keep = process.argv.slice(1).filter((a) => !drop.test(a));
+  if (code) keep.push('--updRejoin=' + code);
   keep.push('--updRelaunched');
   const execPath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
   log(`relaunching into build ${pend}: ${execPath} ${keep.join(' ')}`);
