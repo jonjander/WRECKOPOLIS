@@ -1,6 +1,9 @@
 // Stunt events (kind 'stunt', def.stuntId) — PLAYED IN PARALLEL. Owned by MODES agent.
 // Every peer runs its own local instance with only the local player's car. Other players' attempts arrive as replicator
 // events 'stunt:attempt' {playerId, name, color, attempt, score, landing:[x,z]} and show as colored flags + live leaderboard.
+// Other HUMANS' runs are also shown live as GHOSTS (./ghosts.js: translucent car + ragdoll + name tag, streamed poses on
+// the 'gst' channel; visual only, never physics/score/camera). While the local player waits (all attempts done, or
+// spectating) the camera glances at the most interesting live ghost (_updateGlance).
 // CPU opponents get deterministic seeded scores (same on every peer); the peer owning them reports their results.
 //
 // Attempt flow: runup (drive; NO NITRO in stunts — only the throttle moves the car, so each car's own speed counts) -> HOLD the eject key (the NITRO key: Ctrl / N / pad A, or
@@ -20,6 +23,7 @@ import { getStadiumBuilder } from './stadiumBridge.js';
 import { getStunt } from './events.js';
 import { makeChaseCam, makeOrbitCam } from '../cams.js';
 import { makeLabelSprite, Disposer } from './art.js';
+import { StuntGhosts } from './ghosts.js';
 
 const ATTEMPTS = 3;
 const ATTEMPT_TIME = 25;        // s of run-up before an automatic launch
@@ -41,6 +45,7 @@ const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quater
 const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 const CAM_RAY = groups(G.WHEELRAY, G.STATIC | G.PROP);
 const RAG_GHOST_GROUPS = groups(G.RAGDOLL, G.PROP | G.RAGDOLL); // ragdoll that passes through statics (the kicker)
+const NO_TAGS = [];
 
 export class StuntMode extends Mode {
   constructor(def, ctx) {
@@ -131,6 +136,7 @@ export class StuntMode extends Mode {
       this.leader.set(p.id, { id: p.id, name: p.name, color: p.color || '#ffffff', isAI: !!p.isAI, isLocal: p.id === this.localId, scores: [], best: null });
     }
     this._planAI(players);
+    try { this.ghosts = new StuntGhosts(this); } catch (e) { console.error('[stunt] ghosts init failed', e); this.ghosts = null; }
     this._offAttempt = this.ctx.replicator?.onEvent?.('stunt:attempt', (d) => this._safe(() => this._onRemoteAttempt(d))) || null;
     this.autoplay = !!args().autodrive;
     this.subs.on('ragdoll:impact', (e) => this._safe(() => this._onRagImpact(e)));
@@ -906,7 +912,51 @@ export class StuntMode extends Mode {
     if (this.started) this._revealAI(this.localFinished && this.phaseT > 1);
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
     try { this.stadium?.update(dt, this.ctx.camera); } catch (e) { console.error('[stunt] stadium.update', e); }
+    if (this.ghosts) {
+      try { this.ghosts.sendStep(); } catch (e) { console.error('[stunt] ghost send', e); }
+      try { this.ghosts.update(realDt); } catch (e) { console.error('[stunt] ghosts', e); }
+      try { this._updateGlance(realDt); } catch (e) { console.error('[stunt] glance', e); }
+    }
   }
+
+  /** Name tags over the other humans' ghosts (read by src/ui/nametags.js every frame). */
+  nameTagTargets() { return this.ghosts ? this.ghosts.nameTagTargets() : NO_TAGS; }
+
+  /** Spectator glance: while the local player waits (all attempts done / spectating), the camera follows the most
+   *  interesting live ghost (flight > aim > runup) and returns to the overview orbit 2.5 s after the last one went quiet.
+   *  --ghostFollow=<s> (tests): glance from s seconds after GO in any phase. */
+  _updateGlance(realDt) {
+    const a = args();
+    const forced = a.ghostFollow !== undefined && this.started && this.elapsed > (parseFloat(a.ghostFollow) || 0);
+    const waiting = this.started && (this.phase === 'done' || (!this.localCar && this.spectating));
+    const G = this._glance;
+    if (!waiting && !forced) { if (G) this._endGlance(); return; }
+    const tr = this.ghosts.pickWatch(G ? G.tr : null);
+    if (tr) {
+      if (G) G.idle = 0;
+      if (!G || G.tr !== tr) {
+        const cam = makeChaseCam(() => tr.watchPos, () => tr.watchVel, { dist: 7.5, height: 2.8, side: 2.5, lerp: 6, fov: 62, startFrom: this.ctx.camera.position.clone() });
+        this._glance = { tr, cam, idle: 0 };
+        this.ctx.cameraRig.setOverride(cam);
+        if (this.phase === 'done') this.setMessage(`WATCHING ${tr.name.toUpperCase()}`, 9999);
+        console.log(`[stunt] glance: watching ghost ${tr.name}`);
+      } else if (forced && this.ctx.cameraRig.override !== G.cam) this.ctx.cameraRig.setOverride(G.cam); // test: the attempt flow re-set its cams
+    } else if (G && (G.idle += realDt) > 2.5) this._endGlance();
+  }
+
+  _endGlance() {
+    this._glance = null;
+    const rig = this.ctx.cameraRig;
+    if (this.phase === 'done') {
+      this.setMessage('Waiting for the other stuntmen...', 9999);
+      rig.setOverride(makeOrbitCam(this._markerCenter(), { radius: 50, height: 30, speed: 0.08, lookY: 2 }));
+    } else if (!this.localCar) rig.setOverride(makeOrbitCam(this.toWorld(70, 0, 0, new THREE.Vector3()), { radius: 90, height: 40, speed: 0.06 }));
+    else if (this.phase === 'flight' && this._flightCam) rig.setOverride(this._flightCam);
+    else if (this.phase === 'aim' && this._aimCam) rig.setOverride(this._aimCam);
+    else { rig.setOverride(null); rig.setTarget(this.localCar); }
+  }
+
+  spectateName() { return this._glance ? this._glance.tr.name : super.spectateName(); }
 
   /** Dotted launch-arc preview during aiming (first ~45% of the flight, so it hints without solving). */
   _updateArc() {
@@ -1115,6 +1165,8 @@ export class StuntMode extends Mode {
   }
 
   dispose() {
+    try { this.ghosts?.dispose(); } catch (e) { console.error(e); }
+    this.ghosts = null; this._glance = null;
     this._clearPopups();
     this._setSlowmo(1);
     this._restoreCarGroups();

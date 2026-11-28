@@ -513,10 +513,14 @@ export class SessionCore {
     const rng = this.deps.makeRng(s.id);
     const names = rng.shuffle([...(this.deps.aiNames || ['Bot'])]);
     const specs = this.deps.carSpecs || [{ id: 'brute' }], colors = this.deps.carColors || ['#d42a1e'];
+    // CPU cars never wear a human's paint (FIX-GHOSTS: "who is who"); same rng draws as before, only the pick is remapped
+    const human = new Set(Object.values(s.players).map((p) => String(p.color || '').toLowerCase()));
+    const free = colors.filter((c) => !human.has(String(c).toLowerCase()));
+    const paint = (c) => (free.length && human.has(String(c).toLowerCase()) ? free[Math.max(0, colors.indexOf(c)) % free.length] : c);
     for (let i = 0; i < n; i++) {
       const id = 'ai' + i;
       s.players[id] = {
-        id, name: names[i % names.length] + (i >= names.length ? ' ' + (1 + Math.floor(i / names.length)) : ''), carId: rng.pick(specs).id, color: rng.pick(colors),
+        id, name: names[i % names.length] + (i >= names.length ? ' ' + (1 + Math.floor(i / names.length)) : ''), carId: rng.pick(specs).id, color: paint(rng.pick(colors)),
         isAI: true, ownerId: s.leaderId, connected: true, ready: true, loaded: true, finished: false, joinedAt: 0, spectator: false,
       };
       if (s.standings[id] === undefined && s.eventIndex >= 0) s.standings[id] = s.standings[id] || 0;
