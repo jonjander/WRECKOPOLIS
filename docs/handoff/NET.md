@@ -138,6 +138,12 @@ oversized messages (fragmentation), unbounded queues (caps + link restart on ove
   results screen offers continue → `session.advance()` (goes to lobby) or `game.returnToMenu()`.
 * **UI**: show `net:status` message + room code in the lobby, the deadline countdown on results/autostart, and
   spectator state when `session.localPlayer.spectator`.
+* **LEAD (GameLoop)**: the leader simulates all AI cars inside `mode.fixedUpdate` (rAF-driven). If a leader's window is
+  minimized and Chromium stops rAF, its AI cars freeze for everyone (session timeouts still run — they self-tick).
+  `backgroundThrottling:false` is set, which should keep rAF alive; if not, drive `GameLoop` from a `setInterval` while
+  `document.hidden`.
+* **LEAD (main.cjs)**: several local instances share Chromium's GPU cache dir → harmless `persistent_cache … being used
+  by another process` errors on stderr in multi-instance tests.
 
 ## Known issues / limits
 
