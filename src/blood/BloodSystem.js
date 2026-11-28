@@ -12,25 +12,36 @@
 // part flies on its own with a blood spurt). Resting / old ragdolls freeze into static corpse meshes (capped, fade out).
 // Wheels rolling through blood get bloody (fx.bloodyTyre) and print red tread marks for ~45 m.
 // Events: 'gore:hit' {car, victim, kind:'person'|'dog', severity, position}, 'gore:dismember' {car, victim, kind, part, position}
-// Everything is local/cosmetic (no net traffic): the crowd schedule is deterministic from the event seed + shared clock.
+//
+// FIX-NORESPAWN — the world remembers: a killed individual (stable roster id, see walkers.js) never comes back during the
+// event, its corpse stays where it fell (no time fade; generous cap, evicting only far-away corpses out of view), the
+// blood under it stays (persistent splats, decals.js) and keeps making tyres bloody. Kills are synced to every peer
+// (replicator event 'blood:kill' {e, i, p, v, c} + a periodic full list 'blood:dead' {e, l}), so a person run over on
+// peer A is dead on peer B too (B launches its copy as a ragdoll, or spawns it at the sent position).
 import * as THREE from 'three';
 import { bus, Subscriptions } from '../core/events.js';
 import { settings } from '../core/settings.js';
 import { args } from '../core/env.js';
 import { hashString } from '../core/rng.js';
+import { G, groups } from '../physics/physics.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { restJointOffsets, characterMaterial } from '../ragdoll/character.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DogRagdoll, dogDims } from './dog.js';
 import { WalkerCrowd } from './walkers.js';
+import { BloodDecals } from './decals.js';
 
+// corpses: 1 merged draw each, frustum + distance culled; soft cap (evict far + out of view only), hard cap = 1.3x
 const QUALITY = {
-  high: { rags: 12, corpses: 16 },
-  medium: { rags: 9, corpses: 10 },
-  low: { rags: 6, corpses: 6 },
+  high: { rags: 12, corpses: 120 },
+  medium: { rags: 9, corpses: 80 },
+  low: { rags: 6, corpses: 48 },
 };
-const CORPSE_LIFE = 80;
-const SPOT_MAX = 64;
+const CORPSE_VIEW = 170;           // m: corpses beyond this are hidden (they stay in the world)
+const CORPSE_BLOOD_R2 = 1.4 * 1.4; // a corpse's pool makes tyres bloody for the rest of the event
+const SPOT_MAX = 96;
+const DEAD_SYNC_EVERY = 15;        // s: full dead-list broadcast (online), covers peers that missed a 'blood:kill'
+const GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 const SPURT_MAX = 20;
 const PERSON_LIMBS_BREAK = ['lowerLegL', 'lowerLegR', 'lowerArmL', 'lowerArmR'];
 const PERSON_DETACH = ['upperArmL', 'upperArmR', 'lowerLegL', 'lowerLegR', 'upperLegL', 'upperLegR', 'lowerArmL', 'lowerArmR'];
@@ -74,8 +85,28 @@ export class BloodSystem {
     this.subs = new Subscriptions();
     this.subs.on('ragdoll:impact', (e) => { try { this._onRagImpact(e); } catch (err) { console.error('[blood]', err); } });
     this.subs.on('explosion', (e) => { try { this._onExplosion(e); } catch (err) { console.error('[blood] explosion', err); } });
+    this._lapNow = 1;
+    this.subs.on('race:lap', (e) => { try { if (e?.car && e.car === this.mode.localCar) { this._lapNow = (e.lap | 0) + 1; if (this._log) this._logLap(e.lap); } } catch {} });
+    // persistent blood splats (1 draw)
+    this.decals = null;
+    try { this.decals = new BloodDecals({ scene: this.ctx.scene, physics: this.ctx.physics, quality: this.quality }); this.decals.camera = this.ctx.camera; } catch (e) { console.error('[blood] decals', e); }
+    // kill sync (online events only; the menu attract race runs on the real net but must never talk to it)
+    this.evKey = this.seed | 0;
+    this.killLog = [];          // [{id, t, src:'local'|'remote'}] (debug / proof)
+    this._pendingKills = [];    // remote kills that arrived before the crowd existed
+    this._deadSyncT = DEAD_SYNC_EVERY * 0.5;
+    this._offs = [];
+    const rep = this.ctx.replicator;
+    if (rep?.onEvent && !mode.isAttract) {
+      const k = rep.onEvent('blood:kill', (d, from) => { try { this._onRemoteKill(d, from); } catch (err) { console.error('[blood] remote kill', err); } });
+      const l = rep.onEvent('blood:dead', (d, from) => { try { this._onRemoteDeadList(d, from); } catch (err) { console.error('[blood] dead list', err); } });
+      if (k) this._offs.push(k); if (l) this._offs.push(l);
+    }
     console.log(`[blood] blood mode ready (${this.quality}) on ${this.track?.def?.id || '?'}`);
   }
+
+  /** Online + a real event (not the menu demo): kills are broadcast. */
+  get netOn() { return !this.mode.isAttract && !!this.ctx.session?.isOnline && !!this.ctx.replicator?.sendEvent; }
 
   /** The 3D street crowd exists on every circuit (it replaced the sprite pedestrians); --noBlood removes it (A/B perf). */
   get enabled() { return !args().noBlood; }
@@ -93,7 +124,8 @@ export class BloodSystem {
     if (this.crowd) return;
     const t0 = performance.now();
     this.crowd = new WalkerCrowd({ scene: this.ctx.scene, track: this.track, seed: this.seed, quality: this.quality });
-    console.log(`[blood] crowd: ${this.crowd.crossings.length} crossings, ${this.crowd.side.length} sidewalk walkers, max ${this.crowd.max} alive (${(performance.now() - t0).toFixed(1)} ms)`);
+    console.log(`[blood] crowd: ${this.crowd.crossings.length} crossings (${this.crowd.crossList.length} crossers), ${this.crowd.side.length} sidewalk walkers, max ${this.crowd.max} alive (${(performance.now() - t0).toFixed(1)} ms)`);
+    if (this._pendingKills.length) { const L = this._pendingKills; this._pendingKills = []; for (const d of L) this._onRemoteKill(d); }
   }
 
   _refreshCars() {
@@ -197,11 +229,13 @@ export class BloodSystem {
     } catch (e) { console.error('[blood] ragdoll spawn failed', e); }
     if (rd && !this.gore) rd.noBlood = true; // FX: dust + stars instead of blood on its impacts
     if (rd) for (const p of rd.parts) if (!/^(pelvis|torso|head)$/.test(p.name)) p.mesh.castShadow = false; // pileups: halve shadow draws
-    const jay = w.jay, onRoad = w.onRoad, crossing = w.mode === 1;
-    crowd.kill(w);
+    const jay = w.jay, onRoad = w.onRoad, crossing = w.mode === 1, wtype = w.type;
+    const gore0 = this.gore;
+    const id = crowd.kill(w, gore0);   // BLOOD MODE: dead for the rest of the event (off: knocked over, gets back up)
+    if (gore0 && id >= 0) { this._noteKill(id, 'local'); this._sendKill(id, _p, _v, car, sp); }
     if (!rd) return;
     while (this.rags.length >= this.Q.rags) this._freeze(this._oldestRag());
-    const rag = { rd, kind: dog ? 'dog' : 'person', type: w.type, hits: 1, born: this.time, lastCar: car, lastHitT: this.time, spotT: 0, t0: performance.now() };
+    const rag = { rd, kind: dog ? 'dog' : 'person', type: wtype, id, hits: 1, born: this.time, lastCar: car, lastHitT: this.time, spotT: 0, t0: performance.now() };
     this.rags.push(rag);
     this.stats.hits++; if (dog) this.stats.dogs++;
     // ---- break bones / rip limbs (BLOOD MODE only; otherwise they just get bowled over)
@@ -224,7 +258,8 @@ export class BloodSystem {
       if (gore) fx.blood(pos, null, clamp(0.5 + sp / 22, 0.6, 1.8));
       else { fx.dust(pos, 0.8, '#d8c8a8'); fx._stars?.(pos, 5); }
     } catch {}
-    this._addSpot(pos.x, pos.z, 1.8, 40);
+    this._addSpot(pos.x, pos.z, 1.8, 150);
+    if (gore && settings.gore !== false) this.decals?.add(pos.x, pos.y, pos.z, 1.3 + Math.min(0.8, sp / 40));
     try {
       audio.play('ragdoll_thud', { position: pos, volume: 1 });
       if (gore) { audio.play('splat', { position: pos, volume: 0.9 }); audio.play('bonecrack', { position: pos, volume: 0.8 }); }
@@ -253,8 +288,84 @@ export class BloodSystem {
     } else this._lastVictim.set(car, { t: this.time, n: 1 });
     if (lv && this.time - lv.t < 1.6) lv.t = this.time;
     if (this._cam && !this._camRag && this.time - (this._camT || -9) > 4) { this._camRag = rag; this._camT = this.time; try { this.mode._followRagdoll(rd); } catch {} }
-    if (this._log) console.log(`[blood] HIT ${rag.kind} by ${car.name || car.id} at ${(sp * 3.6).toFixed(0)} km/h (${name}) spawn ${(performance.now() - rag.t0).toFixed(2)} ms`);
+    if (this._log) console.log(`[blood] HIT ${rag.kind} id=${id} by ${car.name || car.id} at ${(sp * 3.6).toFixed(0)} km/h (${name}) spawn ${(performance.now() - rag.t0).toFixed(2)} ms`);
   }
+
+  // ------------------------------------------------------------------ kill sync (FIX-NORESPAWN)
+  _noteKill(id, src) {
+    if (this.killLog.length < 2000) this.killLog.push({ id, t: +this.time.toFixed(2), src });
+  }
+
+  /** Broadcast a kill: roster id, pelvis position, launch velocity, car id. Receivers ignore ids that are already dead. */
+  _sendKill(id, pos, vel, car, severity) {
+    if (!this.netOn) return;
+    const r = (x) => Math.round(x * 100) / 100;
+    try {
+      this.ctx.replicator.sendEvent('blood:kill', {
+        e: this.evKey, i: id, p: [r(pos.x), r(pos.y), r(pos.z)], v: vel ? [r(vel.x), r(vel.y), r(vel.z)] : null,
+        c: car?.id ?? null, s: r(severity || 10),
+      });
+    } catch (e) { console.error('[blood] sendKill', e); }
+  }
+
+  /** Remote peer killed roster id d.i: our copy dies too (launched as a ragdoll if it is here, else spawned at d.p). */
+  _onRemoteKill(d) {
+    if (!d || d.e !== this.evKey || this.mode.isAttract || !this.enabled || !this.gore) return;
+    const id = d.i | 0;
+    if (!this.crowd) { if (this._pendingKills.length < 512) this._pendingKills.push(d); return; }
+    const crowd = this.crowd;
+    if (crowd.isDead(id) || !crowd.byId.has(id)) return;
+    const car = d.c != null ? this.mode.cars.get(d.c) || null : null;
+    const v = Array.isArray(d.v) ? _av.set(+d.v[0] || 0, +d.v[1] || 0, +d.v[2] || 0) : _av.set(0, 3, 0);
+    const sev = +d.s || v.length();
+    this._noteKill(id, 'remote');
+    const w = crowd.killId(id);
+    if (w) { this._launchWalker(w, v.clone(), sev, car && car.isLocal ? car : null, 'remote', true); }
+    else if (Array.isArray(d.p)) {
+      const e = crowd.byId.get(id);
+      const dog = e.cross ? e.kind === 'dog' : !!e.dog;
+      const type = e.cross ? e.type : (e.dog ? e.breed : e.type);
+      _p.set(+d.p[0] || 0, +d.p[1] || 0, +d.p[2] || 0);
+      _q.setFromAxisAngle(UP, Math.atan2(v.x, v.z) + Math.PI);
+      this._spawnRag(dog, type, _p.clone(), _q.clone(), v.clone(), sev, null, 'remote', id);
+    }
+    if (this._log) console.log(`[blood] REMOTE KILL id=${id} ${w ? '(was walking here)' : '(spawned at sent position)'} dead=${crowd.deadIds.size}`);
+  }
+
+  /** Periodic full list: any id we still have alive dies (no position known: a live copy just drops dead). */
+  _onRemoteDeadList(d) {
+    if (!d || d.e !== this.evKey || !Array.isArray(d.l) || this.mode.isAttract || !this.enabled || !this.gore || !this.crowd) return;
+    let n = 0;
+    for (const raw of d.l) {
+      const id = raw | 0, crowd = this.crowd;
+      if (crowd.isDead(id) || !crowd.byId.has(id)) continue;
+      n++;
+      this._noteKill(id, 'list');
+      const w = crowd.killId(id);
+      if (w) this._launchWalker(w, _av.set((Math.random() - 0.5) * 2, 2.5, (Math.random() - 0.5) * 2).clone(), 4, null, 'remote', true);
+    }
+    if (n && this._log) console.log(`[blood] dead-list sync: ${n} more dead (total ${this.crowd.deadIds.size})`);
+  }
+
+  _syncDeadList(dt) {
+    this._deadSyncT -= dt;
+    if (this._deadSyncT > 0) return;
+    this._deadSyncT = DEAD_SYNC_EVERY;
+    if (!this.netOn || !this.crowd || !this.crowd.deadIds.size || !this.gore) return;
+    try { this.ctx.replicator.sendEvent('blood:dead', { e: this.evKey, l: [...this.crowd.deadIds] }); } catch (e) { console.error('[blood] dead list', e); }
+  }
+
+  /** --stats/--bloodStats: per local lap, what the world remembers (proof for FIX-NORESPAWN). */
+  _logLap(lap) {
+    const c = this.crowd;
+    const byLap = {};
+    for (const k of this.corpses) byLap[k.lap] = (byLap[k.lap] || 0) + 1;
+    console.log(`[blood] LAP ${lap}: corpses=${this.corpses.length} byLapKilled=${JSON.stringify(byLap)} dead=${c ? c.deadIds.size : 0} aliveRoster=${c ? c.aliveRoster : 0}/${c ? c.rosterSize : 0} deadSpawnViolations=${c ? c.violations : 0} decals=${this.decals?.count || 0}`);
+    if (c && c.deadIds.size) console.log(`[blood] dead ids: ${[...c.deadIds].join(',')}`);
+  }
+
+  /** Lap the local car is driving (1-based; race:lap carries completed laps). */
+  _curLap() { return this._lapNow || 1; }
 
   /** Shockwaves: walkers near the blast become flying ragdolls (radial + up kick), live ragdolls get thrown again. */
   _onExplosion(e) {
@@ -286,22 +397,31 @@ export class BloodSystem {
   }
 
   /** Turn a walker into a flying ragdoll with an explicit launch velocity (explosions). */
-  _launchWalker(w, vel, severity, car, cause) {
-    const crowd = this.crowd, ctx = this.ctx;
+  _launchWalker(w, vel, severity, car, cause, remote = false) {
+    const crowd = this.crowd;
     crowd.pelvisTransform(w, _p, _q);
-    const dog = w.kind === 'dog';
+    const dog = w.kind === 'dog', type = w.type;
+    const pos = _p.clone(), quat = _q.clone();
+    const gore0 = this.gore;
+    const id = crowd.kill(w, gore0);
+    if (gore0 && id >= 0 && !remote) { this._noteKill(id, 'local'); this._sendKill(id, pos, vel, car, severity); }
+    this._spawnRag(dog, type, pos, quat, vel, severity, car, cause, id);
+  }
+
+  /** Ragdoll for a person/dog of `type` at pos/quat flying with vel (blasts, remote kills). */
+  _spawnRag(dog, type, pos, quat, vel, severity, car, cause, id = -1) {
+    const crowd = this.crowd, ctx = this.ctx;
     _av.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 10);
     let rd = null;
     try {
-      if (dog) rd = new DogRagdoll(ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), breed: w.type, ignoreCarsFor: 0.2 });
-      else { const T = crowd.types[w.type]; rd = new Ragdoll(ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), variant: T.variant, shirtColor: T.shirt, ignoreCarsFor: 0.2, pose: 'stand' }); }
+      if (dog) rd = new DogRagdoll(ctx, { position: pos.clone(), quaternion: quat.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), breed: type, ignoreCarsFor: 0.2 });
+      else { const T = crowd.types[type] || crowd.types[0]; rd = new Ragdoll(ctx, { position: pos.clone(), quaternion: quat.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), variant: T.variant, shirtColor: T.shirt, ignoreCarsFor: 0.2, pose: 'stand' }); }
     } catch (e) { console.error('[blood] ragdoll spawn failed', e); }
-    crowd.kill(w);
     if (!rd) return;
     if (!this.gore) rd.noBlood = true;
     for (const pp of rd.parts) if (!/^(pelvis|torso|head)$/.test(pp.name)) pp.mesh.castShadow = false;
     while (this.rags.length >= this.Q.rags) this._freeze(this._oldestRag());
-    const rag = { rd, kind: dog ? 'dog' : 'person', type: w.type, hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 };
+    const rag = { rd, kind: dog ? 'dog' : 'person', type, id, hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0, remote: cause === 'remote' };
     this.rags.push(rag);
     this.stats.hits++; if (dog) this.stats.dogs++;
     if (this.gore) {
@@ -310,12 +430,16 @@ export class BloodSystem {
       if (severity > 18 && Math.random() < 0.5) this._dismember(rag, car, severity, 1);
     }
     try {
-      if (dog) ctx.audio.play('yelp', { position: _p, volume: 1, pitch: 1 + Math.random() * 0.3 });
-      else ctx.audio.play('scream', { position: _p, volume: 1, pitch: 1 + Math.random() * 0.3 });
+      if (dog) ctx.audio.play('yelp', { position: pos, volume: 1, pitch: 1 + Math.random() * 0.3 });
+      else ctx.audio.play('scream', { position: pos, volume: 1, pitch: 1 + Math.random() * 0.3 });
     } catch {}
-    bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity, position: _p.clone(), cause });
-    if (car) this._award(car, dog ? 'FLYING FIDO' : 'HUMAN CANNONBALL', 300);
-    if (this._log) console.log(`[blood] BLAST ${rag.kind} launched at ${severity.toFixed(1)} m/s`);
+    if (this.gore && cause === 'remote') { try { ctx.fx.blood(pos, null, clamp(0.5 + severity / 22, 0.6, 1.6)); } catch {} this._addSpot(pos.x, pos.z, 1.8, 150); if (settings.gore !== false) this.decals?.add(pos.x, pos.y, pos.z, 1.5); }
+    bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity, position: pos.clone(), cause });
+    if (car) {
+      if (cause === 'blast') this._award(car, dog ? 'FLYING FIDO' : 'HUMAN CANNONBALL', 300);
+      else this._award(car, dog ? 'DOG GONE' : 'ROADKILL', 300 + Math.round(severity * 4)); // our car's hit, seen first by a peer
+    }
+    if (this._log) console.log(`[blood] ${cause === 'blast' ? 'BLAST' : 'LAUNCH'} ${rag.kind} id=${id} at ${severity.toFixed(1)} m/s (${cause})`);
   }
 
   _panicScream(pos) {
@@ -384,7 +508,8 @@ export class BloodSystem {
         this.ctx.audio.play('splat', { position: _p, volume: 1, pitch: 0.8 + Math.random() * 0.3 });
         this.ctx.audio.play('bonecrack', { position: _p, volume: 0.9, pitch: 0.8 });
       } catch {}
-      this._addSpot(_p.x, _p.z, 1.5, 40);
+      this._addSpot(_p.x, _p.z, 1.5, 150);
+      if (settings.gore !== false) this.decals?.add(_p.x, _p.y, _p.z, 1.1);
       bus.emit('gore:dismember', { car, victim: rd, kind: rag.kind, part: name, position: _p.clone() });
       if (car) this._award(car, name === 'head' ? 'HEADS UP!' : 'LIMB-O', name === 'head' ? 600 : 350);
     }
@@ -433,7 +558,8 @@ export class BloodSystem {
       }
       // freeze resting / old / far ragdolls into corpses
       let far = false;
-      if (cam) { const p = rd.position; far = (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 > 220 * 220; }
+      // far: only once it had time to fall (remote kills spawn far from our camera; frozen mid-air = floating corpse)
+      if (cam) { const p = rd.position; far = age > 4 && (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 > 220 * 220; }
       if ((rd.isResting && age > 2.5) || age > 14 || far || rd.position.y < (this.track.bounds?.min?.y ?? -50)) this._freeze(rag);
     }
   }
@@ -448,7 +574,7 @@ export class BloodSystem {
       this.ctx.audio.play('ragdoll_thud', { position: p, volume: clamp(imp / 200, 0.3, 1) });
       if (imp > 90 && Math.random() < 0.5) this.ctx.audio.play('yelp', { position: p, volume: 0.7, pitch: 1.1 + Math.random() * 0.3 });
     } catch {}
-    this._addSpot(p.x, p.z, 1.0, 30);
+    this._addSpot(p.x, p.z, 1.0, 90);
   }
 
   _onRagImpact(e) {
@@ -458,7 +584,7 @@ export class BloodSystem {
     if (!rag) return;
     if (this.time - (rag.spotT || 0) < 0.3) return;
     rag.spotT = this.time;
-    this._addSpot(e.point.x, e.point.z, 1.1, 30);
+    this._addSpot(e.point.x, e.point.z, 1.1, 90);
   }
 
   _freeze(rag) {
@@ -468,11 +594,14 @@ export class BloodSystem {
     for (const s of this.spurts) if (s.active && s.rag === rag) { s.active = false; s.rag = null; s.body = null; }
     const rd = rag.rd;
     // BLOOD MODE off: bowled-over (intact) pedestrians shake it off, get back up and stagger away
-    if (rd.noBlood && !rd.detached && rag.type !== undefined && this.crowd && this.crowd.count < this.crowd.max && !rd.disposed) {
+    if (rd.noBlood && !rd.detached && rag.type !== undefined && this.crowd && !rd.disposed) {
+      const c0 = this.crowd;
+      if (c0.count >= c0.max) { if (rag.id >= 0) c0.unout(rag.id); try { rd.dispose(); } catch {} return; } // back on its schedule later
       try {
         const t = rd.torso.translation();
         const c = this.crowd, w = c._alloc();
         if (w) {
+          if (rag.id >= 0) c.relink(rag.id, w); // the same individual, not a new one
           w.kind = rag.kind; w.type = rag.type; w.mode = 0; w.free = true; w.idle = false;
           w.x = t.x; w.z = t.z; w.y = t.y; w.ref = this.track.path.getClosest(_p.set(t.x, t.y, t.z)).t * c.n | 0;
           c._ground(w);
@@ -486,11 +615,21 @@ export class BloodSystem {
         }
       } catch (e) { console.error('[blood] getup', e); }
     }
+    if (rd.noBlood && rag.id >= 0 && this.crowd) this.crowd.unout(rag.id); // (gore off, getup failed)
     try {
       rd.update(0);
       const t = rd.torso.translation();
+      // sank in the harbour / sea: no corpse (it would sit on the bed forever)
+      let sunk = false;
+      try { sunk = !!this.track.isInWater?.(_p.set(t.x, t.y, t.z)) && t.y < (this.track.waterLevel ?? -1e9) + 0.25; } catch {}
+      if (sunk || t.y < (this.track.bounds?.min?.y ?? -50)) { try { rd.dispose(); } catch {} return; }
+      // frozen before it came to rest (pool full / old / far): drop it onto the ground so no corpse floats mid-air
+      const groundY = this._groundBelow(t.x, t.y, t.z);
+      if (!rd.isResting) this._dropToGround(rd, groundY);
+      const tp = (rd.byName?.torso?.mesh?.position) || _w.set(t.x, t.y, t.z); // torso after the drop = corpse origin
+      const ox = tp.x, oy = tp.y, oz = tp.z;
       const g = new THREE.Group(); g.name = 'blood:corpse';
-      g.position.set(t.x, t.y, t.z);
+      g.position.set(ox, oy, oz);
       // bake the final pose into ONE geometry (1 draw per corpse instead of 7-11); freed in _removeCorpse
       let geo = null;
       try {
@@ -498,24 +637,73 @@ export class BloodSystem {
         for (const p of rd.parts) {
           const m = p.mesh; m.updateMatrix();
           const gg = m.geometry.clone();
-          _m4.makeTranslation(-t.x, -t.y, -t.z).multiply(m.matrix);
+          _m4.makeTranslation(-ox, -oy, -oz).multiply(m.matrix);
           gg.applyMatrix4(_m4);
           list.push(gg);
         }
         geo = mergeGeometries(list, false);
         for (const gg of list) gg.dispose();
       } catch (e) { geo = null; }
-      if (geo) { geo.computeBoundingSphere(); const mesh = new THREE.Mesh(geo, characterMaterial()); mesh.castShadow = false; g.add(mesh); }
+      if (geo) { geo.computeBoundingSphere(); const mesh = new THREE.Mesh(geo, characterMaterial()); mesh.castShadow = false; mesh.matrixAutoUpdate = false; mesh.updateMatrix(); g.add(mesh); }
       else for (const p of rd.parts) { const m = p.mesh; m.position.sub(g.position); m.castShadow = false; g.add(m); }
       this.ctx.scene.add(g);
-      this.corpses.push({ group: g, geo, x: t.x, y: t.y, z: t.z, born: this.time, squishT: -9, kind: rag.kind, squished: 0 });
-      if (this.gore && rd.position.y > (this.track.bounds?.min?.y ?? -50)) {
-        try { this.ctx.fx.bloodPool?.(_p.set(t.x, t.y, t.z), rag.kind === 'dog' ? 0.7 : 1); } catch {}
-        this._addSpot(t.x, t.z, 1.4, CORPSE_LIFE);
-      }
+      // blood under it: persistent splat + a permanent bloody-tyre source (corpses persist for the whole event)
+      const bloody = this.gore && settings.gore !== false;
+      this.corpses.push({ group: g, geo, x: ox, y: oy, z: oz, born: this.time, squishT: -9, kind: rag.kind, squished: 0, id: rag.id ?? -1, lap: this._curLap(), bloody });
+      if (bloody) this.decals?.add(ox, oy, oz, rag.kind === 'dog' ? 1.9 : 2.7, { pool: true });
     } catch (e) { console.error('[blood] freeze', e); }
     try { rd.dispose(); } catch {}
-    while (this.corpses.length > this.Q.corpses) this._removeCorpse(0);
+    this._evictCorpses();
+  }
+
+  /** Static ground height under (x, z) (first static surface below y + 1.2), or null. */
+  _groundBelow(x, y, z) {
+    try {
+      const h = this.ctx.physics.raycast({ x, y: y + 1.2, z }, { x: 0, y: -1, z: 0 }, 40, GROUND_RAY);
+      return h ? h.point.y : null;
+    } catch { return null; }
+  }
+
+  /** Move a not-yet-resting ragdoll's meshes down onto the ground: attached parts as one piece (by the lowest part),
+   *  torn-off limbs each on their own. Meshes are re-baked right after, so only mesh positions change. */
+  _dropToGround(rd, groundY) {
+    if (groundY === null) return;
+    const det = rd.detached;
+    let low = Infinity;
+    for (const p of rd.parts) { if (det && det.has(p.name)) continue; low = Math.min(low, p.mesh.position.y); }
+    const drop = low - (groundY + 0.12);
+    if (drop > 0.15) for (const p of rd.parts) if (!(det && det.has(p.name))) p.mesh.position.y -= drop;
+    if (det) for (const p of rd.parts) {
+      if (!det.has(p.name)) continue;
+      const m = p.mesh.position, gy = this._groundBelow(m.x, m.y, m.z) ?? groundY;
+      if (m.y - (gy + 0.08) > 0.15) m.y = gy + 0.08;
+    }
+  }
+
+  /** Soft cap: evict the farthest corpse that is > 60 m away AND outside the camera frustum. Only above the hard cap
+   *  (1.3x) the farthest one goes regardless. Corpses never fade with time. */
+  _evictCorpses() {
+    const cap = this.Q.corpses, hard = Math.round(cap * 1.3);
+    if (this.corpses.length <= cap) return;
+    const camObj = this.ctx.camera, cam = camObj?.position;
+    if (!cam) { while (this.corpses.length > hard) this._removeCorpse(0); return; }
+    const fr = this._frustum || (this._frustum = new THREE.Frustum());
+    const sph = this._sph || (this._sph = new THREE.Sphere());
+    try { camObj.updateMatrixWorld(); _m4.multiplyMatrices(camObj.projectionMatrix, camObj.matrixWorldInverse); fr.setFromProjectionMatrix(_m4); } catch {}
+    while (this.corpses.length > cap) {
+      let bi = -1, bd = 60 * 60, fi = 0, fd = -1;
+      for (let i = 0; i < this.corpses.length; i++) {
+        const c = this.corpses[i], d = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2;
+        if (d > fd) { fd = d; fi = i; }
+        if (d <= bd) continue;
+        sph.center.set(c.x, c.y, c.z); sph.radius = 2.5;
+        if (fr.intersectsSphere(sph)) continue;
+        bd = d; bi = i;
+      }
+      if (bi >= 0) this._removeCorpse(bi);
+      else if (this.corpses.length > hard) this._removeCorpse(fi);
+      else break;
+    }
   }
 
   _removeCorpse(i) {
@@ -539,7 +727,8 @@ export class BloodSystem {
         c.group.scale.set(1 + (1 - s) * 0.4, s, 1 + (1 - s) * 0.4);
         _p.set(c.x, c.y, c.z);
         try { this.ctx.fx.blood(_p, null, 0.9); this.ctx.audio.play('splat', { position: _p, volume: 0.8, pitch: 0.7 + Math.random() * 0.3 }); } catch {}
-        this._addSpot(c.x, c.z, 1.4, 40);
+        this._addSpot(c.x, c.z, 1.4, 150);
+        if (settings.gore !== false) this.decals?.add(c.x, c.y, c.z, 1.2);
         this.stats.squish++;
         this._award(L[ci], 'SPEED BUMP', 150);
         break;
@@ -558,12 +747,25 @@ export class BloodSystem {
   _tyres() {
     if (settings.gore === false) return;
     const fx = this.ctx.fx; if (!fx?.bloodyTyre) return;
-    const L = this.carList, S = this.spots, now = this.time;
+    const L = this.carList, S = this.spots, now = this.time, CS = this.corpses;
     let any = false;
     for (const s of S) if (s.until > now) { any = true; break; }
-    if (!any) return;
+    if (!any && !CS.length) return;
     for (let ci = 0; ci < L.length; ci++) {
       const car = L[ci], p = car.position;
+      // corpse pools: permanent blood sources
+      for (let k = 0; k < CS.length; k++) {
+        const s = CS[k]; if (!s.bloody) continue;
+        const dx = p.x - s.x, dz = p.z - s.z;
+        if (dx * dx + dz * dz > 25) continue;
+        const ws = car.wheels; if (!ws) break;
+        for (let i = 0; i < ws.length && i < 4; i++) {
+          const wp = ws[i].worldPos; if (!wp || !ws[i].contact) continue;
+          const ex = wp.x - s.x, ez = wp.z - s.z;
+          if (ex * ex + ez * ez < CORPSE_BLOOD_R2) { fx.bloodyTyre(car, i, 40 + Math.random() * 20); this.stats.bloodyWheels++; }
+        }
+      }
+      if (!any) continue;
       for (let k = 0; k < S.length; k++) {
         const s = S[k]; if (s.until < now) continue;
         const dx = p.x - s.x, dz = p.z - s.z;
@@ -597,15 +799,13 @@ export class BloodSystem {
       for (const r of this.rags) r.rd.update(dt);
       if (this._camRag && this.time - this._camT > 3) { this._camRag = null; try { this.mode._clearFollow(); } catch {} }
       this._updateSpurts(dt);
+      // corpses stay for the whole event (FIX-NORESPAWN): only distance-hidden (1 draw each, frustum-culled by three)
       const cam = this.ctx.camera?.position;
-      for (let i = this.corpses.length - 1; i >= 0; i--) {
-        const c = this.corpses[i], age = this.time - c.born;
-        if (cam) c.group.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < 140 * 140; // 11 draws each: hide far ones
-        if (age > CORPSE_LIFE) {
-          c.group.position.y -= dt * 0.4; // sink into the asphalt
-          if (age > CORPSE_LIFE + 2.5) this._removeCorpse(i);
-        }
+      if (cam) {
+        const V2 = CORPSE_VIEW * CORPSE_VIEW;
+        for (let i = 0; i < this.corpses.length; i++) { const c = this.corpses[i]; c.group.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < V2; }
       }
+      this._syncDeadList(dt);
     } catch (e) { console.error('[blood] update', e && e.stack || e); }
     const st = this.stats;
     st.msFrame += performance.now() - t0; st.n++;
@@ -614,7 +814,8 @@ export class BloodSystem {
       if (this._statT > 3) {
         let ims = 0, sh = 0; if (this.crowd) for (const im of this.crowd._allIM) if (im.visible) { ims++; if (im.castShadow) sh++; }
         console.log(`[blood] ims=${ims} shadowIms=${sh} ragMeshes=${this.rags.reduce((a, r) => a + r.rd.parts.length, 0)}`);
-        console.log(`[blood] frame ${(st.msFrame / st.n).toFixed(3)}ms fixed ${(st.msFixed / st.n).toFixed(3)}ms alive=${this.crowd?.count || 0} spawned=${this.crowd?.spawnedTotal || 0} rags=${this.rags.length} corpses=${this.corpses.length} hits=${st.hits} dogs=${st.dogs} dismember=${st.dismember} heads=${st.heads} squish=${st.squish} bloodyWheels=${st.bloodyWheels}`);
+        const cr = this.crowd;
+        console.log(`[blood] frame ${(st.msFrame / st.n).toFixed(3)}ms fixed ${(st.msFixed / st.n).toFixed(3)}ms alive=${cr?.count || 0} spawned=${cr?.spawnedTotal || 0} rags=${this.rags.length} corpses=${this.corpses.length} hits=${st.hits} dogs=${st.dogs} dismember=${st.dismember} heads=${st.heads} squish=${st.squish} bloodyWheels=${st.bloodyWheels} dead=${cr?.deadIds.size || 0} roster=${cr?.aliveRoster || 0}/${cr?.rosterSize || 0} deadSpawnViolations=${cr?.violations || 0} decals=${this.decals?.count || 0}`);
         this._statT = 0; st.msFrame = 0; st.msFixed = 0; st.n = 0;
       }
     }
@@ -696,6 +897,10 @@ export class BloodSystem {
 
   dispose() {
     this.subs.dispose();
+    for (const off of this._offs) { try { off(); } catch {} }
+    this._offs.length = 0;
+    try { this.decals?.dispose(); } catch (e) { console.error('[blood] decals dispose', e); }
+    this.decals = null;
     for (const r of this.rags) { try { r.rd.dispose(); } catch {} }
     this.rags.length = 0;
     while (this.corpses.length) this._removeCorpse(this.corpses.length - 1);
