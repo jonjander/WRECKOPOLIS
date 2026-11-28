@@ -196,6 +196,12 @@ export class FX {
   // ================================================================== public API
   setPhysics(physics) { this.physics = physics; }
 
+  /** Throwaway meshes for materials FX creates lazily (nitro flame cones), so the event-load prewarm compiles them. */
+  prewarmObjects() {
+    if (!this.flameGeo) return [];
+    return [new THREE.Mesh(this.flameGeo, this.flameMatInner), new THREE.Mesh(this.flameGeo, this.flameMatOuter)];
+  }
+
   setFocusCar(car) { this.focusCar = car || null; this._autoFocus = !car; }
 
   attachCar(car) {

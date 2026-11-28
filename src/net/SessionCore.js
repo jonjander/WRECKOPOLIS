@@ -81,7 +81,11 @@ export class SessionCore {
 
   get isLeader() { return !this.state || this.state.leaderId === this.localId; }
   get localPlayer() { return this.state?.players[this.localId]; }
+  /** Synchronized time (shared deadlines, joinedAt). Can JUMP at the first clock sync / big corrections. */
   now() { return this.net.time(); }
+  /** Local monotonic time for throttles/stopwatches (publish rate, summaries, heal, sync requests). Never net.time():
+   *  a joiner whose PC clock is X s ahead used to stop healing/summarizing/resyncing for X s after its first sync. */
+  lnow() { try { return this.net.localTime ? this.net.localTime() : this.net.time(); } catch { return Date.now(); } }
 
   // ================================================================== public API
   _newState() {
@@ -89,7 +93,7 @@ export class SessionCore {
     return {
       id: rid, v: 0, leaderId: this.localId, phase: 'lobby', online: this.isOnline, roomCode: this.net.roomCode || null,
       players: {}, playlist: [], eventIndex: -1, event: null, results: null, standings: {},
-      options: { aiCount: 7, fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'] },
+      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'] },
       deadline: null, deadlineKind: null, autoStartAt: null, lastFinal: false,
     };
   }
@@ -180,6 +184,10 @@ export class SessionCore {
   /** After the transport joined a room: announce ourselves and wait for the leader's state. */
   _enterJoined() {
     this.isOnline = true;
+    // already admitted while the transport join was still settling (the leader answered our early hello): keep that
+    // state. Resetting it re-sent a hello without joinedAt, which the leader treats as a restarted client (loaded=false,
+    // car taken back by its AI until we re-report).
+    if (this.state && this._isAdmitted(this.state)) { this._sendHello(null); return; }
     this.state = null;
     this.joinedAt = Infinity;
     if (!this._self) this._makeSelfPlayer(Infinity, false);
@@ -484,14 +492,14 @@ export class SessionCore {
     try {
       const s = this.state;
       if (!s) return;
-      const now = this.now();
+      const now = this.now(), ln = this.lnow();
       if (this.isOnline) {
         this._checkLeader();
-        if (now - this._lastSum >= TIMING.summaryMs) { this._lastSum = now; this._sendSummary(); }
+        if (ln - this._lastSum >= TIMING.summaryMs) { this._lastSum = ln; this._sendSummary(); }
       }
       if (this.isLeader) this._leaderTick(false);
-      else this._followerTick(now);
-      if (this._dirty && now - this._lastPub >= TIMING.publishMinMs) this._publish();
+      else this._followerTick(now, ln);
+      if (this._dirty && ln - this._lastPub >= TIMING.publishMinMs) this._publish();
     } catch (e) { this._err('tick', e); }
   }
 
@@ -539,10 +547,17 @@ export class SessionCore {
     let changed = false;
     // connectivity of humans
     if (this.isOnline) {
+      const inEvent = s.event && (s.phase === 'loading' || s.phase === 'countdown' || s.phase === 'running');
       for (const p of Object.values(s.players)) {
         if (p.isAI) continue;
         const c = p.id === this.localId ? true : !p.kicked && !!this.net.isConnected(p.id) && this.peerInfo.has(p.id);
-        if (p.connected !== c) { p.connected = c; p.disconnectedAt = c ? 0 : now; changed = true; }
+        if (p.connected !== c) {
+          p.connected = c; p.disconnectedAt = c ? 0 : now; changed = true;
+          // gone mid-event: it must (re)confirm it has the event loaded before its car is handed back. A peer that only
+          // blipped re-asserts 'loaded' within ~1 s (heal); a restarted one after loading. Before, a restarted client was
+          // handed its car on reconnect (stale loaded flag) while it was still loading -> its car froze for everyone.
+          if (!c && inEvent) p.loaded = false;
+        }
         if (s.phase === 'lobby' && !c && p.id !== this.localId && now - (p.disconnectedAt || now) > TIMING.lobbyGhostMs) {
           delete s.players[p.id]; changed = true;
         }
@@ -738,7 +753,7 @@ export class SessionCore {
     if (lid === this.localId) {
       // instant takeover from our own copy: same phase, same deadlines, same event
       this._takeoverBase = s.v | 0;
-      this._takeoverAt = this.now();
+      this._takeoverAt = this.lnow();
       let best = null, bestV = s.v | 0;
       for (const [id, info] of this.peerInfo) if (info.sid === s.id && (info.v | 0) > bestV && this.net.isConnected(id)) { best = id; bestV = info.v | 0; }
       if (best) this.net.send(best, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); // someone saw a newer version than us
@@ -747,7 +762,7 @@ export class SessionCore {
     } else {
       this._emitChanged();
       // ask the new leader for its state if it doesn't arrive soon
-      this._lastStateAt = this.now();
+      this._lastStateAt = this.lnow();
     }
     this._log(`leader ${old} -> ${lid}${lid === this.localId ? ' (me)' : ''}`);
     this.bus.emit('session:leader-changed', { leaderId: lid, previous: old });
@@ -801,7 +816,7 @@ export class SessionCore {
     if (m.sid !== undefined) info.sid = m.sid;
     if (m.v !== undefined) info.v = m.v | 0;
     if (m.lid !== undefined) info.lid = m.lid;
-    info.at = this.now();
+    info.at = this.lnow();
     return info;
   }
 
@@ -822,11 +837,15 @@ export class SessionCore {
           if (!s) return;
           if (this.isLeader) {
             // a follower has a newer copy of our session (we missed the last update before taking over)
-            if (info.sid === s.id && info.v > s.v && this.now() - this._lastSyncReq > 1000) { this._lastSyncReq = this.now(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
+            if (info.sid === s.id && info.v > s.v && this.lnow() - this._lastSyncReq > 1000) { this._lastSyncReq = this.lnow(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
             // split-brain heal: someone runs a different session -> pull its players in
-            if (info.sid && info.sid !== s.id && this.now() - (info.copyReqAt || -1e15) > 3000) { info.copyReqAt = this.now(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
-          } else if (from === s.leaderId && info.sid === s.id && info.v > s.v && this.now() - this._lastSyncReq > 2000) {
-            this._lastSyncReq = this.now();
+            if (info.sid && info.sid !== s.id && this.lnow() - (info.copyReqAt || -1e15) > 3000) { info.copyReqAt = this.lnow(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
+          } else if (from === s.leaderId && info.sid === s.id && info.v === (s.v | 0)) {
+            // the leader's summary confirms we have its current version: our state isn't missing, it just didn't change
+            // (before, a follower pulled a full snapshot every ~4 s of a quiet race: ~5 KB JSON per follower at 20 cars)
+            this._lastStateAt = this.lnow();
+          } else if (from === s.leaderId && info.sid === s.id && info.v > s.v && this.lnow() - this._lastSyncReq > 2000) {
+            this._lastSyncReq = this.lnow();
             this.net.send(from, 'ses', { t: 'req', op: 'sync' }, { reliable: true });
           }
           return;
@@ -851,7 +870,7 @@ export class SessionCore {
           if (!cur || this._computeLeader() !== from) return;
           if (cur.id !== m.sid || (cur.v | 0) !== m.base || !m.top || !m.pl) {
             if ((cur.v | 0) >= m.v && cur.id === m.sid && cur.leaderId === from) return; // old news
-            if (this.now() - this._lastSyncReq > 500) { this._lastSyncReq = this.now(); this.net.send(from, 'ses', { t: 'req', op: 'sync' }, { reliable: true }); }
+            if (this.lnow() - this._lastSyncReq > 500) { this._lastSyncReq = this.lnow(); this.net.send(from, 'ses', { t: 'req', op: 'sync' }, { reliable: true }); }
             return;
           }
           const ns = { ...cur, ...m.top, players: { ...cur.players, ...m.pl }, v: m.v };
@@ -967,7 +986,7 @@ export class SessionCore {
   _mergeCopy(copy, from) {
     const s = this.state;
     if (copy.id === s.id) {
-      const recent = this._takeoverAt && this.now() - this._takeoverAt < 10000;
+      const recent = this._takeoverAt && this.lnow() - this._takeoverAt < 10000;
       const base = recent ? this._takeoverBase : s.v;
       if ((copy.v | 0) <= base) return;
       this._takeoverBase = copy.v | 0;
@@ -1005,7 +1024,7 @@ export class SessionCore {
     if (prev && prev.id === ns.id && (ns.v | 0) < (prev.v | 0) && prev.leaderId === from) return; // reordered old snapshot
     this.state = ns;
     this.state.leaderId = from;
-    this._lastStateAt = this.now();
+    this._lastStateAt = this.lnow();
     const me = ns.players[this.localId];
     // our record may be a stale one from a previous run (same playerId): only trust it once the leader re-admitted *us*
     if (me && this._isAdmitted(ns) && Number.isFinite(me.joinedAt)) this.joinedAt = me.joinedAt;
@@ -1015,22 +1034,23 @@ export class SessionCore {
       for (const { ek: k, r } of this._myResults.values()) if (k === ek && !(ns.results || []).some((x) => x.playerId === r.playerId)) { ns.results = ns.results || []; ns.results.push(r); }
     }
     this._emitChanged();
-    this._followerHeal(this.now(), true);
+    this._followerHeal(this.lnow(), true);
   }
 
-  _followerTick(now) {
+  /** now: synchronized time (deadlines); ln: local monotonic time (throttles). */
+  _followerTick(now, ln = this.lnow()) {
     const s = this.state;
     // local phase prediction so timers feel instant (the leader's next snapshot confirms)
     if (s.phase === 'countdown' && s.event && s.event.startAt && now >= s.event.startAt) { s.phase = 'running'; this._emitChanged(); }
     // state from the leader went missing? ask for it
-    if (this._lastStateAt && now - this._lastStateAt > 4000 && now - this._lastSyncReq > 3000 && s.leaderId !== this.localId) {
-      this._lastSyncReq = now;
+    if (this._lastStateAt && ln - this._lastStateAt > 4000 && ln - this._lastSyncReq > 3000 && s.leaderId !== this.localId) {
+      this._lastSyncReq = ln;
       this._sendToLeader({ t: 'req', op: 'sync' });
     }
-    this._followerHeal(now, false);
+    this._followerHeal(ln, false);
   }
 
-  /** Re-assert our own records until the leader's state reflects them (survives leader migration). */
+  /** Re-assert our own records until the leader's state reflects them (survives leader migration). now = lnow(). */
   _followerHeal(now, immediate) {
     const s = this.state; if (!s || this.isLeader) return;
     if (!immediate && now - this._lastHeal < 1000) return;
@@ -1063,7 +1083,7 @@ export class SessionCore {
   /** Leader-side mutation finished: notify locally + publish (coalesced). */
   _changed() {
     const s = this.state; if (!s) return;
-    if (this.isLeader && this.isOnline) { this._dirty = true; if (this.now() - this._lastPub >= TIMING.publishMinMs) this._publish(); }
+    if (this.isLeader && this.isOnline) { this._dirty = true; if (this.lnow() - this._lastPub >= TIMING.publishMinMs) this._publish(); }
     this._emitChanged();
   }
 
@@ -1077,7 +1097,7 @@ export class SessionCore {
   _publish() {
     const s = this.state; if (!s || !this.isLeader) return;
     this._dirty = false;
-    this._lastPub = this.now();
+    this._lastPub = this.lnow();
     if (!this.isOnline) return;
     s.v = (s.v | 0) + 1;
     s.online = true;

@@ -23,13 +23,13 @@ export const TAGLINES = [
 
 export const TIPS = [
   'NITRO refills when you smash props, wreck rivals, catch air and drift. Being polite refills nothing.',
-  'Boost is fast but loosens your grip. Straighten up first, THEN hit the nitro.',
+  'Nitro keeps you planted: line it up, light it up, hang on.',
   'Stuck, flipped or lost? Press R (pad: Y) to respawn back on track. We won\'t tell anyone.',
   'Explosive barrels are red for a reason. Shove a rival into one and enjoy the shockwave.',
   'Big air = big nitro. Bigger air = bigger hospital bills.',
   'Heavy cars hit harder. Light cars run away faster. Pick your therapy in the GARAGE.',
   'Derby: last car running wins. Protect your front end, that\'s where the engine lives.',
-  'Stunts: build speed, then press E (pad: RB) at the ramp lip to fling your driver. W/S aims.',
+  'Stunts: build speed, HOLD CTRL (pad: A) near the ramp for slow-mo aim, RELEASE to fling your driver.',
   'Press C (pad: VIEW) to swap cameras. Hold B to see who you just ruined.',
   'Handbrake (SPACE / X) throws the tail out. Drifting fills nitro too.',
   'Press TAB for the scoreboard. Admire your crimes.',
@@ -43,7 +43,7 @@ export const TIPS = [
 export const KIND_TIPS = {
   race: ['Race: shortcuts exist. So do walls. Learn which is which.', 'Race: draft behind a rival, then boost past on the straight.'],
   derby: ['Derby: ram with your bumper, not your doors. Side hits hurt YOU more.', 'Derby: the clock runs out? Most carnage points wins.'],
-  stunt: ['Stunts: three attempts, only your best counts. Go big on the last one.', 'Stunts: release with E / RB right at the lip. Aim with W/S (left stick).'],
+  stunt: ['Stunts: three attempts, only your best counts. Go big on the last one.', 'Stunts: no nitro here. Your car\'s own speed is your launch speed.'],
 };
 
 /** How-to-play controls table: [action, keyboard, gamepad]. */
@@ -53,7 +53,7 @@ export const CONTROLS = [
   ['NITRO', 'CTRL  ·  N', 'A'],
   ['HANDBRAKE', 'SPACE', 'X'],
   ['RESPAWN', 'R', 'Y'],
-  ['LAUNCH DRIVER (STUNTS)', 'E  (AIM W / S)', 'RB  (AIM STICK)'],
+  ['LAUNCH DRIVER (STUNTS)', 'HOLD CTRL · E', 'HOLD A · RB'],
   ['CAMERA  ·  LOOK BACK', 'C  ·  B', 'VIEW  ·  B'],
   ['SCOREBOARD (HOLD)', 'TAB', 'R-STICK CLICK'],
   ['PAUSE', 'ESC  ·  P', 'START'],
@@ -61,11 +61,11 @@ export const CONTROLS = [
 ];
 
 export const BASICS = [
-  ['NITRO', 'Fills from smashing props, wrecking rivals, big air and drifts. Boost loosens grip.'],
+  ['NITRO', 'Fills from smashing props, wrecking rivals, big air and drifts. Boost keeps you planted.'],
   ['DAMAGE', 'Crumple zones are real. At zero health you are WRECKED and respawn after a moment.'],
   ['RACE', 'First across the line wins. Shortcuts, ramps and barrels are fair game.'],
   ['DERBY', 'Last car running wins. If the clock runs out, most carnage points wins.'],
-  ['STUNTS', 'Hit the ramp fast, launch the driver with E / RB, aim with W / S. Best of 3 attempts.'],
+  ['STUNTS', 'Build speed, HOLD CTRL near the ramp, RELEASE at the angle you want. No nitro. Best of 3.'],
   ['CUP', 'Mixed events in a row. Points for every finish, the most points takes the trophy.'],
 ];
 

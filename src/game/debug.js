@@ -19,6 +19,8 @@
 //   --autoflow                            flow testing: confirm results/podium screens after ~4 s (drives the real UI path)
 //   --uiTest                              scripted menu smoke test (src/ui/uitest.js)
 //   --shotScreen=podium:scratch/p.png     screenshot 1.5 s after a UI screen opens (first time only; comma-separate several)
+//   --spikeProf [--crashTest]             frame-spike profiler + scripted crash/explosion scenario (src/game/spikeprof.js)
+//   --noPrewarm / --noPhysWarm            skip the event-load GPU prewarm / physics settle (A/B tests, see FIX-HITCH.md)
 import { args, ipcSendSync, quitApp, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { AIDriver } from '../ai/AIDriver.js';

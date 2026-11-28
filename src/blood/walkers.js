@@ -5,12 +5,19 @@
 //   const crowd = new WalkerCrowd({scene, track, seed, quality})
 //   crowd.update(dt, T, camPos, cars)   T = shared event clock (s); spawns/despawns, reactions, animation, instance upload
 //   crowd.walkers / crowd.count          pool (only [0, count) are alive), walker fields: x, y, z, yaw, vx, vz, kind, ...
-//   crowd.kill(w)                        remove a walker (it becomes a ragdoll); returns nothing
+//   crowd.kill(w, permanent=true)        remove a walker (it becomes a ragdoll); returns its roster id (-1 = no roster entry)
+//   crowd.killId(id)                     remote kill: marks the roster entry dead, returns the live walker (or null)
 //   crowd.panic(x, z, radius)            everyone nearby runs away screaming
 //   crowd.clear() / crowd.dispose()
 //
-// Determinism: crossing schedules and sidewalk walkers are pure functions of (event seed, T) via hash3(), so peers see
-// roughly the same crowd. Reactions to cars are local (cosmetic), like props.
+// FIX-NORESPAWN: the crowd is a PERSISTENT POPULATION (the world remembers). Every individual is a roster entry with a
+// stable id that is identical on every peer: sidewalk strollers (id = 2*i [+1 for a dog walker's owner]) and a fixed
+// seeded set of people/dogs per road crossing (id = 100000 + 64*crossing + j) that shuttle back and forth across the
+// road, waiting at the curb in between. Only entries near the camera are instantiated; a killed entry is `dead` for the
+// rest of the event and is never instantiated again (no endless stream of fresh people at the same spot).
+//
+// Determinism: roster schedules are pure functions of (event seed, T) via hash3(), so peers see the same crowd.
+// Reactions to cars are local (cosmetic); kills are synced by BloodSystem ('blood:kill').
 import * as THREE from 'three';
 import { createCharacterParts, characterMaterial, DIMS, STYLE_COUNT } from '../ragdoll/character.js';
 import { dogGeometries, dogDims, DOG_BREEDS } from './dog.js';
@@ -86,15 +93,23 @@ export class WalkerCrowd {
     this.walkers = [];
     for (let i = 0; i < this.max; i++) this.walkers.push(this._newWalker());
     this.count = 0;
+    this.byId = new Map();       // roster id -> entry (sidewalk slot or crossing member)
+    this.deadIds = new Set();    // ids killed this event (never instantiated again)
+    this.violations = 0;         // debug: instantiations of a dead id (must stay 0)
     this._buildCrossings();
     this._buildSidewalk();
+    this._buildCrossRoster();
     this._frame = 0;
     this.spawnedTotal = 0;
   }
 
+  /** Roster size (sidewalk + crossing individuals) and how many are still alive. */
+  get rosterSize() { return this.byId.size; }
+  get aliveRoster() { return this.byId.size - this.deadIds.size; }
+
   _newWalker() {
     return {
-      id: 0, kind: 'person', type: 0, mode: 0 /* 0 side, 1 cross */, state: S_WALK, stateT: 0,
+      id: 0, entry: null, kind: 'person', type: 0, mode: 0 /* 0 side, 1 cross */, state: S_WALK, stateT: 0,
       x: 0, y: 0, z: 0, vx: 0, vz: 0, yaw: 0, speed: 1.3, phase: 0, ref: 0, lat: 0,
       // cross: direction across, lateral target; side: along-direction sign and lateral target
       dx: 0, dz: 0, latTarget: 0, sdir: 1, crossIdx: -1, sideIdx: -1, onRoad: false, jay: false,
@@ -150,11 +165,7 @@ export class WalkerCrowd {
       i = ((i % n) + n) % n;
       for (const c of list) { let d = Math.abs(c.idx - i); d = Math.min(d, n - d); if (d * this.ds < 40) return; }
       const k = list.length;
-      list.push({
-        idx: i, jay, rx: -this.tz[i], rz: this.tx[i],
-        period: jay ? 5 + 4 * hash3(this.seed, 11, k) : 3 + 2.5 * hash3(this.seed, 11, k),
-        nextK: null, active: false,
-      });
+      list.push({ idx: i, jay, rx: -this.tz[i], rz: this.tx[i], members: [] });
     };
     const avoidStart = (i) => { const d = Math.min(i, n - i) * this.ds; return d < 70; };
     const nearJump = (i) => { const t = i / n; return (tr.jumps || []).some((j) => t > j.t0 - 0.02 && t < j.t1 + 0.02); };
@@ -180,24 +191,88 @@ export class WalkerCrowd {
   }
 
   _buildSidewalk() {
+    // NOTE: slot i depends only on (seed, i), so a lower quality's (smaller N) roster is a subset of a higher one's and
+    // the ids (2*i, owner 2*i+1) mean the same individual on every peer.
     const N = this.sw >= 2 ? Math.round(this.len * this.Q.side) : 0;
     const L = [];
     for (let i = 0; i < N; i++) {
       const h = (k) => hash3(this.seed, 300 + i, k);
       const side = h(1) < 0.5 ? -1 : 1;
       L.push({
+        id: i * 2, cross: false,
         s0: h(0) * this.len, lat: side * (this.hw + 0.9 + h(2) * Math.max(0.2, this.sw - 1.8)), speed: h(8) < 0.3 ? 0 : 0.9 + h(3) * 0.6,
         sdir: h(4) < 0.5 ? -1 : 1, dog: h(5) < 0.16, type: Math.floor(h(6) * PERSON_TYPES), breed: Math.floor(h(7) * DOG_BREEDS),
-        walker: null, suppressUntil: -1e9, leash: -1,
+        walker: null, suppressUntil: -1e9, leash: -1, dead: false, out: false, gen: i,
       });
       const e = L[L.length - 1];
       if (e.dog && h(9) < 0.55) { // dog walker: owner strolls right next to the dog, same pace
         if (e.speed === 0) e.speed = 0.9 + h(3) * 0.5;
         e.leash = L.length;
-        L.push({ s0: e.s0 - e.sdir * 1.1, lat: e.lat + Math.sign(e.lat) * 0.7, speed: e.speed, sdir: e.sdir, dog: false, type: Math.floor(h(10) * PERSON_TYPES), breed: 0, walker: null, suppressUntil: -1e9, leash: L.length - 1, owner: true });
+        L.push({ id: i * 2 + 1, cross: false, s0: e.s0 - e.sdir * 1.1, lat: e.lat + Math.sign(e.lat) * 0.7, speed: e.speed, sdir: e.sdir, dog: false, type: Math.floor(h(10) * PERSON_TYPES), breed: 0, walker: null, suppressUntil: -1e9, leash: L.length - 1, owner: true, dead: false, out: false, gen: i });
       }
     }
+    for (let k = 0; k < L.length; k++) { L[k].si = k; this.byId.set(L[k].id, L[k]); }
     this.side = L;
+  }
+
+  /** Fixed seeded population per crossing: 1-3 groups of 1-3 people/dogs who shuttle across and back forever
+   *  (wait at the curb, cross together, wait, cross back). Positions are analytic in T (see _crossPos). */
+  _buildCrossRoster() {
+    const start0 = this.hw + 1.3;
+    this.crossList = [];
+    for (let ci = 0; ci < this.crossings.length; ci++) {
+      const c = this.crossings[ci];
+      const h = (a, q) => hash3(this.seed + ci * 7919, 5000 + a, q);
+      // busy enough that a crosswalk always has someone on the road or at the curb (the old endless stream had 3-5
+      // groups on a crosswalk at once); every individual is persistent, so kills thin the crowd out for good
+      const G = c.jay ? 2 + (h(0, 0) < 0.4 ? 1 : 0) : 4 + Math.floor(h(0, 0) * 2.99);
+      let j = 0;
+      for (let g = 0; g < G; g++) {
+        const r = h(1 + g, 0);
+        const n = r < 0.5 ? 1 : r < 0.82 ? 2 : 3;
+        const wait = c.jay ? 5 + h(1 + g, 1) * 10 : 1.5 + h(1 + g, 1) * 6;   // seconds at the curb between crossings
+        const dir0 = h(1 + g, 2) < 0.5 ? 1 : -1;
+        const alongG = (g - (G - 1) / 2) * (c.jay ? 2.6 : 1.5) + (h(1 + g, 3) - 0.5) * (c.jay ? 2.5 : 1.0);
+        const members = [];
+        let maxDur = 0;
+        for (let m = 0; m < n && j < 64; m++, j++) {
+          const q = (k) => h(20 + j, k);
+          const dog = q(0) < 0.26;
+          const speed = dog ? 2.0 + q(1) * 1.4 : (q(1) < 0.1 ? 2.6 : 1.0 + q(2) * 0.5);
+          const start = start0 + q(3) * 0.8;          // curb waiting spot (lateral, m from the centre line)
+          const delay = m * 0.5;
+          const e = {
+            id: 100000 + ci * 64 + j, cross: true, ci, kind: dog ? 'dog' : 'person',
+            type: dog ? Math.floor(q(4) * DOG_BREEDS) : Math.floor(q(4) * PERSON_TYPES),
+            speed, start, delay, along: alongG + m * 0.9 + (q(5) - 0.5) * 0.4, dir0, H: 0, P: 0, phase: 0,
+            alert: q(6), phaseA: q(7) * 6.28, seed: (q(8) * 1e6) | 0, jay: c.jay,
+            walker: null, suppressUntil: -1e9, dead: false, out: false,
+          };
+          maxDur = Math.max(maxDur, delay + (2 * start) / speed);
+          members.push(e);
+        }
+        const H = maxDur + wait, P = 2 * H, phase = h(1 + g, 4) * P;
+        for (const e of members) { e.H = H; e.P = P; e.phase = phase; c.members.push(e); this.crossList.push(e); this.byId.set(e.id, e); }
+      }
+    }
+  }
+
+  /** Analytic state of crossing member e at time T into this._cp: {lat, along, vlat (m/s), waiting, face (+1/-1 across)}. */
+  _crossPos(e, T) {
+    const cp = this._cp || (this._cp = { lat: 0, along: 0, vlat: 0, waiting: true, face: 1 });
+    let u = (T - e.phase) % e.P; if (u < 0) u += e.P;
+    const leg = u < e.H ? 0 : 1;
+    const ds = leg === 0 ? e.dir0 : -e.dir0;   // +1: walking from lat -start to +start
+    const t = u - leg * e.H - e.delay;
+    const tot = 2 * e.start;
+    cp.along = e.along;
+    if (t < 0) { cp.lat = -ds * e.start; cp.vlat = 0; cp.waiting = true; cp.face = ds; }
+    else {
+      const d = t * e.speed;
+      if (d < tot) { cp.lat = -ds * e.start + ds * d; cp.vlat = ds * e.speed; cp.waiting = false; cp.face = ds; }
+      else { cp.lat = ds * e.start; cp.vlat = 0; cp.waiting = true; cp.face = -ds; }
+    }
+    return cp;
   }
 
   // ------------------------------------------------------------------ helpers
@@ -227,29 +302,78 @@ export class WalkerCrowd {
     if (this.count >= this.max) return null;
     const w = this.walkers[this.count++];
     w.state = S_WALK; w.stateT = 0; w.free = false; w.panic = 0; w.scream = false; w.pitch = 0; w.diveH = 0; w.look = 0;
-    w.crossIdx = -1; w.sideIdx = -1; w.zig = 0; w.groupLead = false; w.idle = false; w.cheer = 0;
+    w.crossIdx = -1; w.sideIdx = -1; w.zig = 0; w.groupLead = false; w.idle = false; w.cheer = 0; w.entry = null; w.id = -1;
     this.spawnedTotal++;
     return w;
   }
 
   _release(idx) {
     const w = this.walkers[idx];
-    if (w.sideIdx >= 0) { const sp = this.side[w.sideIdx]; if (sp.walker === w) { sp.walker = null; if (w.free) sp.suppressUntil = this._T + 45; } }
+    const e = w.entry;
+    if (e && e.walker === w) {
+      e.walker = null;
+      // a walker that left its schedule (fled, panicked) returns to it later, out of sight
+      if (w.free) e.suppressUntil = this._T + 20;
+    }
+    w.entry = null;
     const last = this.count - 1;
     if (idx !== last) { this.walkers[idx] = this.walkers[last]; this.walkers[last] = w; }
     this.count--;
   }
 
-  kill(w) {
+  /** Remove a live walker (hit -> ragdoll). permanent=false (BLOOD MODE off): knocked over, may get back up
+   *  (see relink). Returns the roster id of the individual (-1 if it had none). */
+  kill(w, permanent = true) {
     const idx = this.walkers.indexOf(w);
-    if (idx < 0 || idx >= this.count) return;
-    if (w.sideIdx >= 0) { const sp = this.side[w.sideIdx]; sp.suppressUntil = this._T + 60; }
+    if (idx < 0 || idx >= this.count) return -1;
+    const e = w.entry;
+    let id = -1;
+    if (e) {
+      id = e.id;
+      if (permanent) this._markDead(e);
+      else e.out = true;
+    }
     this._release(idx);
+    return id;
+  }
+
+  _markDead(e) {
+    if (e.dead) return false;
+    e.dead = true; e.out = false;
+    this.deadIds.add(e.id);
+    return true;
+  }
+
+  /** Remote/synced kill of roster id. Returns the live walker of that individual (caller turns it into a ragdoll and
+   *  must call kill(w)), or null if it is not instantiated here. Marks the entry dead either way. */
+  killId(id) {
+    const e = this.byId.get(id);
+    if (!e || e.dead) return null;
+    const w = e.walker;
+    if (w && this.walkers.indexOf(w) < this.count) return w;
+    this._markDead(e);
+    return null;
+  }
+
+  isDead(id) { return this.deadIds.has(id); }
+
+  /** BLOOD MODE off: a knocked-over individual got back up as walker w (free) -> it is that roster entry again. */
+  relink(id, w) {
+    const e = this.byId.get(id);
+    if (!e || e.dead) return;
+    e.out = false;
+    if (w) { w.entry = e; w.id = e.id; e.walker = w; if (!e.cross) w.sideIdx = e.si; }
+  }
+
+  /** The individual could not get back up here (pool full): back on its schedule after a while, out of sight. */
+  unout(id, delay = 20) {
+    const e = this.byId.get(id);
+    if (!e || e.dead) return;
+    e.out = false; e.suppressUntil = this._T + delay;
   }
 
   clear() {
     while (this.count > 0) this._release(this.count - 1);
-    for (const c of this.crossings) { c.active = false; c.nextK = null; }
   }
 
   panic(x, z, radius) {
@@ -266,38 +390,40 @@ export class WalkerCrowd {
   }
 
   // ------------------------------------------------------------------ spawning
-  _spawnCrossing(c, ci, k, T) {
-    const h = (q) => hash3(this.seed + ci * 7919, k + 100000, q);
-    if (h(0) > (c.jay ? 0.78 : 0.9)) return;
-    const n = Math.min(h(1) < 0.14 ? 3 : h(1) < 0.3 ? 2 : 1, this.max - this.count);
-    const t0 = (k + h(2) * 0.6) * c.period;
-    const dir = h(3) < 0.5 ? 1 : -1;
-    const start = this.hw + 1.6, total = start * 2;
-    for (let g = 0; g < n; g++) {
-      const dog = h(10 + g) < 0.26;
-      const speed = dog ? 2.0 + h(20 + g) * 1.4 : (h(20 + g) < 0.1 ? 2.6 : 1.0 + h(30 + g) * 0.5);
-      const tStart = t0 + g * 0.5;
-      const u = (T - tStart) * speed;
-      if (u < 0 || u > total + 3) continue;
-      const w = this._alloc(); if (!w) return;
-      w.kind = dog ? 'dog' : 'person';
-      w.type = dog ? Math.floor(h(40 + g) * DOG_BREEDS) : Math.floor(h(40 + g) * PERSON_TYPES);
-      w.mode = 1; w.crossIdx = ci; w.jay = c.jay; w.speed = speed;
-      w.dx = c.rx * dir; w.dz = c.rz * dir;
-      const along = (h(50 + g) - 0.5) * (c.jay ? 3 : 2.4) + g * 0.9;
-      const i = c.idx;
-      w.x = this.sx[i] + this.tx[i] * along + w.dx * (u - start);
-      w.z = this.sz[i] + this.tz[i] * along + w.dz * (u - start);
-      w.ref = i; w.latTarget = dir * start; w.sdir = h(60 + g) < 0.5 ? -1 : 1;
-      w.alert = h(70 + g); w.phase = h(80 + g) * 6.28; w.seed = (h(90 + g) * 1e6) | 0;
-      w.yaw = Math.atan2(w.dx, w.dz);
-      w.vx = w.dx * speed; w.vz = w.dz * speed;
-      this._ground(w);
+  /** Instantiate crossing member e (roster) at its scheduled spot. */
+  _spawnCross(e, T) {
+    if (e.dead) { this.violations++; return; }
+    const w = this._alloc(); if (!w) return;
+    const c = this.crossings[e.ci];
+    w.entry = e; w.id = e.id; e.walker = w;
+    w.kind = e.kind; w.type = e.type;
+    w.mode = 1; w.crossIdx = e.ci; w.jay = e.jay; w.speed = e.speed;
+    w.alert = e.alert; w.phase = e.phaseA; w.seed = e.seed;
+    w.ref = c.idx; w.sdir = (e.seed & 1) ? 1 : -1;
+    this._placeCross(w, e, T, 1);
+    w.yaw = w.idle ? Math.atan2(w.dx, w.dz) : Math.atan2(w.vx, w.vz);
+  }
+
+  /** Put a scheduled crossing walker where its schedule says (k = yaw smoothing 0..1). Sets x, z, vx, vz, dx/dz, idle. */
+  _placeCross(w, e, T, k) {
+    const c = this.crossings[e.ci], i = c.idx;
+    const cp = this._crossPos(e, T);
+    w.x = this.sx[i] + this.tx[i] * cp.along + c.rx * cp.lat;
+    w.z = this.sz[i] + this.tz[i] * cp.along + c.rz * cp.lat;
+    w.vx = c.rx * cp.vlat; w.vz = c.rz * cp.vlat;
+    w.dx = c.rx * cp.face; w.dz = c.rz * cp.face;
+    w.latTarget = cp.face * e.start;
+    w.idle = cp.waiting;
+    if (k < 1) {
+      const ty = Math.atan2(w.dx, w.dz);
+      w.yaw = angLerp(w.yaw, ty, k);
     }
   }
 
   _spawnSide(i, sp, T) {
+    if (sp.dead) { this.violations++; return; }
     const w = this._alloc(); if (!w) return;
+    w.entry = sp; w.id = sp.id;
     w.kind = sp.dog ? 'dog' : 'person'; w.type = sp.dog ? sp.breed : sp.type;
     w.mode = 0; w.sideIdx = i; w.speed = sp.speed * (sp.dog && sp.leash < 0 ? 1.6 : 1); w.sdir = sp.sdir; w.latTarget = sp.lat;
     w.idle = sp.speed === 0;
@@ -320,25 +446,23 @@ export class WalkerCrowd {
       const dx = w.x - cx, dz = w.z - cz;
       if (dx * dx + dz * dz > RD2) this._release(i);
     }
-    // crossings (priority)
+    // crossing populations (priority): the same seeded individuals every time the camera comes back; dead ones never
     for (let ci = 0; ci < this.crossings.length; ci++) {
       const c = this.crossings[ci], i = c.idx;
       const dx = this.sx[i] - cx, dz = this.sz[i] - cz;
-      const near = allowCross && dx * dx + dz * dz < R2;
-      if (!near) { c.active = false; c.nextK = null; continue; }
-      if (!c.active) { c.active = true; c.nextK = Math.floor(T / c.period) - Math.ceil(30 / c.period); }
-      let guard = 0;
-      while ((c.nextK + 0.6) * c.period <= T && guard++ < 16) {
+      if (!allowCross || dx * dx + dz * dz > R2) continue;
+      for (const e of c.members) {
+        if (e.walker || e.dead || e.out || e.suppressUntil > T) continue;
         if (this.count >= this.max) this._evictFarthestSide(cx, cz);
-        this._spawnCrossing(c, ci, c.nextK, T);
-        c.nextK++;
+        if (this.count >= this.max) break;
+        this._spawnCross(e, T);
       }
     }
     // sidewalk walkers (analytic positions)
     const sxA = this.sx, szA = this.sz;
     for (let i = 0; i < this.side.length; i++) {
       const sp = this.side[i];
-      if (sp.walker || sp.suppressUntil > T || this.count >= this.max) continue;
+      if (sp.walker || sp.dead || sp.out || sp.suppressUntil > T || this.count >= this.max) continue;
       let s = (sp.s0 + sp.sdir * sp.speed * T) % this.len; if (s < 0) s += this.len;
       const k = this._sampleIdx(s);
       const dx = sxA[k] - cx, dz = szA[k] - cz;
@@ -393,10 +517,15 @@ export class WalkerCrowd {
 
   _step(w, dt, T) {
     w.stateT -= dt;
-    let tvx = 0, tvz = 0, anim = 1;
+    let tvx = 0, tvz = 0, anim = 1, sched = false;
     switch (w.state) {
       case S_WALK: {
-        if (w.mode === 1) {
+        if (w.mode === 1 && w.entry && w.entry.cross && !w.free) {
+          // roster crosser on its schedule: kinematic, exactly where the shared clock says (same on every peer)
+          sched = true;
+          this._placeCross(w, w.entry, T, Math.min(1, dt * 7));
+          if (w.idle) anim = 0;
+        } else if (w.mode === 1) {
           tvx = w.dx * w.speed; tvz = w.dz * w.speed;
           if (Math.sign(w.lat) === Math.sign(w.latTarget) && Math.abs(w.lat) >= Math.abs(w.latTarget)) {
             // reached the far sidewalk: become a sidewalk stroller
@@ -440,11 +569,14 @@ export class WalkerCrowd {
         if (w.stateT <= 0) { w.pitch = 0; w.state = S_RUN; w.stateT = 1.6; w.panic = 1; w.scream = false; }
         break;
     }
-    const k = Math.min(1, dt * (w.state === S_DIVE ? 20 : 6));
-    w.vx += (tvx - w.vx) * k; w.vz += (tvz - w.vz) * k;
-    w.x += w.vx * dt; w.z += w.vz * dt;
+    if (!sched) {
+      const k = Math.min(1, dt * (w.state === S_DIVE ? 20 : 6));
+      w.vx += (tvx - w.vx) * k; w.vz += (tvz - w.vz) * k;
+      w.x += w.vx * dt; w.z += w.vz * dt;
+    }
     const spd = Math.hypot(w.vx, w.vz);
-    if (w.state === S_DIVE || w.state === S_DOWN || w.state === S_GETUP) w.yaw = angLerp(w.yaw, Math.atan2(w.runX, w.runZ), Math.min(1, dt * 12));
+    if (sched) { /* yaw set by _placeCross (faces the road while waiting, walking direction while crossing) */ }
+    else if (w.state === S_DIVE || w.state === S_DOWN || w.state === S_GETUP) w.yaw = angLerp(w.yaw, Math.atan2(w.runX, w.runZ), Math.min(1, dt * 12));
     else if (w.state === S_ALARM) w.yaw = angLerp(w.yaw, Math.atan2(-w.threatX, -w.threatZ), Math.min(1, dt * 6));
     else if (spd > 0.3) w.yaw = angLerp(w.yaw, Math.atan2(w.vx, w.vz), Math.min(1, dt * 7));
     const rate = w.kind === 'dog' ? 9 : 5.2;
