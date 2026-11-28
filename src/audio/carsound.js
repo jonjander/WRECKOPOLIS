@@ -50,6 +50,10 @@ export class CarVoice {
 
     this.fxSum = ctx.createGain();
     this.fxPan = makePanner(ctx, 7);
+    // straight-cut gearbox / drivetrain whine (90s racing staple), pitch follows road speed
+    this.whine = ctx.createOscillator(); this.whine.type = 'triangle'; this.whine.frequency.value = 100;
+    this.whineG = ctx.createGain(); this.whineG.gain.value = 0;
+    this.whine.connect(this.whineG); this.whineG.connect(this.distLP); this.whine.start();
     this.fxLP = ctx.createBiquadFilter(); this.fxLP.type = 'lowpass'; this.fxLP.frequency.value = 18000; this.fxLP.Q.value = 0.5;
     this.fxSum.connect(this.fxLP); this.fxLP.connect(this.fxPan); this.fxPan.connect(sys.buses.sfx);
     const L = sys.loops;
@@ -96,6 +100,7 @@ export class CarVoice {
     this.releaseUntil = now + 0.2;
     try {
       setP(this.p.gain, 0, now, 0.04);
+      setP(this.whineG.gain, 0, now, 0.04);
       for (const l of this.loops) setP(l.g.gain, 0, now, 0.04);
     } catch {}
   }
@@ -107,6 +112,7 @@ export class CarVoice {
     try { this.engine.port.postMessage({ type: 'kill' }); } catch {}
     try { this.engine.disconnect(); } catch {}
     for (const l of this.loops) { try { l.src.stop(); } catch {} try { l.src.disconnect(); l.g.disconnect(); } catch {} }
+    try { this.whine.stop(); this.whine.disconnect(); this.whineG.disconnect(); } catch {}
     try { this.engPan.disconnect(); this.fxPan.disconnect(); this.fxSum.disconnect(); this.fxLP.disconnect(); this.distLP.disconnect(); } catch {}
   }
 }
@@ -196,6 +202,11 @@ export class CarSound {
     vo.p.nitro.value = car.nitroActive ? 1 : 0;
     vo.p.damage.value = dmg;
     vo.p.detail.value = isFocus || d < 30 ? 1 : 0;
+
+    // ---- drivetrain whine
+    const spd = Math.abs(car.speed || 0);
+    vo.whine.frequency.setTargetAtTime(Math.max(20, spd * 31 * this.doppler * slowRate), now, 0.05);
+    setP(vo.whineG.gain, car.wrecked ? 0 : 0.022 * Math.min(1, spd / 18) * (0.35 + 0.65 * thr) * (isFocus ? 1 : 0.5), now, 0.08);
 
     // ---- tires / surface
     const ws = car.wheels || [];

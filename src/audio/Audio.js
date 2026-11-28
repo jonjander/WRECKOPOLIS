@@ -114,6 +114,7 @@ export class AudioSystem {
     this._ragdollTimes = new WeakMap();
     this._propBudget = 6;
     this._sortList = [];
+    this._attractT = 0; this._attract = false;
     this.music = new MusicPlayer(this);
   }
 
@@ -352,6 +353,14 @@ export class AudioSystem {
         if (p) f.handle.setPosition(p);
       }
       this._propBudget = Math.min(6, this._propBudget + dt * 30);
+      // menu attract race: keep the world sounds in the background so the music leads
+      this._attractT -= dt;
+      if (this._attractT <= 0) {
+        this._attractT = 0.5;
+        let attract = false;
+        try { const g = window.__game; attract = !!(g && g.attract && g.mode && g.mode.def && g.mode.def.attract); } catch {}
+        if (attract !== this._attract) { this._attract = attract; this.buses.worldMix.gain.setTargetAtTime(attract ? 0.35 : 1, now, 0.3); }
+      }
       this._autoCountdown();
     } catch (e) {
       if (this._errCount++ < 5) console.error('[audio] update failed', e && e.stack || e);

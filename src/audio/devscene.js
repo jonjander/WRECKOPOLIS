@@ -95,6 +95,14 @@ function runLiveScene(ctx, args) {
       once('combo', 35.5, () => bus.emit('score:combo-end', { car, total: 3000 }));
       once('land', 37, () => bus.emit('car:land', { car, airTime: 1.2, impactSpeed: 9 }));
       once('carboom', 38, () => bus.emit('car:explode', { car: null, position: ahead(20, -8) }));
+      once('slow', 38.02, () => audio.setSlowmo(0.8));
+      once('slowOff', 39.6, () => audio.setSlowmo(0));
+      once('ui1', 0.3, () => audio.play('ui_move'));
+      once('ui2', 0.6, () => audio.play('ui_select'));
+      once('ui3', 0.9, () => audio.play('ui_back'));
+      once('horn', 1.3, () => audio.play('horn', { position: car.position }));
+      once('pause', 20.0, () => audio.setPaused(true));
+      once('unpause', 20.4, () => audio.setPaused(false));
     },
     postPhysics(dt) { car.postPhysics(dt); },
     update(dt, alpha) {

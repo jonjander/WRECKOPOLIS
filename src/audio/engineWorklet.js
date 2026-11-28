@@ -142,7 +142,9 @@ class WreckEngine extends AudioWorkletProcessor {
     const fire = Math.max(1, this.rpm) / 60 * N / 2;
     const period = 1 / fire;
     const k = c.kOff + (c.kOn - c.kOff) * Math.min(1, this.thr * 1.2 + this.nit * 0.3);
-    const tau1 = Math.max(1.3 * invFs, k * period), tau2 = tau1 * 3.2;
+    // pulse width follows the firing period but is capped so idle keeps crisp, individual exhaust "putts"
+    const tauMax = 0.0006 + 0.0008 * (1 - Math.min(1, this.thr));
+    const tau1 = Math.max(1.3 * invFs, Math.min(tauMax, k * period)), tau2 = tau1 * 3.2;
     const a1 = Math.exp(-invFs / tau1), a2 = Math.exp(-invFs / tau2);
     const norm = 2.718 * tau1 * fs;
     const dN = Math.exp(-invFs / Math.max(0.0004, period * 0.32));
@@ -158,7 +160,7 @@ class WreckEngine extends AudioWorkletProcessor {
     const fCl = 2 * Math.sin(Math.PI * 2300 / fs), qCl = 0.22;
     const fRa = 2 * Math.sin(Math.PI * (520 + 300 * this.dmg) / fs), qRa = 0.18;
     // output brightness
-    const lpF = Math.min(0.45 * fs, (700 + 4200 * Math.pow(this.thr, 0.8) + 1800 * rpmN0 + 2500 * this.nit) * c.lp * (full ? 1 : 0.6));
+    const lpF = Math.min(0.45 * fs, (1300 + 3800 * Math.pow(this.thr, 0.8) + 1800 * rpmN0 + 2500 * this.nit) * c.lp * (full ? 1 : 0.6));
     const aLp = 1 - Math.exp(-2 * Math.PI * lpF / fs);
     const dcR = 1 - 2 * Math.PI * 22 / fs;
     const drive = c.drive * (0.5 + 0.7 * this.thr) * (1 + 0.6 * this.nit) * (1 + 0.25 * this.dmg);
