@@ -107,7 +107,7 @@ function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
   const c = canvas(ATLAS.W, ATLAS.H), g = c.getContext('2d');
   const rnd = seededRand(sponsorSeed + '|' + color);
   const dark = lum(color) < 0.35;
-  const contrast = accent || (dark ? '#f4f4f0' : (lum(color) > 0.7 ? '#1a1a1a' : '#ffffff'));
+  const contrast = accent || (dark ? '#e4e2da' : (lum(color) > 0.7 ? '#1a1a1a' : '#ebe9e2'));
   g.fillStyle = color; g.fillRect(0, 0, ATLAS.W, ATLAS.H);
 
   // frames: side L/R: x = reading dir (m), y = down (m) ; origin at given (z, y)
@@ -208,23 +208,23 @@ function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
   if (livery === 'van') {
     // giant sponsor billboard on the slab sides
     const sp = SPONSORS[Math.floor(rnd() * SPONSORS.length)];
-    const z0 = L.doors[1] - 0.12, z1 = L.zR + 0.15, w = z0 - z1, h = (L.yTop - L.belt) * 0.9 + 0.3;
-    sideBoth((z0 + z1) / 2, L.belt + 0.12, (s) => {
-      const zc = 0; g.translate(s === 'L' ? 0 : 0, 0);
-      g.fillStyle = contrast; g.fillRect(-w / 2 - 0.05, -h * 0.55 - 0.05, w + 0.1, 0.06);
-      g.fillRect(-w / 2 - 0.05, h * 0.62, w + 0.1, 0.06);
-      sponsorBadge(g, sp, w * 0.92, h * 0.55);
+    const z0 = L.doors[1] - 0.15, z1 = L.zR + 0.2, w = z0 - z1;
+    const yTopS = L.yTop - 0.16, yBot = L.belt - 0.05, h = yTopS - yBot;
+    sideBoth((z0 + z1) / 2, (yTopS + yBot) / 2, () => {
+      g.fillStyle = contrast; g.fillRect(-w / 2, -h / 2, w, 0.05); g.fillRect(-w / 2, h / 2 - 0.05, w, 0.05);
+      sponsorBadge(g, sp, w * 0.9, Math.min(h * 0.62, w * 0.22));
     });
+    // rear doors with little windows on the tail
+    g.save(); capR(0, L.yTop - 0.25); g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(-0.012, 0, 0.024, L.yTop - L.sill - 0.3);
+    g.fillStyle = '#1c2a3a'; g.fillRect(-0.72, 0.05, 0.6, 0.38); g.fillRect(0.12, 0.05, 0.6, 0.38);
+    g.strokeStyle = '#111'; g.lineWidth = 0.04; g.strokeRect(-0.72, 0.05, 0.6, 0.38); g.strokeRect(0.12, 0.05, 0.6, 0.38);
+    g.fillStyle = 'rgba(255,255,255,0.25)'; g.beginPath(); g.moveTo(-0.6, 0.4); g.lineTo(-0.45, 0.08); g.lineTo(-0.38, 0.08); g.lineTo(-0.53, 0.4); g.fill();
+    g.restore();
     for (const s of ['L', 'R']) { g.save(); side(s, L.zF, L.sill + 0.16); g.fillStyle = shade(color, 0.5); g.fillRect(-0.2, 0, len + 0.4, 0.06); g.restore(); }
   }
 
   // ---- panel lines, handles, fuel cap
   g.lineCap = 'round';
-  const line = (s, z0, y0, z1, y1, w = 0.009, col = 'rgba(0,0,0,0.55)') => {
-    g.save(); side(s, L.zF, L.yTop);
-    const tx = (z) => (s === 'L' ? (L.zF - z) : (z - L.zR - (L.zF - L.zR)) + (L.zF - L.zR)) ;
-    g.restore();
-  };
   for (const s of ['L', 'R']) {
     const zz = (z) => (s === 'L' ? L.zF - z : z - L.zR);
     g.save(); g.setTransform(L.sx, 0, 0, L.sy, 0, (s === 'L' ? ATLAS.L[0] : ATLAS.R[0]) + L.yTop * L.sy);
@@ -246,7 +246,7 @@ function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
     const dz = (L.doors[0] + L.doors[1]) / 2;
     const r = Math.min(0.2, (L.belt - L.sill) * 0.36);
     if (livery !== 'van') sideBoth(dz, midSideY + 0.02, () => roundel(g, number, r));
-    else sideBoth(L.doors[0] - (L.doors[0] - L.doors[1]) * 0.5, midSideY - 0.02, () => roundel(g, number, r * 0.9));
+    else sideBoth(L.doors[1] - 0.4, L.belt - 0.22, () => roundel(g, number, r * 0.9));
     // roof number
     if (L.roofZ) { g.save(); top((L.roofZ[0] + L.roofZ[1]) / 2, 0); roundel(g, number, Math.min(0.3, (L.roofZ[0] - L.roofZ[1]) * 0.42)); g.restore(); }
   }
@@ -337,6 +337,21 @@ export function crackTexture() {
     }
     g.fillStyle = 'rgba(255,255,255,0.8)'; g.beginPath(); g.arc(cx, cy, 6, 0, 7); g.fill();
     return tex(c, { srgb: true });
+  });
+}
+
+/** Window glass: dark tint with 90s diagonal sky streaks (mapped through the body atlas UVs). */
+export function glassTexture() {
+  return cached('glass', () => {
+    const c = canvas(256, 256), g = c.getContext('2d');
+    const gr = g.createLinearGradient(0, 0, 0, 256);
+    gr.addColorStop(0, '#5a7896'); gr.addColorStop(0.5, '#2c4258'); gr.addColorStop(1, '#3c5670');
+    g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+    g.fillStyle = 'rgba(255,255,255,0.22)';
+    const band = (x, w) => { g.beginPath(); g.moveTo(x, 0); g.lineTo(x + w, 0); g.lineTo(x + w - 140, 256); g.lineTo(x - 140, 256); g.closePath(); g.fill(); };
+    band(60, 38); band(118, 12); band(250, 30); band(300, 10); band(380, 40);
+    const t = tex(c, { repeat: true }); t.repeat.set(3, 3);
+    return t;
   });
 }
 

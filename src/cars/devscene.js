@@ -15,6 +15,7 @@ import { CAR_SPECS, CAR_COLORS } from '../vehicle/specs.js';
 import { createCarModel } from './CarModel.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import * as ragdollTest from '../ragdoll/devtest.js';
+import { nodeRequire } from '../core/env.js';
 
 function lotTexture() {
   const c = document.createElement('canvas'); c.width = 512; c.height = 512;
@@ -83,6 +84,9 @@ export async function run(ctx, args) {
     entries.push({ spec, model, x, body: b, bounce: 0, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() } });
   });
   const focus = entries.find((e) => e.spec.id === focusId) || entries[Math.floor(n / 2)];
+  if (args.dumpTex) {
+    try { const img = focus.model.paintMap.image; const url = img.toDataURL('image/png'); nodeRequire('fs').writeFileSync('scratch/livery_' + focus.spec.id + '.png', Buffer.from(url.split(',')[1], 'base64')); } catch (e) { console.error('dumpTex failed', e); }
+  }
 
   // ---- camera
   const camMode = typeof args.cam === 'string' ? args.cam : 'orbit';
@@ -93,12 +97,14 @@ export async function run(ctx, args) {
   ctx.cameraRig?.setOverride?.((cam) => {
     if (cam.fov !== fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
     const f = focus.model.root.position, L = focus.spec.dims.length;
-    switch (camMode) {
+    let mode = camMode;
+    if (camMode === 'tour') mode = ['front', 'rear', 'side', 'top', 'low'][Math.min(4, Math.floor(t / 1.0))];
+    switch (mode) {
       case 'front': cam.position.set(f.x + 2.6, 2.3, f.z + L * 0.5 + 3.6); look.set(f.x, 0.55, f.z + 0.2); break;
       case 'rear': cam.position.set(f.x - 2.6, 2.3, f.z - L * 0.5 - 3.6); look.set(f.x, 0.55, f.z - 0.2); break;
       case 'side': cam.position.set(f.x + 7.5, 1.2, f.z + 0.2); look.set(f.x, 0.7, f.z); break;
       case 'close': cam.position.set(f.x + 1.6, 1.25, f.z + L * 0.5 + 1.9); look.set(f.x + 0.2, 0.55, f.z + L * 0.3); break;
-      case 'top': cam.position.set(f.x + 0.01, 9, f.z + 0.01); look.set(f.x, 0, f.z); break;
+      case 'top': cam.position.set(f.x + 4.5, 7.5, f.z + 3.5); look.set(f.x, 0.3, f.z); break;
       case 'low': cam.position.set(f.x + 4.0, 0.45, f.z + L * 0.7 + 1.0); look.set(f.x, 0.8, f.z); break;
       case 'row': cam.position.set(-3, 5.5, 13.5); look.set(0, 0.4, 0); break;
       case 'rowrear': cam.position.set(3, 5.0, -12.5); look.set(0, 0.4, 0); break;

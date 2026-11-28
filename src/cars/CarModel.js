@@ -23,7 +23,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getStyle } from './styles.js';
-import { ATLAS, getLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, seededRand } from './textures.js';
+import { ATLAS, getLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, glassTexture, seededRand } from './textures.js';
 import { createSeatedDriver, pickVariant, SEATED_HAND_POS, SEATED_HEAD_TOP } from '../ragdoll/character.js';
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
@@ -32,6 +32,7 @@ const GRAVITY = -9.81 * 1.25;
 const HALF = 12;
 // ring points (half ring, bottom center -> top center); crease = split normals there
 const RING_CREASE = [true, true, true, true, true, false, true, true, true, true, false, false];
+const CAB_ZONES = new Set(['wind', 'roof', 'back', 'cabback', 'step']);
 const LIVERIES = ['stripes', 'flames', 'sidestripe', 'checker', 'twotone'];
 const SHIRTS = ['#e8402a', '#2a7ae8', '#f2c41a', '#27b24a', '#ff6fb5', '#8a3ad4', '#ff8a1a', '#18c4c4', '#ffffff', '#222222'];
 
@@ -45,7 +46,7 @@ function shared() {
     paintedVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.15, roughness: 0.45, vertexColors: true }),
     rubber: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true }),
     trim: new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.65, metalness: 0.1 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x2e4a66, roughness: 0.03, metalness: 0.35, transparent: true, opacity: 0.62, envMapIntensity: 2.6, depthWrite: false, side: THREE.DoubleSide }),
+    glass: new THREE.MeshStandardMaterial({ color: 0xffffff, map: glassTexture(), roughness: 0.05, metalness: 0.45, transparent: true, opacity: 0.84, envMapIntensity: 2.2, depthWrite: false, side: THREE.DoubleSide }),
     glassCracked: new THREE.MeshStandardMaterial({ color: 0x2a3c50, roughness: 0.1, metalness: 0.6, transparent: true, opacity: 0.8, side: THREE.DoubleSide, envMapIntensity: 1.4, map: crackTexture(), depthWrite: false }),
     interior: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05, vertexColors: true }),
     grille: new Map(),
@@ -69,7 +70,7 @@ function plateMat(seed) {
 function makePaintMaterial(map, quality) {
   const params = { color: 0xffffff, map, vertexColors: true, roughness: 0.42, metalness: 0.22, side: THREE.DoubleSide };
   const m = quality === 'low' ? new THREE.MeshStandardMaterial(params)
-    : new THREE.MeshPhysicalMaterial({ ...params, clearcoat: 1.0, clearcoatRoughness: 0.07 });
+    : new THREE.MeshPhysicalMaterial({ ...params, clearcoat: 0.75, clearcoatRoughness: 0.16 });
   m.userData.uGrime = { value: 0 };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uGrime = m.userData.uGrime;
@@ -289,7 +290,7 @@ function buildTemplate(spec) {
       for (let k = 0; k < HALF - 1; k++) {
         const pn = panelOf(zone, zm, k, half);
         if (!pn) continue;
-        const proj = k <= 7 ? half : 2;
+        const proj = (k <= 7 || (k === 8 && CAB_ZONES.has(zone))) ? half : 2;
         const P = getPanel(pn);
         const A = vert(P, s, k, half, true, true, proj), B = vert(P, s, k + 1, half, true, false, proj);
         const C = vert(P, s + 1, k + 1, half, false, false, proj), D = vert(P, s + 1, k, half, false, true, proj);
@@ -1108,7 +1109,7 @@ export class CarModel {
     const l = Math.max(0, Math.min(1, level || 0));
     this.damageLevel = l;
     this.paint.userData.uGrime.value = l;
-    if (this.paint.clearcoat !== undefined) this.paint.clearcoat = 1 - l * 0.7;
+    if (this.paint.clearcoat !== undefined) this.paint.clearcoat = 0.75 * (1 - l * 0.8);
     this.paint.roughness = 0.42 + l * 0.3;
     if (this.windshield) this.windshield.material = l >= 0.45 ? shared().glassCracked : shared().glass;
   }
