@@ -98,8 +98,9 @@ if (args.instance) {
     app.commandLine.appendSwitch('disk-cache-dir', path.join(ud, 'cache'));
   } catch (e) { console.error('instance dir error', e); }
 }
-// The game has no use for Chromium's shader/GPU disk caches being shared or locked by a second copy of the game.
-app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+// Second copies / test instances skip Chromium's shader disk cache (no sharing/locking fights with the main copy).
+// The main copy keeps it: compiled shaders are reused across launches (~0.7 s faster event loads, FIX-HITCH).
+if (args.instance) app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 function baseDir() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return process.env.PORTABLE_EXECUTABLE_DIR;
