@@ -2,7 +2,7 @@
 
 ## Uppdatering 08:45
 - `polish/art` är granskad och ihopslagen i main (`bd49c88`).
-- Agenter igång: STUNTS (avslutar `polish/stunts`, klar ~09:15), ART (i `p-art`: `track.crossings`, derby-tunnor, rampkanter, explosiva hörn; klar ~09:30), BLOOD MODE (ny gren `polish/blood` i `C:\Git\wreck-wt\p-blood`; första version ~09:45, klar ~10:15).
+- `polish/stunts` ihopslagen 08:50. Agenter igång: ART (i `p-art`: `track.crossings`, derby-tunnor, rampkanter, explosiva hörn; klar ~09:30), BLOOD MODE (ny gren `polish/blood` i `C:\Git\wreck-wt\p-blood`; första version ~09:45, klar ~10:15).
 - Därefter: slå ihop allt, regressionstesta, kör `powershell -ExecutionPolicy Bypass -File scripts/release.ps1` (bygger exe + `release/Wreckopolis.zip` med `music/`-låtarna från repots `music/`-mapp). Användaren vill ha releasen med de 13 nya låtarna i `music/`.
 
 Läs först `docs/ARCHITECTURE.md` (konventioner, modulägare, eventkatalog) och `docs/handoff/*.md` (en per modul).
