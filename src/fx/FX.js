@@ -117,7 +117,7 @@ const QUALITY = {
 };
 
 const SURF = { // linear-ish sRGB hex tints per surface
-  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#a08c62', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
+  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#8c7a52', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
 };
 const SURF_LIN = {}; // cached linear colors (Color.set(string) parses + allocates: keep it out of per-frame code)
 for (const k in SURF) SURF_LIN[k] = new THREE.Color(SURF[k]);
@@ -595,15 +595,14 @@ export class FX {
       const tr = st.tracks[i];
       if (!w || !w.contact || !w.worldPos) { this.skids.lift(tr); continue; }
       const gx = w.worldPos.x - _up.x * wr, gy = w.worldPos.y - _up.y * wr, gz = w.worldPos.z - _up.z * wr;
-      // slip in "m/s of sliding" (VEHICLE: slipLat = lateral contact-patch velocity m/s; slipLong = ratio or m/s)
+      // slip in m/s of sliding (VEHICLE: slipLat = lateral contact-patch speed, slipLong = wheel surface speed - ground speed)
       let lat = Math.abs(w.slipLat || 0);
-      let lon = Math.abs(w.slipLong || 0);
-      if (lon < 1.5) lon *= 10; // slip ratio -> m/s-ish
+      const lon = Math.abs(w.slipLong || 0);
       lat = Math.max(0, lat - 1.2 - speed * 0.04); // ignore the small slip angles of normal cornering
-      let slip = Math.max(lat, lon);
+      let slip = Math.max(lat, lon * 0.8);
       if (i >= 2) {
-        if (c.handbrake && speed > 4) slip = Math.max(slip, 3 + speed * 0.25);
-        if ((c.throttle || 0) > 0.85 && speed < 7 && !car.wrecked && (car.rpm || 0) > (car.maxRpm || 6000) * 0.55) slip = Math.max(slip, 7 * c.throttle);
+        if (c.handbrake && speed > 4) slip = Math.max(slip, 3 + speed * 0.2);
+        if ((c.throttle || 0) > 0.85 && speed < 6 && !car.wrecked && (w.surface || 'asphalt') === 'asphalt' && (car.rpm || 0) > (car.maxRpm || 6000) * 0.55) slip = Math.max(slip, 5 * c.throttle); // launch burnout puff
       }
       const surface = w.surface || 'asphalt';
       const hard = surface === 'asphalt' || surface === 'metal' || surface === 'concrete';
@@ -633,7 +632,8 @@ export class FX {
         this.skids.lift(tr);
       } else {
         // dirt/sand/gravel/grass: dust from speed and slip, ruts
-        const k = clamp((speed - 4) / 22, 0, 1) * 0.55 + clamp((slip - 2) / 7, 0, 1);
+        const grass = surface === 'grass';
+        const k = (clamp((speed - 4) / 22, 0, 1) * (grass ? 0.25 : 0.55) + clamp((slip - 2) / 7, 0, 1)) * (grass ? 0.6 : 1);
         if (k > 0.03) {
           const tint = SURF_LIN[surface] || SURF_LIN.dirt;
           const r = 0.15 + 0.8 * tint.r, g = 0.15 + 0.8 * tint.g, b = 0.15 + 0.8 * tint.b;
@@ -641,7 +641,7 @@ export class FX {
           while (st.dustAcc[i] >= 1) {
             st.dustAcc[i] -= 1;
             this._emit(P.DUST, gx + sym(0.25), gy + 0.3, gz + sym(0.25),
-              vx * 0.3 + sym(1.5), rnd(0.6, 2.2), vz * 0.3 + sym(1.5), 0.8 + k * 0.7, 0.9 + k * 0.4, gy + 0.3, 0, r, g, b);
+              vx * 0.3 + sym(1.5), rnd(0.6, 2.2), vz * 0.3 + sym(1.5), (0.8 + k * 0.7) * (grass ? 0.75 : 1), (0.9 + k * 0.4) * (grass ? 0.7 : 1), gy + 0.3, 0, r, g, b);
             if (surface === 'grass' && Math.random() < 0.25) {
               this._emit(P.LEAF, gx, gy + 0.2, gz, vx * 0.2 + sym(2), rnd(2, 4), vz * 0.2 + sym(2), 0.5, 0.6, gy + 0.02, 0, 0.25, 0.55, 0.1);
             } else if (surface !== 'grass' && Math.random() < 0.12 * k) {
@@ -1031,11 +1031,10 @@ export class FX {
     _v2.set(p.x - car.position.x, 0, p.z - car.position.z);
     const ol = _v2.length();
     if (ol > 1e-3) _v2.multiplyScalar(1 / ol); else _v2.set(0, 0, 0);
-    _v3.set(e.normal?.x ?? _v2.x, e.normal?.y ?? 0.3, e.normal?.z ?? _v2.z);
-    if (_v3.x * _v2.x + _v3.z * _v2.z < 0) _v3.multiplyScalar(-1);
-    _impN.copy(_v3);
-    // puffs/bursts start outside the body so they don't clip through the car
-    _impP.set(p.x + _v2.x * 0.6, p.y, p.z + _v2.z * 0.6);
+    // VEHICLE's normal is the car's velocity-change direction (points away from what it hit): sparks spray back off the obstacle
+    if (e.normal) _impN.set(e.normal.x, e.normal.y, e.normal.z); else _impN.set(-_v2.x, 0.3, -_v2.z);
+    // puffs/bursts start a bit above the contact so they don't clip through the body or the wall
+    _impP.set(p.x, p.y + 0.45, p.z);
     const q = _impP;
     if (mat !== 'flesh' && mat !== 'water') this.sparks(p, _impN, k);
     if (k > 0.35) {
@@ -1045,14 +1044,14 @@ export class FX {
     if (k > 0.6 && (e.otherKind === 'car' || mat === 'metal' || mat === 'concrete')) this.debrisBurst(q, '#ffffff', Math.round(1 + k * 3), P.METAL_BIT); // nuts, bolts, gears, springs
     if (k > 1.1 && this.time - this._lastComic > 0.6) { // cartoon "POW" on the really big hits
       this._lastComic = this.time;
-      this._emit(P.COMIC, q.x + _v2.x * 0.4, q.y + 0.5, q.z + _v2.z * 0.4, 0, 0.5, 0, Math.min(1.6, 0.7 + k * 0.4));
+      this._emit(P.COMIC, q.x + _impN.x * 0.5, q.y + 0.3, q.z + _impN.z * 0.5, 0, 0.5, 0, Math.min(1.6, 0.7 + k * 0.4));
     }
     if (mat === 'wood') this.debrisBurst(q, '#c89a5a', Math.round(4 + k * 10), P.SPLINTER);
     else if (mat === 'glass') this.glass(q, car.velocity);
     if (k > 1.0) {
       this.glass(q, car.velocity);
       this._emit(P.GLOW, p.x, p.y, p.z, 0, 0, 0, 0.35 * k);
-      this._emit(P.DMG_SMOKE, q.x, q.y, q.z, _v2.x * 2 + sym(0.5), 1.5, _v2.z * 2 + sym(0.5), 1.0, 0.8, -1e9, 0, 0.8, 0.8, 0.8);
+      this._emit(P.DMG_SMOKE, q.x, q.y, q.z, _impN.x * 2 + sym(0.5), 1.5, _impN.z * 2 + sym(0.5), 1.0, 0.8, -1e9, 0, 0.8, 0.8, 0.8);
     }
   }
 
@@ -1113,7 +1112,8 @@ export class FX {
       if (this.time - last < 0.12) return;
       rd.__fxLastImpact = this.time;
     }
-    const amt = clamp((e.impulse || 100) / 180, 0.2, 1.6);
+    // CARS ragdoll: impulse = N·s summed over all bodies, events start at ~170
+    const amt = clamp(0.3 + ((e.impulse || 300) - 170) / 470, 0.2, 1.6);
     if (amt < 0.25) return;
     this.blood(e.point, null, amt);
     if (settings.gore !== false && amt > 0.8) this._stars(e.point, 3);
