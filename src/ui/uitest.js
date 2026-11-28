@@ -92,6 +92,13 @@ export async function runUiTest(ui) {
     await goto('QUICK RACE'); await press('Enter'); expect('quickrace', 'quick race again');
     await press('Enter');
     await wait(2500); expect('hud', 'race loaded');
+    {
+      const { settings } = await import('../core/settings.js');
+      const lc = g.mode?.localCar;
+      const ok = lc && lc.spec?.id === settings.carId && String(lc.color || '').toLowerCase() === String(settings.carColor).toLowerCase();
+      if (!ok) fails++;
+      console.log(`[uitest] ${ok ? 'ok  ' : 'FAIL'} garage choice applied: car=${lc?.spec?.id} color=${lc?.color} settings=${settings.carId}/${settings.carColor}`);
+    }
     await wait(5000);
     await press('Escape'); expect('pause', 'pause');
     await goto('OPTIONS'); await press('Enter'); expect('options', 'options from pause');
