@@ -15,6 +15,7 @@
 export const PHASES = ['lobby', 'loading', 'countdown', 'running', 'results', 'podium'];
 export const TIMING = {
   autoStartMs: 5000,        // all humans ready -> start after 5 s
+  othersReadyMs: 30000,     // everyone but the (AFK?) leader ready -> start after 30 s anyway (never stuck on an idle host)
   loadTimeoutMs: 20000,     // loading -> start without stragglers
   countdownMs: 4000,        // online countdown (offline 3500)
   resultsMs: 12000,         // results screen auto-advance
@@ -325,10 +326,15 @@ export class SessionCore {
     if (allowed.includes('race')) kinds.push('race');
     for (const k of allowed) if (kinds.length < n && !kinds.includes(k)) kinds.push(k);
     const weights = { race: 0.5, derby: 0.25, stunt: 0.25 };
-    const wsum = allowed.reduce((a, k) => a + weights[k], 0);
+    const poolSize = { race: cat.circuits.length, derby: cat.derbies.length, stunt: cat.stunts.length };
+    const count = (k) => kinds.filter((x) => x === k).length;
     while (kinds.length < n) {
-      let x = rng.next() * wsum, pick = allowed[0];
-      for (const k of allowed) { x -= weights[k]; if (x <= 0) { pick = k; break; } }
+      // variety first: prefer kinds that still have an unused track/stunt (no repeat of the same arena while others are fresh)
+      const fresh = allowed.filter((k) => count(k) < poolSize[k]);
+      const from = fresh.length ? fresh : allowed;
+      const wsum = from.reduce((a, k) => a + weights[k], 0);
+      let x = rng.next() * wsum, pick = from[0];
+      for (const k of from) { x -= weights[k]; if (x <= 0) { pick = k; break; } }
       kinds.push(pick);
     }
     const head = kinds[0], tail = rng.shuffle(kinds.slice(1));
@@ -413,7 +419,7 @@ export class SessionCore {
       s.phase = 'lobby';
       s.event = null;
       s.results = null;
-      s.deadline = null; s.deadlineKind = null; s.autoStartAt = null;
+      s.deadline = null; s.deadlineKind = null; s.autoStartAt = null; s.autoStartKind = null;
       for (const p of Object.values(s.players)) { p.spectator = false; p.loaded = false; p.finished = false; if (!p.isAI && this.isOnline) p.ready = false; }
       if (this._self && this.isOnline) this._self.ready = false;
       this._fillAI();
@@ -548,9 +554,16 @@ export class SessionCore {
     switch (s.phase) {
       case 'lobby': {
         const allReady = this.isOnline && humans.length > 0 && humans.every((p) => p.ready);
-        if (allReady && !s.autoStartAt) { s.autoStartAt = now + TIMING.autoStartMs; s.deadline = s.autoStartAt; s.deadlineKind = 'autostart'; changed = true; }
-        else if (!allReady && s.autoStartAt) { s.autoStartAt = null; s.deadline = null; s.deadlineKind = null; changed = true; }
-        else if (allReady && now >= s.autoStartAt) { s.autoStartAt = null; this.startTournament(); return; }
+        const others = humans.filter((p) => p.id !== this.localId);
+        const othersReady = this.isOnline && !allReady && others.length > 0 && others.every((p) => p.ready);
+        const want = allReady ? 'all' : othersReady ? 'others' : null;
+        if (!want) { if (s.autoStartAt) { s.autoStartAt = null; s.autoStartKind = null; s.deadline = null; s.deadlineKind = null; changed = true; } break; }
+        const ms = want === 'all' ? TIMING.autoStartMs : TIMING.othersReadyMs;
+        // (re)arm when nothing is armed, the kind changed to a shorter wait, or the armed time is further away than allowed
+        if (!s.autoStartAt || s.autoStartKind !== want && s.autoStartAt > now + ms) {
+          s.autoStartAt = now + ms; s.autoStartKind = want; s.deadline = s.autoStartAt; s.deadlineKind = 'autostart'; changed = true;
+        } else if (s.autoStartKind !== want) { s.autoStartKind = want; changed = true; }
+        if (now >= s.autoStartAt) { s.autoStartAt = null; s.autoStartKind = null; this.startTournament(); return; }
         break;
       }
       case 'loading': {
@@ -1054,6 +1067,9 @@ export class SessionCore {
     this._emitChanged();
   }
 
+  /** Publish pending changes right now (bypasses the 80 ms throttle). Game calls this before a level load blocks the thread. */
+  flushNow() { try { if (this._dirty && this.isLeader && this.state) this._publish(); } catch (e) { this._err('flushNow', e); } }
+
   /**
    * Publish the state: a delta (changed top-level fields + changed player records) against the previous version when
    * possible, the full snapshot otherwise. Followers that can't apply a delta (version gap) ask for a full sync.
@@ -1154,7 +1170,7 @@ export class SessionCore {
   }
 
   _notice(text, style = 'small', sub) {
-    try { this.bus.emit('ui:message', { text, sub, style, ms: 3000 }); } catch {}
+    try { this.bus.emit('ui:message', { text, sub, style, ms: 3000, source: 'session' }); } catch {}
   }
 
   _onChat(m, from) {

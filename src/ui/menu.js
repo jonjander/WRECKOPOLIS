@@ -134,7 +134,8 @@ export class Menu {
     const it = this.items[this.index]; const r = this.rows[this.index];
     if (!it || !this._enabled(this.index)) return;
     try {
-      if (it.type === 'select') this._change(1);
+      if (it.type === 'select' && it.confirm) { this.ui.sfx('select'); it.confirm(); }
+      else if (it.type === 'select') this._change(1);
       else if (it.type === 'toggle') this._change(1);
       else if (it.type === 'slider') this._change(1);
       else if (it.type === 'input') { r.input.focus(); r.input.select(); }
@@ -168,6 +169,8 @@ export class Menu {
   }
 
   refresh() {
+    // focused item got hidden/disabled (e.g. leadership changed in the lobby) -> move focus to a usable item
+    if (!this._enabled(this.index)) { const j = this._firstEnabled(this.index, 1); if (this._enabled(j)) this.index = j; }
     for (let i = 0; i < this.rows.length; i++) {
       const r = this.rows[i], it = r.it;
       const hidden = it.hidden ? !!it.hidden() : false;

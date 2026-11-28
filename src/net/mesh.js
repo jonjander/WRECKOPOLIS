@@ -251,6 +251,8 @@ export class NetCore {
         case '~p': // ping
           this._queue(peer, '~q', { t: m.t, r: this.time() }, false);
           if (m.n) peer.name = String(m.n).slice(0, 32);
+          // busy hint: the peer is about to block its main thread (loading a level) -> don't time it out meanwhile
+          if (typeof m.b === 'number') peer.graceUntil = m.b > 0 ? now + Math.min(m.b, 30000) : 0;
           return;
         case '~q': { // pong
           const rtt = now - m.t;
@@ -388,6 +390,22 @@ export class NetCore {
     pub.name = p.name; pub.rtt = Math.round(p.rtt || 0); pub.connected = p.connected; pub.via = p.connected ? (p.via || this._route(p, now)?.via || null) : null;
   }
 
+  /**
+   * Tell peers we're about to stall (level loading blocks the JS thread for seconds): they extend our liveness
+   * timeout by up to `ms` (max 30 s). setBusy(0) when done. Without this, a slow load looks like a crash and
+   * triggers a needless leader migration / AI takeover.
+   */
+  setBusy(ms) {
+    try {
+      const now = this.localNow();
+      this._busyUntil = ms > 0 ? now + ms : 0;
+      if (!this.room) return;
+      const msg = { t: now, n: this.name, b: ms > 0 ? ms : 0 };
+      for (const p of this._peers.values()) if (p.connected) { p.lastPingAt = now; this._queue(p, '~p', msg, false); }
+      this.flush();
+    } catch (e) { this.log('setBusy failed', e); }
+  }
+
   /** Periodic work: heartbeats, timeouts, gossip, probes, resends. Call every ~20ms. */
   tick() {
     if (!this.room) return;
@@ -397,7 +415,7 @@ export class NetCore {
     let gossip = null;
     if (gossipDue) gossip = this._makeGossip(now);
     for (const p of [...this._peers.values()]) {
-      if (p.connected && now - p.lastHeard > this.timeoutMs) { this._disconnect(p, 'timeout'); continue; }
+      if (p.connected && now - p.lastHeard > this.timeoutMs && !(p.graceUntil > now)) { this._disconnect(p, 'timeout'); continue; }
       if (!p.connected) {
         // forget peers nobody has mentioned for a while (bounded memory)
         const mentioned = [...this._peers.values()].some((b) => b.connected && b.neighbors.has(p.id) && now - b.neighborsAt < 5000);
@@ -409,7 +427,7 @@ export class NetCore {
       const busy = p.connected && now - p.lastHeard < 100 && now - (p.lastJoinAt || 0) > 5000;
       if (now - p.lastPingAt >= (!p.connected ? 1000 : busy ? 1000 : this.heartbeatMs)) {
         p.lastPingAt = now;
-        this._queue(p, '~p', { t: now, n: this.name }, false);
+        this._queue(p, '~p', this._busyUntil > now ? { t: now, n: this.name, b: this._busyUntil - now } : { t: now, n: this.name }, false);
       }
       if (gossip && p.connected) this._queue(p, '~g', gossip, false);
       // while relaying, keep knocking on known direct routes so we switch back as soon as the path recovers

@@ -109,6 +109,9 @@ export class Net {
     return this._startP;
   }
 
+  /** About to block the thread (loading) for up to ms: peers won't time us out meanwhile. setBusy(0) when done. */
+  setBusy(ms) { try { this.core?.setBusy?.(ms); } catch (e) { console.error('[net] setBusy', e); } }
+
   setName(name) {
     if (!name) return;
     this.name = String(name).slice(0, 24);

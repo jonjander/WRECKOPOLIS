@@ -103,6 +103,9 @@ export class Hud {
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
     this.specChip = this.spec.querySelector('.chip'); this.specNm = this.spec.querySelector('.nm');
+    // late joiners watch the running event: say clearly that they're in from the next one
+    this.specNote = h('div', 'wk-spec-note wk-hide', '<span>JOINED MID-EVENT · YOU RACE FROM THE NEXT EVENT</span>');
+    this.spec.appendChild(this.specNote);
     this.spec.querySelector('.k').onclick = (e) => { const r = this.game.cameraRig; const x = e.offsetX / e.currentTarget.offsetWidth; if (x < 0.5) r?.spectatePrev?.(); else r?.spectateNext?.(); };
     // center stuff
     this.msgBox = h('div', 'wk-msgs');
@@ -167,10 +170,20 @@ export class Hud {
     this.hurtEl.classList.remove('on'); void this.hurtEl.offsetWidth; this.hurtEl.classList.add('on');
   }
 
+  /** Long combos stay readable: consecutive repeats collapse to "NAME ×3", only the last 5 groups are shown. */
+  _trickHtml(names, newLast) {
+    const groups = [];
+    for (const n of names) { const nm = String(n || '').trim(); if (!nm) continue; const g = groups[groups.length - 1]; if (g && g.name === nm) g.n++; else groups.push({ name: nm, n: 1 }); }
+    const shown = groups.slice(-5);
+    const last = shown.length - 1;
+    const parts = shown.map((g, i) => `<span class="${i === last && newLast ? 'new' : ''}">${escapeHtml(g.name)}${g.n > 1 ? ` <em>×${g.n}</em>` : ''}</span>`);
+    return (groups.length > shown.length ? '<span class="more">…</span> + ' : '') + parts.join(' + ');
+  }
+
   trick({ name, points, multiplier } = {}) {
     if (!name) return;
     this.trickNames.push({ name: String(name), points: points || 0, t: this.t });
-    if (this.trickNames.length > 6) this.trickNames.shift();
+    if (this.trickNames.length > 40) this.trickNames.shift();
     this._trickMult = multiplier || this._trickMult || 1;
     this._trickSum = (this._trickSum || 0) + (points || 0);
     this._renderTricks(true);
@@ -183,7 +196,7 @@ export class Hud {
       this.trickNames.length = 0; this._trickSum = 0; this.trickHideAt = this.t + (bailed ? 1.1 : 0.8); return;
     }
     toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
-    setHtml(this.trNames, this.trickNames.map((t) => `<span>${escapeHtml(t.name)}</span>`).join(' + '));
+    setHtml(this.trNames, this._trickHtml(this.trickNames.map((t) => t.name), false));
     setHtml(this.trPts, `<span class="total">+${fmtNum(total)}</span>`);
     this.trickNames.length = 0; this._trickSum = 0; this._trickMult = 1;
     this.trickHideAt = this.t + 2.2;
@@ -192,8 +205,7 @@ export class Hud {
 
   _renderTricks(fresh) {
     toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
-    const last = this.trickNames.length - 1;
-    setHtml(this.trNames, this.trickNames.map((t, i) => `<span class="${i === last && fresh ? 'new' : ''}">${escapeHtml(t.name)}</span>`).join(' + '));
+    setHtml(this.trNames, this._trickHtml(this.trickNames.map((t) => t.name), fresh));
     setHtml(this.trPts, `${fmtNum(this._trickSum)}<em>× ${this._trickMult}</em>`);
   }
 
@@ -213,6 +225,7 @@ export class Hud {
 
     // --- spectator
     toggleCls(this.spec, 'wk-hide', !spectating);
+    toggleCls(this.specNote, 'wk-hide', !(spectating && g.session?.isOnline && g.session?.localPlayer?.spectator));
     toggleCls(this.tv, 'wk-hide', !spectating || kind === 'stunt');
     if (spectating) {
       const tgt = rig && rig.spectateTarget;
@@ -321,7 +334,7 @@ export class Hud {
       if (p.combo !== key) {
         p.combo = key;
         toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
-        setHtml(this.trNames, String(hs.combo.name).split(/\s*\+\s*/).map((n) => `<span>${escapeHtml(n)}</span>`).join(' + '));
+        setHtml(this.trNames, this._trickHtml(String(hs.combo.name).split(/\s*\+\s*/), false));
         setHtml(this.trPts, `${fmtNum(hs.combo.points)}<em>× ${hs.combo.multiplier || 1}</em>`);
         this.trickHideAt = this.t + 3;
       }
