@@ -9,7 +9,8 @@
   - FIX-HITCH: prewarm av shaders/texturer/fysik bakom laddningsskärmen, break-budget per fysiksteg, poolat ljud, `--spikeProf`, `--crashTest`.
   - FIX-DERBY: väggar ger skada, snabbaste bilen får skademultiplikator (×0,4 själv / ×2,0 offret vid 36 km/h skillnad), ×1,9 bil-bil-skada, lättare att svänga (radie 35 km/h 15,9 → 8,9 m), backfix i alla lägen, ramper körbara från sidan. Allt derby-specifikt via `ctx.derby`.
   - Lead: inga nitro i stunts (bilens egen fart räknas), shader-diskcache på för huvudinstansen.
-- Pågår: FIX-HITCH2 (worktree `C:\Git\wreck-wt\hitch2`): poolade debris-kroppar/ragdolls, utspridda blast-launches, billigare trick-popup.
+  - FIX-HITCH2: poolade debris-kroppar + "flyers" (skriptade skrotbitar i luften, fysikkropp vid landning), ragdoll/hund-pooler, max 2 blast-launches per frame, HUD-animationer utan tvingad layout, stunt-prewarm. Derby-krocktest 1600x900: p99 17,1 ms, max 26 ms, 0 frames > 33 ms.
+- Inga agenter eller worktrees kvar. Release-build 202611281341 delades ut (första med P2P-uppdatering); efterföljande build med HITCH2 byggd direkt efter.
 - Öppet beslut: `--ccd=hybrid` (Car.js `CCD_MODE`) tar bort bil-krypning mot lätta props men gör branta backar (>25°) svåra från låg fart; default är full CCD + props.js-unpin.
 
 ## Uppdatering 10:35
