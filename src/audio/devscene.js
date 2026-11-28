@@ -19,6 +19,24 @@ import { CHAR_EQ } from './carsound.js';
 import { Radio } from './music.js';
 
 export async function run(ctx, args) {
+  if (args.audioAnalyze) { // spectrogram PNGs for a recorded WAV (e.g. from --audioRecord), in segments of --seg seconds
+    setTimeout(async () => {
+      try {
+        const fs = nodeRequire('fs');
+        const file = String(args.audioAnalyze), seg = parseFloat(args.seg || 10);
+        const raw = fs.readFileSync(file);
+        const ac = new OfflineAudioContext(2, 48000, 48000);
+        const buf = await ac.decodeAudioData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+        const d = buf.getChannelData(0), sr = buf.sampleRate;
+        for (let i = 0; i * seg * sr < d.length; i++) {
+          const part = d.subarray(Math.floor(i * seg * sr), Math.min(d.length, Math.floor((i + 1) * seg * sr)));
+          spectrogramPng(file.replace(/\.wav$/i, '') + `_${i}.png`, part, sr, `${file} ${i * seg}-${(i + 1) * seg}s`);
+          const st = stats(part); console.log(`[audiotest] ${file} seg ${i}: peak=${st.peak.toFixed(3)} rms=${st.rms.toFixed(4)}`);
+        }
+      } catch (e) { console.error('[audiotest] analyze failed', e); }
+      quitApp(0);
+    }, 100);
+  }
   if (args.audioTest) {
     setTimeout(() => runOfflineTest(args).then(() => { if (!args.noQuit) quitApp(0); }).catch((e) => { console.error('[audiotest] failed', e && e.stack || e); quitApp(1); }), 100);
   }

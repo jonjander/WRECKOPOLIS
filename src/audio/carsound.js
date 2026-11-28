@@ -80,6 +80,7 @@ export class CarVoice {
 
   assign(car) {
     this.car = car;
+    this.extLimiter = undefined;
     const e = car.spec?.engine || {};
     const ch = CHAR_EQ[e.character] ? e.character : 'v8';
     this.engine.port.postMessage({ type: 'char', character: ch, cylinders: e.cylinders || 0, redline: car.maxRpm || e.redline || 6500, idle: e.idleRpm || 800, seed: (Math.random() * 1e9) | 0, reset: true, rpm: car.rpm || e.idleRpm || 800 });
@@ -193,7 +194,10 @@ export class CarSound {
       gain *= Math.max(0, 1 - this.deadT / 1.6);
     }
     this.rpmS += (rpm - this.rpmS) * Math.min(1, dt * 30);
-    const cut = this.shiftT > 0 ? 1 : 0;
+    // gear-shift torque cut / rev limiter: prefer the vehicle's own flags when it exposes them
+    const extLim = typeof car.revLimiter === 'boolean';
+    if (extLim !== vo.extLimiter) { vo.extLimiter = extLim; try { vo.engine.port.postMessage({ type: 'extLimiter', on: extLim }); } catch {} }
+    const cut = (this.shiftT > 0 || car.shifting === true || car.revLimiter === true) ? 1 : 0;
     const hp = car.engineHealth !== undefined ? Math.min(car.engineHealth, car.health ?? 1) : (car.health ?? 1);
     const dmg = clamp01((0.6 - hp) / 0.6);
     setP(vo.p.rpm, Math.max(60, this.rpmS * this.doppler * slowRate), now, 0.02);

@@ -140,6 +140,7 @@ export class AudioSystem {
       setTimeout(() => { this.bank.renderAll().catch((e) => console.warn('[audio] bank', e)); }, 50);
       this.applyVolumes();
       if (envArgs().audioDebug) this._debugMeters();
+      if (envArgs().audioRecord && this.workletOk) this._startRecorder(String(envArgs().audioRecord), parseFloat(envArgs().audioRecordSecs || 20));
       console.log(`[audio] ready: ${this.ctx.sampleRate} Hz, ${this.voices.length} engine voices, state=${this.ctx.state}`);
     } catch (e) {
       console.warn('[audio] disabled:', e && e.message || e);
@@ -595,8 +596,15 @@ export class AudioSystem {
   }
 
   _onImpact(e) {
-    const car = e.car; if (!car) return;
+    const car = e.car; if (!car || e.scrape) return; // continuous scrapes are the per-car grind loop (car.scraping)
     const now = this.ctx.currentTime;
+    if (e.otherKind === 'ragdoll') { // ran somebody over: comedic thud + grunt
+      const rd = e.other, last = this._ragdollTimes.get(rd || this) || { thud: -9, oof: -9 };
+      if (now - last.thud > 0.15) { last.thud = now; this.play('ragdoll_thud', { position: e.point || car.position, volume: 1 }); }
+      if (now - last.oof > 0.6) { last.oof = now; this.play('oof', { position: e.point || car.position, volume: 1, pitch: 0.9 + Math.random() * 0.3 }); }
+      this._ragdollTimes.set(rd || this, last);
+      return;
+    }
     const rel = e.relSpeed || 0, imp = e.impulse || 0, mass = car.spec?.mass || 1500;
     const I = Math.max(clamp01((rel - 1.5) / 22), clamp01(imp / (mass * 14)));
     if (I < 0.04) return;
@@ -675,6 +683,39 @@ export class AudioSystem {
       for (const k in meters) { const m = meters[k]; parts.push(`${k}=${Math.sqrt(m.sum / Math.max(1, m.n)).toFixed(3)}/${m.peak.toFixed(2)}`); m.peak = 0; m.sum = 0; m.n = 0; }
       console.log('[audio] meters rms/peak ' + parts.join(' '));
     }, 2000);
+  }
+
+  /** --audioRecord=<file.wav> [--audioRecordSecs=20]: capture the final mix to a 16-bit WAV (for offline inspection). */
+  _startRecorder(file, secs) {
+    try {
+      const ctx = this.ctx, sr = ctx.sampleRate, max = Math.floor(sr * secs);
+      const L = new Float32Array(max), R = new Float32Array(max);
+      let n = 0, done = false;
+      const rec = new AudioWorkletNode(ctx, 'wreck-recorder', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 2, channelCountMode: 'explicit' });
+      this.buses.out.connect(rec);
+      const finish = () => {
+        if (done) return; done = true;
+        try { rec.port.postMessage('stop'); this.buses.out.disconnect(rec); } catch {}
+        try {
+          const fs = window.require('fs');
+          const buf = Buffer.alloc(44 + n * 4);
+          buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 4, 4); buf.write('WAVE', 8); buf.write('fmt ', 12); buf.writeUInt32LE(16, 16);
+          buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 4, 28); buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34);
+          buf.write('data', 36); buf.writeUInt32LE(n * 4, 40);
+          for (let i = 0, o = 44; i < n; i++, o += 4) { buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, L[i])) * 32767), o); buf.writeInt16LE(Math.round(Math.max(-1, Math.min(1, R[i])) * 32767), o + 2); }
+          fs.writeFileSync(file, buf);
+          console.log(`[audio] recorded ${(n / sr).toFixed(1)} s -> ${file}`);
+        } catch (e) { console.warn('[audio] record write failed', e); }
+      };
+      rec.port.onmessage = (e) => {
+        if (done) return;
+        const [l, r] = e.data, k = Math.min(l.length, max - n);
+        L.set(k === l.length ? l : l.subarray(0, k), n); R.set(k === r.length ? r : r.subarray(0, k), n); n += k;
+        if (n >= max) finish();
+      };
+      window.addEventListener('beforeunload', finish);
+      this._finishRecording = finish;
+    } catch (e) { console.warn('[audio] recorder failed', e); }
   }
 
   /** Debug info for overlays/tests. */

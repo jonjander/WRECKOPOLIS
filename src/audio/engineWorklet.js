@@ -42,7 +42,7 @@ class WreckEngine extends AudioWorkletProcessor {
     const o = (options && options.processorOptions) || {};
     this.fs = sampleRate; this.invFs = 1 / sampleRate;
     this.seed = ((o.seed || 0x9e3779b9) >>> 0) || 1;
-    this.alive = true;
+    this.alive = true; this.extLimiter = false;
     this.buf1 = new Float32Array(BUF); this.buf2 = new Float32Array(BUF); this.w1 = 0; this.w2 = 0;
     this.ampK = new Float32Array(16); this.irrK = new Float32Array(16); this.wK = new Float32Array(16);
     this.reset();
@@ -97,6 +97,7 @@ class WreckEngine extends AudioWorkletProcessor {
     if (m.type === 'char') { if (m.seed) this.seed = (m.seed >>> 0) || 1; this.setChar(m.character, m.cylinders, m.redline, m.idle); if (m.reset) { this.reset(); if (m.rpm) this.rpm = m.rpm; } }
     else if (m.type === 'pop') { this.popEnv = Math.max(this.popEnv, m.amount || 1); this.carry += (m.amount || 1) * 0.8; }
     else if (m.type === 'crackle') { this.popBudget = Math.max(this.popBudget, m.amount || 1); }
+    else if (m.type === 'extLimiter') { this.extLimiter = !!m.on; }
     else if (m.type === 'kill') { this.alive = false; }
   }
 
@@ -135,7 +136,7 @@ class WreckEngine extends AudioWorkletProcessor {
     if (thrT > 0.3) this.popBudget *= 0.5;
 
     // Rev limiter: ignition cut toggling at ~14 Hz when banging the limiter
-    const atLimit = this.rpm > this.redline * 0.975 && thrT > 0.5;
+    const atLimit = !this.extLimiter && this.rpm > this.redline * 0.975 && thrT > 0.5;
     this.limPh += n * invFs * 13;
     if (this.limPh >= 1) this.limPh -= 1;
     const limGate = atLimit && this.limPh < 0.45 ? 1 : 0;
@@ -297,4 +298,18 @@ class WreckEngine extends AudioWorkletProcessor {
   }
 }
 registerProcessor('wreck-engine', WreckEngine);
+
+// Debug recorder (--audioRecord): forwards stereo blocks of its input to the main thread.
+class WreckRecorder extends AudioWorkletProcessor {
+  constructor() { super(); this.on = true; this.port.onmessage = (e) => { if (e.data === 'stop') this.on = false; }; }
+  process(inputs) {
+    const inp = inputs[0];
+    if (this.on && inp && inp.length) {
+      const l = inp[0], r = inp[1] || inp[0];
+      this.port.postMessage([l.slice(0), r.slice(0)]);
+    }
+    return this.on;
+  }
+}
+registerProcessor('wreck-recorder', WreckRecorder);
 `;
