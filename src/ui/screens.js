@@ -684,7 +684,11 @@ export class LoadingScreen extends Screen {
     this.tipT += dt;
     if (this.tipT > 4.5) { this.tipT = 0; this.nextTip(); }
     if (this.t > 8) {
-      if (this.escEl.classList.contains('wk-hide')) { this.escEl.classList.remove('wk-hide'); this.escEl.innerHTML = 'TAKING A WHILE… <span class="wk-key">ESC</span> BACK TO MENU'; }
+      if (this.escEl.classList.contains('wk-hide')) {
+        this.escEl.classList.remove('wk-hide'); this.escEl.classList.add('wk-i'); this.escEl.style.cursor = 'pointer';
+        this.escEl.innerHTML = `TAKING A WHILE… <span class="wk-key">ESC</span> ${this.game.session?.isOnline ? 'LEAVE SESSION' : 'BACK TO MENU'}`;
+        this.escEl.onclick = () => this.back();
+      }
       if (this.game.input.pressed('back')) this.back();
     }
   }
