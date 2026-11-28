@@ -231,7 +231,7 @@ class Radio {
     this.vox = ctx.createGain(); this.vox.gain.value = 0.55;
     const vd = ctx.createDelay(0.5); vd.delayTime.value = 0.11; const vg = ctx.createGain(); vg.gain.value = 0.3;
     this.vox.connect(this.comp); this.vox.connect(vd); vd.connect(vg); vg.connect(this.comp);
-    this.timer = null; this.song = null; this.nextTime = 0; this.step = 0;
+    this.timer = null; this.song = null; this.nextTime = 0; this.step = 0; this.songsPlayed = 0;
   }
 
   whoa(t, root, sd) {
@@ -269,11 +269,40 @@ class Radio {
     return { bpm, key, bars, hook, title, stepDur: 60 / bpm / 2, whoa: R() < 0.75 };
   }
 
+  /** Station ID between songs: a cheesy sung "Wreck-o-po-lis Ra-di-o!" choir jingle + synth stab. Returns its length (s). */
+  jingle(t) {
+    const ctx = this.ctx, R = Math.random;
+    const syl = [['e', 67, 0.16], ['o', 67, 0.12], ['o', 69, 0.12], ['i', 71, 0.22], ['a', 74, 0.16], ['i', 71, 0.12], ['o', 79, 0.75]];
+    const harm = [0, -3, -7]; // simple triad-ish choir below the melody
+    const jg = ctx.createGain(); jg.gain.value = 2.4; jg.connect(this.vox);
+    for (let v = 0; v < 3; v++) {
+      const pan = ctx.createStereoPanner(); pan.pan.value = (v - 1) * 0.5; pan.connect(jg);
+      let tt = t;
+      for (const [vow, m, len] of syl) {
+        const f = mtof(m + harm[v] - 12 * (v === 2 ? 1 : 0));
+        formantVoice(ctx, pan, tt, R, { dur: len, f0: [[0, f * 0.98], [0.03, f], [len, f]], vowels: [[0, vow], [len, vow]], amp: [[0, 0], [0.02, 1.0], [len * 0.85, 0.9], [len, 0]], vib: 6, vibDepth: len > 0.5 ? 0.02 : 0.006, breath: 0.2, rasp: 1.6, shift: 1.15 });
+        tt += len + 0.02;
+      }
+    }
+    // consonant clicks for "wreCK", "Po", "Di"
+    for (const [dt, f] of [[0.15, 3000], [0.31, 1800], [0.8, 2500]]) this._noise(t + dt, 0.05, 'bandpass', f, 1.5, 0.25, 0.008);
+    // synth brass stab + cymbal swell on the last syllable
+    const tl = t + 1.08;
+    for (const m of [67, 71, 74, 79]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = mtof(m);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, tl); g.gain.linearRampToValueAtTime(0.2, tl + 0.02); g.gain.setTargetAtTime(0, tl + 0.4, 0.15);
+      o.connect(g); g.connect(this.lead); o.start(tl); o.stop(tl + 1.4); o.onended = () => { o.disconnect(); g.disconnect(); };
+    }
+    this.crash(tl, 0.8); this.kick(tl, 1);
+    return 2.2;
+  }
+
   startSong(seedSong) {
     const ctx = this.ctx;
     this.song = seedSong || this.makeSong();
     this.step = 0;
     this.nextTime = ctx.currentTime + 0.15;
+    if (this.songsPlayed++ > 0) { try { this.nextTime += this.jingle(ctx.currentTime + 0.1); } catch (e) { console.warn('[audio] jingle', e); } }
     const now = ctx.currentTime;
     this.out.gain.cancelScheduledValues(now); this.out.gain.setValueAtTime(this.out.gain.value, now); this.out.gain.linearRampToValueAtTime(1, now + 0.4);
     this.ended = false;

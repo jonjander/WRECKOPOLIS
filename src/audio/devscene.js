@@ -477,7 +477,8 @@ async function runOfflineTest(args) {
     song.whoa = true;
     const startBar = Math.max(0, song.bars.findIndex((b) => b.sec === 'verse') + 6);
     const sub = { ...song, bars: song.bars.slice(startBar) };
-    radio.scheduleAll(sub, 0.05, Math.floor(13 / song.stepDur));
+    const jl = radio.jingle(0.05);
+    radio.scheduleAll(sub, 0.05 + jl, Math.floor((13 - jl) / song.stepDur));
     const buf = await oc.startRendering();
     const L = buf.getChannelData(0), R = buf.getChannelData(1);
     const sl = stats(L), srr = stats(R);
