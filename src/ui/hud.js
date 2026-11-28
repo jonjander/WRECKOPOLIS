@@ -90,13 +90,15 @@ export class Hud {
     this.stPrompt = h('div', 'wk-stunt-prompt wk-hide'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
     this.stSc = this.stunt.querySelector('.sc'); this.stLb = this.stunt.querySelector('.lb');
     this.aim = h('div', 'wk-aim wk-hide');
-    this.aim.innerHTML = `<svg viewBox="-110 -110 220 220">
-      <path class="arc" fill="none" stroke="rgba(21,18,31,.6)" stroke-width="22"/>
+    // launch-angle gauge drawn "side view": 0deg = forward (right), 90deg = straight up
+    this.aim.innerHTML = `<svg viewBox="-24 -126 156 190">
+      <path class="arc" fill="none" stroke="rgba(21,18,31,.65)" stroke-width="24"/>
       <path class="zone" fill="none" stroke="#9cf21a" stroke-width="16"/>
-      <line class="ndl" x1="0" y1="0" x2="0" y2="-100" stroke="#ff2d3c" stroke-width="7" stroke-linecap="round"/>
-      <circle r="10" fill="#ffd21a" stroke="#15121f" stroke-width="4"/>
-      <text class="deg" y="38" text-anchor="middle" font-family="Teko" font-size="40" fill="#fff" stroke="#15121f" stroke-width="1.5"></text>
-      <text y="64" text-anchor="middle" font-family="Bungee" font-size="15" fill="#ffd21a" stroke="#15121f" stroke-width="1">AIM · RELEASE!</text></svg>`;
+      <g class="ticks" stroke="#fff" stroke-width="3"></g>
+      <line class="ndl" x1="0" y1="0" x2="104" y2="0" stroke="#ff2d3c" stroke-width="8" stroke-linecap="round"/>
+      <circle r="11" fill="#ffd21a" stroke="#15121f" stroke-width="4"/>
+      <text class="deg" x="64" y="40" text-anchor="middle" font-family="Teko" font-size="46" fill="#fff" stroke="#15121f" stroke-width="2" paint-order="stroke"></text>
+      <text x="56" y="60" text-anchor="middle" font-family="Bungee" font-size="14" fill="#ffd21a" stroke="#15121f" stroke-width="3" paint-order="stroke">AIM · LAUNCH!</text></svg>`;
     this.aimArc = this.aim.querySelector('.arc'); this.aimZone = this.aim.querySelector('.zone'); this.aimNdl = this.aim.querySelector('.ndl'); this.aimDeg = this.aim.querySelector('.deg');
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
@@ -386,6 +388,7 @@ export class Hud {
       const pos = s.position || i + 1;
       let gap = '';
       if (s.finished) gap = 'FIN'; else if (s.wrecked) gap = 'WRECK'; else if (s.disconnected) gap = 'DC';
+      else if (hs.kind === 'derby') gap = fmtNum(s.points ?? s.gap ?? 0);
       else if (i > 0 && s.gap !== undefined) gap = fmtGap(s.gap);
       const color = s.color || this._colorFor(s.id) || '#fff';
       const watched = specId && s.id === specId;
@@ -601,7 +604,7 @@ export class Hud {
     if (s.phase === 'runup' && s.distanceToRamp > 0) ph += ` · RAMP ${Math.round(s.distanceToRamp)} M`;
     if (s.attemptTimeLeft > 0 && s.phase === 'runup') ph += ` · ${Math.ceil(s.attemptTimeLeft)}s`;
     setText(this.stPh, String(ph).toUpperCase());
-    const prompt = s.phase === 'runup' && s.canEject ? 'PRESS E TO EJECT!' : (s.hint && s.phase !== 'flight' ? String(s.hint).toUpperCase() : '');
+    const prompt = s.phase === 'runup' && s.canEject ? 'PRESS E TO EJECT!' : (s.hint && (s.phase === 'runup' || s.phase === 'aim') ? String(s.hint).toUpperCase() : '');
     toggleCls(this.stPrompt, 'wk-hide', !prompt);
     toggleCls(this.stPrompt, 'hot', s.phase === 'runup' && !!s.canEject);
     if (prompt) setText(this.stPrompt, prompt);
@@ -615,25 +618,22 @@ export class Hud {
       p.stLb = lk;
       this.stLb.innerHTML = lb.map((r, i) => `<div class="wk-srow${r.isLocal ? ' me' : ''}"><span class="ps">${i + 1}</span><span class="nm">${escapeHtml(String(r.name || '?').toUpperCase())}</span><span class="gp">${escapeHtml(fmt(r.best))}</span></div>`).join('');
     }
-    // score popup
-    if (s.lastScore !== undefined && s.lastScore !== null && p.stLast !== undefined && s.lastScore !== p.stLast) {
-      this.stPop?.remove();
-      this.stPop = h('div', 'wk-stunt-pop', `${escapeHtml(fmt(s.lastScore))}${s.lastText ? `<small>${escapeHtml(String(s.lastText).toUpperCase())}</small>` : s.best === s.lastScore ? '<small>NEW PERSONAL BEST!</small>' : ''}`);
-      this.el.appendChild(this.stPop);
-      const pop = this.stPop; setTimeout(() => { if (pop === this.stPop) { pop.remove(); this.stPop = null; } }, 2400);
-      this.ui.sfx('score');
-    }
     p.stLast = s.lastScore;
     // aim meter
     const aiming = s.phase === 'aim' && s.aimAngle !== undefined;
     toggleCls(this.aim, 'wk-hide', !aiming);
     if (aiming) {
-      const mn = s.aimMin ?? 0, mx = s.aimMax ?? 90;
-      const toA = (deg) => (-180 + deg) * Math.PI / 180; // 0deg = pointing right(left side of semicircle) .. 90 = up
-      const arc = (d0, d1, r) => { const a0 = toA(d0), a1 = toA(d1); return `M ${Math.cos(a0) * r} ${Math.sin(a0) * r} A ${r} ${r} 0 ${d1 - d0 > 180 ? 1 : 0} 1 ${Math.cos(a1) * r} ${Math.sin(a1) * r}`; };
-      if (p.aimRange !== mn + '|' + mx) { p.aimRange = mn + '|' + mx; this.aimArc.setAttribute('d', arc(0, 180, 90)); this.aimZone.setAttribute('d', arc(Math.max(0, mn), Math.min(180, mx), 90)); }
-      const deg = Math.max(0, Math.min(180, s.aimAngle));
-      this.aimNdl.setAttribute('transform', `rotate(${deg - 90})`);
+      const mn = Math.max(0, s.aimMin ?? 0), mx = Math.min(90, s.aimMax ?? 90);
+      const R = 92, P = (deg, r) => { const a = deg * Math.PI / 180; return `${(Math.cos(a) * r).toFixed(1)} ${(-Math.sin(a) * r).toFixed(1)}`; };
+      const arc = (d0, d1) => `M ${P(d0, R)} A ${R} ${R} 0 0 0 ${P(d1, R)}`;
+      if (p.aimRange !== mn + '|' + mx) {
+        p.aimRange = mn + '|' + mx;
+        this.aimArc.setAttribute('d', arc(0, 90)); this.aimZone.setAttribute('d', arc(mn, mx));
+        let t = ''; for (let d = 0; d <= 90; d += 15) t += `<line x1="${P(d, R - 16).split(' ')[0]}" y1="${P(d, R - 16).split(' ')[1]}" x2="${P(d, R + 14).split(' ')[0]}" y2="${P(d, R + 14).split(' ')[1]}"/>`;
+        this.aim.querySelector('.ticks').innerHTML = t;
+      }
+      const deg = Math.max(0, Math.min(90, s.aimAngle));
+      this.aimNdl.setAttribute('transform', `rotate(${(-deg).toFixed(1)})`);
       setText(this.aimDeg, Math.round(s.aimAngle) + '°');
     }
   }

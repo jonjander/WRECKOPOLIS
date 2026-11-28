@@ -393,7 +393,7 @@ export const CSS = `
 .wk-stunt .sc { font-family: var(--fn); font-size: 1.7rem; margin-top:.4rem; text-shadow: .09rem .09rem 0 var(--ink); line-height:1.05; }
 .wk-stunt .sc b { color: var(--y); font-weight:normal; }
 .wk-stunt .lb { margin-top: .7rem; display:flex; flex-direction:column; gap:.15rem; }
-.wk-aim { position:absolute; left: 50%; top: 50%; width: 22rem; height: 22rem; margin-left: -11rem; margin-top: -14rem; }
+.wk-aim { position:absolute; left: 58%; top: 26%; width: 15rem; height: 18rem; filter: drop-shadow(.25rem .25rem 0 rgba(21,18,31,.6)); }
 .wk-aim svg { width:100%; height:100%; overflow:visible; }
 .wk-stunt-pop { position:absolute; left:0; right:0; top: 26%; text-align:center; font-family: var(--ft); font-size: 5rem; color: var(--y); text-shadow: .05em .05em 0 var(--r), .1em .1em 0 var(--ink); animation: wkPop .45s both; }
 .wk-stunt-pop small { display:block; font-size: 1.6rem; color:#fff; }
