@@ -1,0 +1,95 @@
+# BLOOD MODE handoff (`src/blood/*`)
+
+Branch `polish/blood`. Product-owner order: people and dogs on the tracks that walk the sidewalks and cross the road;
+hitting them breaks arms/legs, the next hit rips limbs off; bloody tyre tracks. **ON by default** (`settings.bloodMode`).
+Tone: 90s arcade cartoon gore (big red blobs, cartoon stars, flying heads, goofy dogs with tongues out), never realistic.
+
+## What was built
+| File | What |
+|---|---|
+| `src/blood/BloodSystem.js` | Orchestrator, created lazily by `Mode` on circuit tracks (race, cup races, attract). Hit tests, ragdoll pool, gore, corpses, blood spots, bloody tyres, scoring, audio, events, debug hooks. |
+| `src/blood/walkers.js` | `WalkerCrowd`: the living street crowd. Kinematic, **3D**, instanced: one `InstancedMesh` per (person look, body part) and per (dog breed, part). Spawning, behaviour (walk / stand / cheer / alarm / run / dive / lie / get up), animation, leashes. |
+| `src/blood/dog.js` | Low-poly cartoon dog geometry (5 breeds: mutt, dalmatian, golden, corgi, black lab; collar, floppy ears, pink tongue) and `DogRagdoll` (7 Rapier bodies: torso, head, 4 legs, tail) with the same surface as `Ragdoll`. |
+| `src/ragdoll/Ragdoll.js` | **Additive only** (end of class): `breakLimb(name, bend)` and `detachLimb(name)`. |
+| `src/fx/FX.js` | Additive API: `fx.bloodyTyre(car, wheel, meters)`, `fx.bloodPool(pos, scale)`, `fx.bloodSpurt(pos, dir, amount)`; a second `Skidmarks` ribbon pool for red tread marks (lazy, slower fade); `BLOOD_POOL` decal preset. |
+| `src/audio/synth.js` | New one-shots: `splat`, `bonecrack`, `yelp` (dog). |
+| `src/modes/Mode.js` | `_bloodFrame(dt)` in `update`, `blood.fixedUpdate(dt)` at the end of `postPhysics`, `blood.dispose()` before the track. |
+| `src/core/settings.js` / `src/ui/screens.js` | `bloodMode: true` default; Options toggle **BLOOD MODE** (above GORE). |
+
+### The crowd (always on circuits — it replaces the 2D sprite pedestrians that ART removes from `life.js`)
+- People reuse `createCharacterParts()` from `src/ragdoll/character.js`: exactly the driver/ragdoll look, so a person that
+  is hit turns into an identical `Ragdoll`. 6 fixed looks (mullet, 80s dudette x2, baldy, backwards cap, punk; varied skin
+  and bright shirts). The looks are **not** seeded, so the baked part geometries are shared across all events (no cache growth).
+- **Sidewalk walkers**: `track length / 7 m` on high (both sides). 30% stand around facing the road (some with hands on hips)
+  and **cheer** (arms up) when cars blast past. 16% are dogs; 55% of those are **walked on a leash** by an owner (one
+  `LineSegments` draw for all leashes). Positions are analytic functions of the shared clock, so peers see the same people.
+- **Road crossings** (BLOOD MODE only): at the crosswalks (`track.crossings` when WORLD provides it, else `track._crossings`
+  from decor.js) plus seeded jaywalking spots on straights every 60–130 m (none within 70 m of the start line, none on
+  jumps). Each spot has a deterministic schedule (period 3–5.5 s crosswalk / 5–9 s jaywalk), 1–3 walkers per slot,
+  26% dogs, some joggers. A walker spawned mid-crossing is placed where the schedule says it should be.
+- Only walkers within 130 m of the camera exist (max 84 high / 56 medium / 30 low). Walkers are kept inside the barrier
+  line and follow the road / curb height.
+- **Reactions**: a fast car heading at them (<1.7 s to impact, <4.2 m lateral) → they look up at it (alarm), then dive
+  sideways or sprint away screaming. Reaction delay depends on alertness: some react far too late; ~18% of people have
+  their walkman on and never notice (comedy). Dogs zig-zag. A hit or an explosion makes everyone within ~30 m panic.
+
+### Hit → break → dismember
+- Car vs walker: oriented-box overlap test against every car (cached inverse rotation per step), no physics bodies for the
+  living crowd. Under 3.5 m/s a car just shoves people aside. Walkers never stop or stall a car.
+- On a hit the walker becomes a ragdoll at its pose (pool: 12 high / 9 medium / 6 low; the oldest/resting one is frozen
+  when full), launched with the car's momentum (glancing hits throw sideways, always an up kick, head-over-heels tumble).
+  Ragdolls ignore car collisions for 0.45 s and are light (`hard = 0.03` damage on the car side).
+- **BLOOD MODE on, first hit**: 1–4 limbs break depending on speed (knees bend forwards, elbows backwards, no muscle tone:
+  `Ragdoll.breakLimb`). Over ~112 km/h a limb (or the head) comes off right away.
+- **Next hit** on the same body (any car, rel. speed > 6 m/s, proximity test): 1–2 limbs come off (`detachLimb` removes the
+  joint, the part keeps simulating as its own body with an upper limb taking its forearm along), preferring broken limbs.
+  Heads go on the 3rd hit or randomly on hard ones. Each tear spurts blood from the limb end and from the stump for ~2 s.
+- Dogs: yelp, floppy, legs/tail/head detach on hard hits.
+- **BLOOD MODE off**: walkers still get bowled over as intact ragdolls (dust + cartoon stars), no crossings, no breaking.
+- `settings.gore` off (blood mode on): breaking/detaching still happens, but `fx.blood*` shows dust/stars, no tread marks/pools.
+- Resting (>1.2 s still) or old (>14 s) or far ragdolls are frozen into static corpse meshes (the ragdoll's own meshes are
+  re-parented: zero new GPU resources), capped (16 high), hidden beyond 140 m, sink into the road after 80 s. Cars driving
+  over a corpse squish it flatter (`SPEED BUMP`).
+
+### Bloody tyres
+`BloodSystem` keeps up to 64 blood "spots" (hit points, landing impacts, dismemberments, corpses). Every 2nd step each
+car's wheels are tested against nearby spots; a wheel inside one gets `fx.bloodyTyre(car, i, 40–60 m)`. FX prints dark
+red tread ribbons for that distance (alpha fades with the remaining metres), also when rolling straight, on any surface
+except water. Separate ribbon pool (60% of the skid pool size), fades after 35 s over 25 s. Corpses leave 60–75 s pools.
+
+### Scoring (THPS tricks, local cars only, via `mode.scoring.award`; each also gives +2% nitro on top of the trick nitro)
+`ROADKILL`, `JAYWALKER JUSTICE` (jaywalker on the road), `RIGHT OF WAY` (crosswalk), `SIDEWALK SURFER` (on the sidewalk),
+`DOG GONE` / `HOT DOG` (>108 km/h), `HOME RUN` (>119 km/h), `TWO FOR ONE` / `STRIKE!` (2nd / 3rd victim within 1.6 s),
+`LIMB-O` (limb off), `HEADS UP!` (head off), `SPEED BUMP` (corpse). Blood mode off: `PEDESTRIAN BOWLING` / `FETCH!`.
+
+### Events (bus)
+- `gore:hit` `{car, victim (Ragdoll|DogRagdoll), kind: 'person'|'dog', severity (m/s), position}`
+- `gore:dismember` `{car|null, victim, kind, part, position}`
+- Person ragdolls keep emitting `ragdoll:impact`, so the existing FX (blood, teeth) and AUDIO (thud, oof) react.
+
+## Flags / how to test
+```
+node build.mjs
+node_modules\electron\dist\electron.exe . --quick=race --track=downtown --autodrive --ai=19 --stats --exitAfter=40 --timeout=90
+  --bloodStats      [blood] timing + counters every 3 s (also printed with --stats), and one line per hit
+  --bloodTest[=k]   send a group (3 people + 1 dog) across the road ~45 m ahead of the local car every 3.2/k s
+  --bloodCam        follow-cam on each fresh victim for 3 s (screenshots)
+  --bloodPose       during the countdown: a broken person + dalmatian in front of the car, dismembered at 3.3 s, close cam
+  --bloodMode=0     force blood mode off for this run (settings are untouched)
+  --noBlood         no crowd at all (A/B performance)
+```
+
+## Performance
+(see numbers below; measured on this machine with other agents' instances running, so absolute fps is noisy)
+
+PERF_PLACEHOLDER
+
+## Open issues / ideas
+- Corpses are 11 draws each (no shadows), capped and distance-hidden; merging them into one geometry would cut that further.
+- Walkers' reactions use the local car states, so two peers can see a different person dive or get hit (cosmetic, like props).
+- The crowd schedule clock is `net.time() - mode.startAt`; before `start()` it uses `mode.time`, so right at the countdown
+  there is a few seconds' gap in new road crossings near the camera.
+- No walkers in the derby arena or the stunt stadium (spec: optional). The arena crowd stays in the stands.
+- Spherical joints (shoulders/hips) in the Ragdoll have no working motors in this Rapier build, so "broken" upper limbs are
+  simply free; the visible wrong angles come from knees/elbows (revolute, limits removed and driven to a wrong angle).
+- Leashes are 1 px lines; they read at close range only.

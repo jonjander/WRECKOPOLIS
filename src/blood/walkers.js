@@ -12,7 +12,7 @@
 // Determinism: crossing schedules and sidewalk walkers are pure functions of (event seed, T) via hash3(), so peers see
 // roughly the same crowd. Reactions to cars are local (cosmetic), like props.
 import * as THREE from 'three';
-import { createCharacterParts, characterMaterial, DIMS, STYLE_COUNT, VARIANT_COUNT } from '../ragdoll/character.js';
+import { createCharacterParts, characterMaterial, DIMS, STYLE_COUNT } from '../ragdoll/character.js';
 import { dogGeometries, dogDims, DOG_BREEDS } from './dog.js';
 
 export function hash3(a, b, c) {
@@ -21,8 +21,16 @@ export function hash3(a, b, c) {
   return (h >>> 0) / 4294967296;
 }
 
-const SHIRTS = ['#ff3b3b', '#2bb3ff', '#ffd21a', '#38d16a', '#ff7ad9', '#ff8a1f', '#8a5cff', '#ffffff', '#00d8c8'];
-const PERSON_TYPES = 6;
+// variant = style + STYLE_COUNT * skin (styles: 0 mullet, 2 80s dudette, 3 baldy+headband, 4 backwards cap, 5 punk; 1 = racer helmet: skipped)
+const PERSON_LOOKS = [
+  { variant: 0 + STYLE_COUNT * 0, shirt: '#ff3b3b' },
+  { variant: 2 + STYLE_COUNT * 2, shirt: '#2bb3ff' },
+  { variant: 3 + STYLE_COUNT * 1, shirt: '#ffd21a' },
+  { variant: 4 + STYLE_COUNT * 3, shirt: '#38d16a' },
+  { variant: 5 + STYLE_COUNT * 0, shirt: '#ff7ad9' },
+  { variant: 2 + STYLE_COUNT * 0, shirt: '#8a5cff' },
+];
+const PERSON_TYPES = PERSON_LOOKS.length;
 const PART_KEYS = ['pelvis', 'torso', 'head', 'upperArm', 'lowerArm', 'upperLeg', 'lowerLeg'];
 const PAIRED = { upperArm: true, lowerArm: true, upperLeg: true, lowerLeg: true };
 const QUALITY = { high: { max: 84, side: 1 / 7 }, medium: { max: 56, side: 1 / 11 }, low: { max: 30, side: 1 / 22 } };
@@ -67,12 +75,8 @@ export class WalkerCrowd {
     const bo = track.barrierOffset;
     this.boL = bo?.L || null; this.boR = bo?.R || null;
     // ---- person types / dog breeds (deterministic from seed)
-    this.types = [];
-    for (let t = 0; t < PERSON_TYPES; t++) {
-      let v = Math.floor(hash3(this.seed, 77, t) * VARIANT_COUNT);
-      if (v % STYLE_COUNT === 1) v = (v + 1) % VARIANT_COUNT; // no helmet racers on the sidewalk
-      this.types.push({ variant: v, shirt: SHIRTS[Math.floor(hash3(this.seed, 78, t) * SHIRTS.length)] });
-    }
+    // fixed set (not seeded): the baked part geometries are cached for the whole session, so every event reuses them
+    this.types = PERSON_LOOKS;
     this._buildMeshes();
     // ---- walkers pool
     this.walkers = [];

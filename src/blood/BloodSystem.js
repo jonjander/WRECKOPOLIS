@@ -24,9 +24,9 @@ import { DogRagdoll, dogDims } from './dog.js';
 import { WalkerCrowd } from './walkers.js';
 
 const QUALITY = {
-  high: { rags: 12, corpses: 22 },
-  medium: { rags: 9, corpses: 14 },
-  low: { rags: 6, corpses: 8 },
+  high: { rags: 12, corpses: 16 },
+  medium: { rags: 9, corpses: 10 },
+  low: { rags: 6, corpses: 6 },
 };
 const CORPSE_LIFE = 80;
 const SPOT_MAX = 64;
@@ -286,7 +286,8 @@ export class BloodSystem {
           const broken = rd.broken ? [...rd.broken] : [];
           const avail = (n) => !(det && (det.has(n) || det.has(PARENT[n]))) && (rd.joints.some((j) => j.name === n) || (rd.brokenJoints || []).some((j) => j.name === n));
           const cand = broken.filter(avail);
-          name = cand.length && Math.random() < 0.6 ? pick(cand) : (PERSON_DETACH.filter(avail)[Math.floor(Math.random() * 4)] || null);
+          const all = PERSON_DETACH.filter(avail);
+          name = cand.length && Math.random() < 0.6 ? pick(cand) : (all.length ? pick(all) : null);
           if (!name && headOK) name = 'head';
         }
       }
@@ -494,8 +495,10 @@ export class BloodSystem {
       for (const r of this.rags) r.rd.update(dt);
       if (this._camRag && this.time - this._camT > 3) { this._camRag = null; try { this.mode._clearFollow(); } catch {} }
       this._updateSpurts(dt);
+      const cam = this.ctx.camera?.position;
       for (let i = this.corpses.length - 1; i >= 0; i--) {
         const c = this.corpses[i], age = this.time - c.born;
+        if (cam) c.group.visible = (c.x - cam.x) ** 2 + (c.z - cam.z) ** 2 < 140 * 140; // 11 draws each: hide far ones
         if (age > CORPSE_LIFE) {
           c.group.position.y -= dt * 0.4; // sink into the asphalt
           if (age > CORPSE_LIFE + 2.5) this._removeCorpse(i);
