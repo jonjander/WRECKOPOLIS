@@ -1,4 +1,4 @@
-// BLOOD MODE orchestrator (settings.bloodMode, default ON). Created lazily by Mode for circuit tracks (not derby/stunts).
+﻿// BLOOD MODE orchestrator (settings.bloodMode, default ON). Created lazily by Mode for circuit tracks (not derby/stunts).
 //
 //   const blood = new BloodSystem(mode)
 //   blood.fixedUpdate(dt)   from Mode.postPhysics (after physics.step): car-vs-walker hits, ragdoll steps, second hits,
@@ -487,6 +487,7 @@ export class BloodSystem {
           this.crowd.group.visible = true;
           this.crowd.allowCross = this.gore;
           if (this._test) this._bloodTest(dt);
+          if (args().bloodPose) this._bloodPose();
           this.crowd.update(dt, this.T, this.ctx.camera?.position, this.carList);
         }
       }
@@ -518,7 +519,7 @@ export class BloodSystem {
       if (!s.active) continue;
       s.t += dt;
       if (s.t > s.life || !s.body || s.rag?.rd?.disposed) { s.active = false; s.rag = null; s.body = null; continue; }
-      s.acc += dt * 30 * (1 - s.t / s.life * 0.6);
+      s.acc += dt * 20 * (1 - s.t / s.life * 0.6);
       if (s.acc < 1) continue;
       s.acc -= Math.floor(s.acc);
       let tr, rr;
@@ -531,6 +532,33 @@ export class BloodSystem {
       // pulsing jet (heartbeat): stronger every ~0.3 s
       const pulse = 0.6 + 0.6 * Math.max(0, Math.sin(s.t * 20));
       try { fx.bloodSpurt?.(_p, _d, pulse * (1 - s.t / s.life * 0.5)); } catch {}
+    }
+  }
+
+  /** --bloodPose: during the countdown drop a broken person + dog right in front of the local car (close-up check). */
+  _bloodPose() {
+    const car = this.mode.localCar; if (!car || !this.crowd) return;
+    const t = this.mode.time;
+    if (!this._poseA && t > 1.5) {
+      this._poseA = true;
+      _d.set(0, 0, 1).applyQuaternion(car.quaternion); _L.set(1, 0, 0).applyQuaternion(car.quaternion);
+      const T = this.crowd.types[0];
+      _p.copy(car.position).addScaledVector(_d, 7).addScaledVector(_L, 1.2); _p.y += 1.4;
+      _q.copy(car.quaternion);
+      const rd = new Ragdoll(this.ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: new THREE.Vector3(0, 1, 0), variant: T.variant, shirtColor: T.shirt, ignoreCarsFor: 0 });
+      for (const n of PERSON_LIMBS_BREAK) rd.breakLimb(n, 1);
+      this.rags.push({ rd, kind: 'person', hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 });
+      _p.copy(car.position).addScaledVector(_d, 7).addScaledVector(_L, -1.8); _p.y += 1;
+      const dg = new DogRagdoll(this.ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: new THREE.Vector3(0, 1, 0), breed: 1, ignoreCarsFor: 0 });
+      this.rags.push({ rd: dg, kind: 'dog', hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 });
+      const mid = _w.copy(car.position).addScaledVector(_d, 7).addScaledVector(_L, -0.3).clone();
+      import('../modes/cams.js').then(({ makeChaseCam }) => {
+        this.mode.ctx.cameraRig?.setOverride(makeChaseCam(() => mid, null, { dist: 4.5, height: 1.8, side: 0.5, lerp: 8, fov: 50 }));
+      }).catch(() => {});
+    }
+    if (!this._poseB && t > 3.3 && this.rags.length >= 2) {
+      this._poseB = true;
+      for (const r of this.rags) { r.hits = 3; r.born = this.time; this._dismember(r, null, 25, 2); }
     }
   }
 

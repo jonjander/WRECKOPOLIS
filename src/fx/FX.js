@@ -491,11 +491,11 @@ export class FX {
     if (settings.gore === false) { if (Math.random() < 0.15) this._stars(position, 1); return; }
     const dx = dir?.x ?? 0, dy = dir?.y ?? 1, dz = dir?.z ?? 0;
     const floor = this._groundY(position.x, position.y, position.z, 3);
-    const n = Math.max(1, Math.round((2 + amount * 3) * this.Q.k));
+    const n = Math.max(1, Math.round((1 + amount * 2) * this.Q.k));
     for (let i = 0; i < n; i++) {
       const sp = rnd(2.5, 5.5) * (0.6 + amount * 0.5);
       this._emit(P.BLOOD, position.x, position.y, position.z, dx * sp + sym(0.8), dy * sp + rnd(0.5, 1.5), dz * sp + sym(0.8),
-        rnd(0.6, 1.1) * (0.6 + amount * 0.4), 1, floor + 0.03, 0, 0.85, 0.02, 0.03);
+        rnd(0.4, 0.75) * (0.6 + amount * 0.4), 1, floor + 0.03, 0, 0.85, 0.02, 0.03);
     }
     if (Math.random() < 0.06 * amount && position.y - floor < 1.5) {
       this._emit(P.BLOOD_DECAL, position.x + sym(0.4), floor + 0.025, position.z + sym(0.4), 0, 0, 0, 0.35 + amount * 0.2, 1, -1e9, 0.3, 0.55, 0.01, 0.015);
