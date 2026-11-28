@@ -13,8 +13,8 @@ const PRESETS = {
     cloud: 0xffffff, cloudShade: 0xdfe8f5, silhouette: 0x9fbedc, envI: 0.75, glow: 0xfff3c4,
   },
   sunset: {
-    top: 0x2f86ec, mid: 0xfff0d4, horizon: 0xffc070, bottom: 0xffd7a0, sun: 0xffd090, sunI: 3.8, sunEl: 22, sunAz: 250,
-    hemiSky: 0xffe6c8, hemiGround: 0xa88058, hemiI: 1.55, fog: 0xffd29a, fogNear: 170, fogFar: 1050, exposure: 1.1,
+    top: 0x2a7ff0, mid: 0xffe2b0, horizon: 0xffb25e, bottom: 0xffd7a0, sun: 0xffd090, sunI: 3.8, sunEl: 22, sunAz: 250,
+    hemiSky: 0xffe6c8, hemiGround: 0xa88058, hemiI: 1.55, fog: 0xffdcae, fogNear: 260, fogFar: 1500, exposure: 1.1,
     cloud: 0xfff0e0, cloudShade: 0xf5b98f, silhouette: 0xc7a08e, envI: 0.8, glow: 0xffb35c,
   },
   dawn: {
@@ -53,7 +53,7 @@ void main() {
   vec3 col;
   if (h > 0.0) {
     float t = pow(clamp(h, 0.0, 1.0), 0.6);
-    col = t < 0.3 ? mix(uHorizon, uMid, t / 0.3) : mix(uMid, uTop, (t - 0.3) / 0.7);
+    col = t < 0.22 ? mix(uHorizon, uMid, t / 0.22) : mix(uMid, uTop, smoothstep(0.0, 1.0, (t - 0.22) / 0.78));
   } else {
     col = mix(uHorizon, uBottom, clamp(-h * 4.0, 0.0, 1.0));
   }

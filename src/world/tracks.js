@@ -1,7 +1,7 @@
-// Track catalog (owned by WORLD agent). Each def is generated deterministically from its seed.
+﻿// Track catalog (owned by WORLD agent). Each def is generated deterministically from its seed.
 // type: 'circuit' (race laps), 'arena' (derby bowl), 'stunt' (stunt arenas are built by modes/stunts using environment)
 // theme: 'downtown' | 'suburb' | 'industrial' | 'beach' | 'arena'   timeOfDay: 'day' | 'sunset' | 'dawn' | 'overcast' | 'night'
-// USER REQUIREMENT: the game must be BRIGHT and cheerful — sunny days / golden hour. No dark or depressing default tracks.
+// USER REQUIREMENT: the game must be BRIGHT and cheerful â€” sunny days / golden hour. No dark or depressing default tracks.
 //
 // layout (circuits):
 //   corners   [[x, z, y, radius?], ...]  closed polygon; corners are filleted with `radius`; elevation interpolated between corners
@@ -43,10 +43,22 @@ export const TRACKS = [
       jumps: [{ pos: [-95, 158], h: 7.0, up: 40, down: 62 }],
       runoffs: [{ pos: [300, 60], len: 130, side: 'outer', depth: 22 }, { pos: [-300, 120], len: 110, side: 'outer', depth: 20 }, { pos: [160, 140], len: 90, side: 'outer', depth: 16 }],
       water: { nx: 0, nz: -1, c: 128, level: -1.6 },
-      terrain: { paved: true },
+      terrain: { paved: 'all' },
     },
   },
   { id: 'scrapbowl', name: 'The Scrapbowl', type: 'arena', theme: 'arena', timeOfDay: 'day', seed: 4004 },
+  {
+    id: 'boardwalk', name: 'Surfside Boardwalk', type: 'circuit', theme: 'beach', timeOfDay: 'day', laps: 3, seed: 5005,
+    layout: {
+      width: 18, sidewalk: 4.0, radius: 38, startFrac: 0.55, barrier: 'jersey',
+      corners: [[-260, -60, 0], [220, -80, 0, 40], [300, 40, 2, 36], [200, 150, 5, 34], [0, 110, 7, 30], [-120, 190, 2, 36], [-300, 100, 0, 36]],
+      jumps: [{ pos: [110, 132], h: 5.5, up: 36, down: 56 }],
+      runoffs: [{ pos: [300, 40], len: 120, side: 'outer', depth: 20 }, { pos: [-120, 190], len: 110, side: 'outer', depth: 14 }, { pos: [0, 110], len: 90, side: 'outer', depth: 16 }],
+      landmarks: [{ kind: 'stripmall', pos: [-20, -70], side: 'L' }, { kind: 'gasstation', pos: [250, -10], side: 'L' }],
+      water: { nx: 0, nz: 1, c: 236, level: -1.2 },
+      terrain: { sandy: true },
+    },
+  },
 ];
 
 export const TRACK_BY_ID = Object.fromEntries(TRACKS.map((t) => [t.id, t]));

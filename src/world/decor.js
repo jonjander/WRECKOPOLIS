@@ -54,6 +54,7 @@ const THEMES = {
   industrial: {
     rows: [{ setback: 2, wMin: 24, wMax: 48, dMin: 20, dMax: 34, hMin: 9, hMax: 16, shop: 0, style: 'warehouse' }],
     styles: [['warehouse', 5], ['concrete', 1]],
+    filler: { hMin: 8, hMax: 18, step: 46, styles: [['warehouse', 6], ['concrete', 1], ['brick', 1]] },
     sidewalk: ['lamp', 'barrel', 'barrel_y', 'pallets', 'crate', 'boom', 'tires', 'dumpster', 'propane', 'cone', 'forklift'],
     lampEvery: 30,
   },
@@ -195,6 +196,7 @@ function placeFiller(ctx) {
     const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rng.chance(0.5) ? 0 : Math.PI / 2);
     const w = Math.round(rng.range(16, 28) / 4) * 4, d = rng.range(16, 28);
     const fp = footprint(px, pz, yaw, w, d);
+    if (track.waterMask && fp.some((c) => track.waterMask(c.x, c.z))) continue;
     if (!occ.free(fp)) continue;
     occ.mark(fp);
     const gr = groundRange(track, fp);
@@ -433,6 +435,7 @@ function placeCrosswalks(ctx) {
 function setupWater(ctx) {
   const { track } = ctx;
   const W = track.def.layout.water;
+  if (track.waterMask) return;
   track.waterLevel = W.level ?? -1.2;
   // water on one side of the line (a·x + b·z > c) => harbor
   track.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c;
@@ -443,10 +446,10 @@ function placeDocks(ctx) {
   const f = track.field;
   // container stacks + cranes in free land spots
   let cranes = 0;
-  for (let k = 0; k < 500; k++) {
+  for (let k = 0; k < 1400; k++) {
     const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
     const rc = track.roadCoords(x, z);
-    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 6 || rc.d > 170) continue;
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 6 || rc.d > 200) continue;
     if (track.waterMask && track.waterMask(x, z)) {
       // cranes stand on the quay edge
       continue;

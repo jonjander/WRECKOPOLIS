@@ -337,6 +337,7 @@ class Track {
       bo.L[i] = base + (L.extraL || 0) + extraL; bo.R[i] = base + (L.extraR || 0) + extraR;
     }
     this.barrierOffset = bo;
+    if (L.water) { const W = L.water; this.waterLevel = W.level ?? -1.2; this.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c; }
     this._buildField();
     this._buildRoad();
     this._buildTerrain(rng);
@@ -526,7 +527,7 @@ class Track {
         const k2 = THREE.MathUtils.smoothstep(d, edge + 8, edge + 90);
         y = THREE.MathUtils.lerp(roadY + 0.08, far, k2);
       }
-      let c = d < edge + 30 && tm.paved !== false ? paved : (nz1 > 0.55 ? grass2 : grass);
+      let c = (tm.paved === 'all' || (d < edge + 30 && tm.paved !== false)) ? (tm.paved === 'all' && d > edge + 30 ? shade(paved, 0.9 + nz0 * 0.12) : paved) : (nz1 > 0.55 ? grass2 : grass);
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
       if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 4; c = sand; }
       if (tm.sandy) c = nz1 > 0.6 ? dirt : sand;
