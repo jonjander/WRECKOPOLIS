@@ -214,6 +214,28 @@ export async function run(ctx, args) {
   const camCar = local;
   for (const c of cars.values()) { try { ctx.audio.attachCar?.(c); } catch {} try { ctx.fx.attachCar?.(c); } catch {} }
   ctx.cameraRig.setTarget(camCar);
+  // --closeup[=side|front|chase]: low trackside camera that follows the car (suspension/roll/damage visuals); follows the
+  // ejected ragdoll while it flies
+  if (args.closeup) {
+    const mode = typeof args.closeup === 'string' ? args.closeup : 'side';
+    const camPos = new THREE.Vector3(), look = new THREE.Vector3(), off = new THREE.Vector3();
+    let init = false;
+    ctx.cameraRig.setOverride((cam, dt) => {
+      const car = local;
+      const tgt = car.ragdoll ? car.ragdoll.position : car.position;
+      const f = car.forward;
+      if (mode === 'front') off.set(f.x * 7, 1.4, f.z * 7).add(new THREE.Vector3(-f.z * 2.5, 0, f.x * 2.5));
+      else if (mode === 'chase') off.set(-f.x * 6, 2.2, -f.z * 6);
+      else off.set(-f.z * 7 + f.x * 1.5, 1.6, f.x * 7 + f.z * 1.5); // car's right side
+      const desired = look.copy(tgt).add(off);
+      if (!init) { camPos.copy(desired); init = true; }
+      camPos.lerp(desired, 1 - Math.exp(-dt * 6));
+      cam.position.copy(camPos);
+      cam.lookAt(tgt.x, tgt.y + 0.4, tgt.z);
+      cam.fov = 55; cam.updateProjectionMatrix();
+      return true;
+    });
+  }
   const dynoStep = (dt) => {
     for (const d of dyno) {
       const c = d.car, k = c.controls;
@@ -382,6 +404,7 @@ export async function run(ctx, args) {
     getHudState() { const c = local; return { kind: 'dev', countdown: 0, started: true, speedKmh: c.speedKmh, rpm: c.rpm, maxRpm: c.maxRpm, gear: c.gear, nitro: c.nitro, health: c.health }; },
     isOver() { return false; },
     dispose() {
+      if (args.closeup) ctx.cameraRig.setOverride(null);
       for (const off of subs) off();
       for (const c of cars.values()) { try { ctx.audio.detachCar?.(c); } catch {} try { ctx.fx.detachCar?.(c); } catch {} c.dispose(); }
       cars.clear();

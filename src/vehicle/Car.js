@@ -48,6 +48,7 @@ const EXPLOSION_FORCE = 24, EXPLOSION_RADIUS = 10;
 // wheels ride on static geometry AND on other cars (cars can climb/land on each other); our car colliders opt in to wheel rays
 const WHEEL_GROUPS = groups(G.WHEELRAY, G.STATIC | G.PROP | G.CAR);
 const CAR_GROUPS = groups(G.CAR, G.STATIC | G.CAR | G.PROP | G.RAGDOLL | G.TRIGGER | G.WHEELRAY);
+const EJECT_RAY_GROUPS = groups(G.WHEELRAY, G.STATIC | G.CAR);
 const DEFAULT_UD = { kind: 'static', material: 'concrete' };
 
 // scratch (used synchronously only)
@@ -1204,15 +1205,33 @@ export class Car {
     if (this.driverEjected) return null;
     const q = this._curQuat;
     const fwd = _v1.set(0, 0, 1).applyQuaternion(q), up = _v2.set(0, 1, 0).applyQuaternion(q);
-    const wo = this.model.windshieldOffset || _v3.set(0, this.spec.dims.height * 0.5, this.spec.dims.length * 0.15);
-    const pos = new THREE.Vector3().copy(wo).applyQuaternion(q).add(this._curPos).addScaledVector(fwd, 0.9).addScaledVector(up, 0.45);
+    const d = this.spec.dims;
+    const wo = this.model.windshieldOffset || _v3.set(0, d.height * 0.5, d.length * 0.15);
+    // spawn just above the windshield/roof line so the body clears the cabin
+    const roofY = d.height - d.wheelRadius;
+    const ly = Math.max(wo.y + 0.45, roofY + 0.3);
+    const pos = new THREE.Vector3(wo.x, ly, wo.z + 0.6).applyQuaternion(q).add(this._curPos);
     const vel = new THREE.Vector3();
     if (launchVelocity) vel.set(launchVelocity.x || 0, launchVelocity.y || 0, launchVelocity.z || 0);
     else {
       const pre = this._preImpactVel.lengthSq() > this.velocity.lengthSq() ? this._preImpactVel : this.velocity;
-      // big upward component so the driver arcs over whatever stopped the car (walls, other cars)
       const sp = pre.length();
       vel.copy(pre).multiplyScalar(0.82).addScaledVector(_worldUp, 5 + sp * 0.24 + Math.random() * 2);
+      // whatever stopped the car is probably right in front: pop the driver up and over it in a big arc
+      const hv = _v4.set(vel.x, 0, vel.z);
+      const hs = hv.length();
+      if (hs > 2) {
+        hv.multiplyScalar(1 / hs);
+        const ray = this._ray;
+        ray.origin.x = pos.x; ray.origin.y = pos.y; ray.origin.z = pos.z;
+        ray.dir.x = hv.x; ray.dir.y = 0; ray.dir.z = hv.z;
+        let blocked = false;
+        try { blocked = !!this.ctx.physics.world.castRay(ray, 6, true, undefined, EJECT_RAY_GROUPS, undefined, this.body); } catch {}
+        if (blocked) {
+          const fwdS = Math.min(hs * 0.38, 14);
+          vel.set(hv.x * fwdS, 8 + sp * 0.3, hv.z * fwdS);
+        }
+      }
     }
     let rd = null;
     try {
