@@ -1,12 +1,69 @@
-// Track catalog (owned by WORLD agent). Each def is generated deterministically from its seed.
+﻿// Track catalog (owned by WORLD agent). Each def is generated deterministically from its seed.
 // type: 'circuit' (race laps), 'arena' (derby bowl), 'stunt' (stunt arenas are built by modes/stunts using environment)
 // theme: 'downtown' | 'suburb' | 'industrial' | 'beach' | 'arena'   timeOfDay: 'day' | 'sunset' | 'dawn' | 'overcast' | 'night'
-// USER REQUIREMENT: the game must be BRIGHT and cheerful — sunny days / golden hour. No dark or depressing default tracks.
+// USER REQUIREMENT: the game must be BRIGHT and cheerful â€” sunny days / golden hour. No dark or depressing default tracks.
+//
+// layout (circuits):
+//   corners   [[x, z, y, radius?], ...]  closed polygon; corners are filleted with `radius`; elevation interpolated between corners
+//   width     road width (m) ; sidewalk (m) ; radius default corner radius ; startFrac (start line position on edge 0)
+//   jumps     [{pos:[x,z], h, up, down}]   kicker ramps built into the road profile
+//   runoffs   [{pos:[x,z], len, side:'L'|'R'|'outer'|'both', depth}]   barrier pushed back -> breakable fences + junk lot
+//   landmarks [{kind:'overpass'|'garage'|'gasstation'|'stripmall'|'construction', pos:[x,z], side}]
+//   shortcuts [{from:[x,z], to:[x,z], side:'L'|'R', via:[[x,z]..], width, surface:'asphalt'|'dirt', style:'alley'|'construction', jump?:{at,h,up,down}}]
+//             branch off the road (through a gap in the barrier) and rejoin later; checkpoints are kept outside the skipped span
+//   barrier   'jersey' | 'hedge' | 'guardrail' | 'concrete' ; extraL/extraR extra verge width
+//   water     {nx, nz, c, level} harbor where nx*x + nz*z > c
+//   terrain   {hills, baseY, paved:true|false|'near', sandy}
 export const TRACKS = [
-  { id: 'downtown', name: 'Neon Downtown', type: 'circuit', theme: 'downtown', timeOfDay: 'day', laps: 3, seed: 1001 },
-  { id: 'suburbs', name: 'Maple Heights', type: 'circuit', theme: 'suburb', timeOfDay: 'day', laps: 3, seed: 2002 },
-  { id: 'docks', name: 'Rustwater Docks', type: 'circuit', theme: 'industrial', timeOfDay: 'sunset', laps: 3, seed: 3003 },
+  {
+    id: 'downtown', name: 'Neon Downtown', type: 'circuit', theme: 'downtown', timeOfDay: 'day', laps: 3, seed: 1001,
+    layout: {
+      width: 18, sidewalk: 4.5, radius: 34, startFrac: 0.62, barrier: 'jersey',
+      corners: [[-300, -170, 0], [280, -170, 0, 36], [300, 40, 4, 34], [140, 60, 6, 30], [130, 220, 3, 34], [-120, 230, 1, 40], [-150, 80, 0, 30], [-310, 40, 0, 36]],
+      jumps: [{ pos: [60, 224], h: 5.5, up: 36, down: 58 }],
+      runoffs: [{ pos: [-150, 80], len: 110, side: 'outer', depth: 20 }, { pos: [300, 40], len: 120, side: 'outer', depth: 18 }, { pos: [-300, -170], len: 100, side: 'outer', depth: 18 }],
+      landmarks: [{ kind: 'overpass', pos: [80, -170] }, { kind: 'garage', pos: [292, -60], side: 'L' }],
+      shortcuts: [{ from: [-25, 226], to: [-142, 140], side: 'R', via: [[-82, 188], [-112, 162]], width: 9, surface: 'asphalt', style: 'alley' }],
+      terrain: { paved: true },
+    },
+  },
+  {
+    id: 'suburbs', name: 'Maple Heights', type: 'circuit', theme: 'suburb', timeOfDay: 'day', laps: 3, seed: 2002,
+    layout: {
+      width: 17, sidewalk: 3.5, radius: 40, startFrac: 0.55, barrier: 'hedge', extraL: 7, extraR: 7,
+      corners: [[-320, -120, 0], [200, -160, 0, 45], [330, -40, 3, 40], [300, 150, 7, 40], [120, 200, 9, 36], [40, 100, 5, 30], [-100, 140, 2, 36], [-260, 220, 0, 40], [-380, 60, 0, 40]],
+      jumps: [{ pos: [-322, 140], h: 5.0, up: 34, down: 52 }],
+      shortcuts: [{ from: [85, 157], to: [-40, 121], side: 'L', via: [[32, 152], [0, 140]], width: 10, surface: 'dirt', style: 'construction', jump: { at: 0.42, h: 2.8, up: 16, down: 24 } }],
+      runoffs: [{ pos: [40, 100], len: 130, side: 'outer', depth: 22 }, { pos: [-380, 60], len: 120, side: 'outer', depth: 18 }],
+      landmarks: [{ kind: 'gasstation', pos: [-60, -140], side: 'R' }, { kind: 'stripmall', pos: [318, 50], side: 'L' }, { kind: 'construction', pos: [40, 100], side: 'L' }, { kind: 'watertower', pos: [-150, 20], label: 'MAPLE HEIGHTS' }],
+      terrain: { paved: false, hills: 8 },
+    },
+  },
+  {
+    id: 'docks', name: 'Rustwater Docks', type: 'circuit', theme: 'industrial', timeOfDay: 'sunset', laps: 3, seed: 3003,
+    layout: {
+      width: 18, sidewalk: 3.0, radius: 36, startFrac: 0.6, barrier: 'jersey',
+      corners: [[-280, -100, 0], [240, -100, 0, 40], [300, 60, 1, 36], [160, 140, 4, 30], [-40, 120, 7, 36], [-160, 200, 1, 36], [-300, 120, 0, 36]],
+      jumps: [{ pos: [-95, 158], h: 7.0, up: 40, down: 62 }],
+      runoffs: [{ pos: [300, 60], len: 130, side: 'outer', depth: 22 }, { pos: [-300, 120], len: 110, side: 'outer', depth: 20 }, { pos: [160, 140], len: 90, side: 'outer', depth: 16 }],
+      water: { nx: 0, nz: -1, c: 128, level: -1.6 },
+      terrain: { paved: 'all' },
+      shortcuts: [{ from: [276, -2], to: [225, 103], side: 'R', via: [[250, 40], [235, 64]], width: 10, surface: 'asphalt', style: 'warehouse' }],
+    },
+  },
   { id: 'scrapbowl', name: 'The Scrapbowl', type: 'arena', theme: 'arena', timeOfDay: 'day', seed: 4004 },
+  {
+    id: 'boardwalk', name: 'Surfside Boardwalk', type: 'circuit', theme: 'beach', timeOfDay: 'day', laps: 3, seed: 5005,
+    layout: {
+      width: 18, sidewalk: 4.0, radius: 38, startFrac: 0.55, barrier: 'jersey',
+      corners: [[-290, -66, 0], [245, -88, 0, 40], [332, 44, 2, 36], [222, 166, 5, 34], [0, 122, 7, 30], [-133, 210, 2, 36], [-332, 110, 0, 36]],
+      jumps: [{ pos: [122, 146], h: 5.5, up: 36, down: 56 }],
+      runoffs: [{ pos: [332, 44], len: 120, side: 'outer', depth: 20 }, { pos: [-133, 210], len: 110, side: 'outer', depth: 14 }, { pos: [0, 122], len: 90, side: 'outer', depth: 16 }],
+      landmarks: [{ kind: 'stripmall', pos: [-22, -77], side: 'L' }, { kind: 'gasstation', pos: [277, -11], side: 'L' }],
+      water: { nx: 0, nz: 1, c: 262, level: -1.2 },
+      terrain: { sandy: true },
+    },
+  },
 ];
 
 export const TRACK_BY_ID = Object.fromEntries(TRACKS.map((t) => [t.id, t]));
