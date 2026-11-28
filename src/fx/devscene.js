@@ -32,6 +32,7 @@ export async function run(ctx, args) {
       nodeRequire('fs').writeFileSync(String(args.fxatlas === true ? 'scratch/atlas.png' : args.fxatlas), Buffer.from(url.split(',')[1], 'base64'));
     } catch (e) { console.error('[fxdev] atlas dump failed', e); }
   }
+  if (args.fxquality && ctx.renderer?.applyQuality) ctx.renderer.applyQuality(String(args.fxquality)); // post pipeline only (FX quality is fixed at creation)
   if (args.fxcrt && ctx.renderer?.post?.params) ctx.renderer.post.params.crt = true;
 
   // ---------------------------------------------------------------- the lot

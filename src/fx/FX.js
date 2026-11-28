@@ -884,6 +884,22 @@ export class FX {
       post.params.boost = this._boost;
       post.params.damageFlash = Math.max(this._dmgFlash, pulse);
     }
+    // heat shimmer behind the focus car's exhausts while the nitro burns
+    if (post?.setHeat) {
+      const ex = car?.model?.exhaustOffsets;
+      const st = car ? this.cars.get(car) : null;
+      for (let i = 0; i < 2; i++) {
+        const lvl = st ? st.nitroLevel : 0;
+        if (ex && ex.length && lvl > 0.05 && this.camera) {
+          _v3.copy(ex[Math.min(i, ex.length - 1)]); _v3.z -= 0.9;
+          this._localToWorld(car, _v3, _v);
+          const d = Math.max(1, this.camera.position.distanceTo(_v));
+          _v.project(this.camera);
+          if (_v.z < 1) post.setHeat(i, _v.x, _v.y, clamp(1.6 / d, 0.03, 0.3), lvl * (i < ex.length ? 1 : 0));
+          else post.setHeat(i, 0, 0, 0.1, 0);
+        } else post.setHeat(i, 0, 0, 0.1, 0);
+      }
+    }
     this._currentFocus = car;
   }
 

@@ -2,6 +2,7 @@
 // Contract: createPostPipeline(renderer, scene, camera, {quality}) -> {
 //   render(dt), setSize(w,h,pixelRatio), setScene(scene,camera), dispose(),
 //   pulseShock(ndcX, ndcY, strength)   screen-space explosion ripple + chromatic punch at an NDC point (FX calls this)
+//   setHeat(i, ndcX, ndcY, radius, strength)  heat-shimmer spot i (0..1), strength 0 = off (FX drives it for nitro exhausts)
 //   params: {
 //     boost 0..1        nitro speed effect: radial blur, speed lines, edge chromatic aberration
 //     damageFlash 0..1  red edge pulse
@@ -42,6 +43,7 @@ const UberShader = {
     uGrain: { value: 0.028 },
     uCRT: { value: 0 },
     uShock: { value: Array.from({ length: MAX_SHOCKS }, () => new THREE.Vector4(0.5, 0.5, 1, 0)) },
+    uHeat: { value: [new THREE.Vector4(0.5, 0.5, 0.1, 0), new THREE.Vector4(0.5, 0.5, 0.1, 0)] },
   },
   vertexShader: /* glsl */`
     varying vec2 vUv;
@@ -52,6 +54,11 @@ const UberShader = {
     uniform vec2 uRes;
     uniform float uTime, uExposure, uBoost, uDamage, uSlowmo, uSat, uVignette, uContrast, uGrain, uCRT;
     uniform vec4 uShock[MAX_SHOCKS];
+    uniform vec4 uHeat[2];
+    float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453), b = fract(sin(dot(i + vec2(1, 0), vec2(127.1, 311.7))) * 43758.5453);
+      float c = fract(sin(dot(i + vec2(0, 1), vec2(127.1, 311.7))) * 43758.5453), d = fract(sin(dot(i + vec2(1, 1), vec2(127.1, 311.7))) * 43758.5453);
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y); }
     varying vec2 vUv;
 
     float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -95,6 +102,17 @@ const UberShader = {
         shockFlash += s.w * exp(-dist * dist * 14.0) * (1.0 - smoothstep(0.0, 0.15, s.z));
       }
       uv += offs;
+      // heat shimmer (nitro exhausts)
+      for (int i = 0; i < 2; i++) {
+        vec4 hp = uHeat[i];
+        if (hp.w <= 0.0) continue;
+        vec2 hd = (uv - hp.xy) * asp / hp.z;
+        float hw = (1.0 - smoothstep(0.2, 1.0, length(hd))) * hp.w;
+        if (hw > 0.0) {
+          vec2 q = uv * uRes / 18.0;
+          uv += (vec2(vnoise(q + vec2(0.0, uTime * 9.0)), vnoise(q * 1.3 + vec2(uTime * 7.0, 3.0))) - 0.5) * hw * 0.012;
+        }
+      }
 
       // --- radial (nitro) blur + chromatic aberration
       vec2 c = vec2(0.5, 0.47);
@@ -137,8 +155,10 @@ const UberShader = {
         float a = (atan(d.y, d.x * asp.x) / 6.2832 + 0.5) * K;
         float id = floor(a), fa = fract(a);
         float h = hash11(id * 7.13 + floor(uTime * 14.0) * 3.7);
-        float lineMask = step(0.86, h) * (1.0 - smoothstep(0.05, 0.3, abs(fa - 0.5)));
-        float radial = smoothstep(0.45, 1.05, r);
+        float lineMask = step(0.84, h) * (1.0 - smoothstep(0.05, 0.3, abs(fa - 0.5)));
+        float seg = fract(r * 1.6 - uTime * 3.2 + h * 13.0); // dashes streaming outward
+        lineMask *= smoothstep(0.0, 0.12, seg) * (1.0 - smoothstep(0.3, 0.55, seg));
+        float radial = smoothstep(0.42, 1.0, r);
         col += vec3(1.0, 0.97, 0.9) * lineMask * radial * uBoost * 0.2;
       }
 
@@ -199,11 +219,17 @@ export function createPostPipeline(renderer, scene, camera, { quality = 'high' }
     exposure: 1, contrast: 0.32, grain: 0.028, bloom: 1, crt: false,
   };
   const shocks = U.uShock.value;
+  const heat = U.uHeat.value;
   let time = 0;
 
   return {
     params,
     composer,
+    setHeat(i, ndcX, ndcY, radius = 0.1, strength = 1) {
+      const h = heat[i]; if (!h) return;
+      if (!(strength > 0) || !Number.isFinite(ndcX) || !Number.isFinite(ndcY)) { h.w = 0; return; }
+      h.set(ndcX * 0.5 + 0.5, ndcY * 0.5 + 0.5, Math.max(0.01, radius), Math.min(1.5, strength));
+    },
     pulseShock(ndcX, ndcY, strength = 1) {
       if (!Number.isFinite(ndcX) || !Number.isFinite(ndcY)) return;
       let best = 0, bestAge = -1; // reuse a free or the oldest slot
