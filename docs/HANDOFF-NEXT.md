@@ -1,4 +1,9 @@
-# WRECKOPOLIS — överlämning (2026-11-28 08:20)
+# WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
+
+## Uppdatering 08:45
+- `polish/art` är granskad och ihopslagen i main (`bd49c88`).
+- Agenter igång: STUNTS (avslutar `polish/stunts`, klar ~09:15), ART (i `p-art`: `track.crossings`, derby-tunnor, rampkanter, explosiva hörn; klar ~09:30), BLOOD MODE (ny gren `polish/blood` i `C:\Git\wreck-wt\p-blood`; första version ~09:45, klar ~10:15).
+- Därefter: slå ihop allt, regressionstesta, bygg exe + zip (punkt 5–7 nedan).
 
 Läs först `docs/ARCHITECTURE.md` (konventioner, modulägare, eventkatalog) och `docs/handoff/*.md` (en per modul).
 Testflaggor står överst i `src/game/debug.js`. Bygg med `node build.mjs`, kör med `node_modules\electron\dist\electron.exe . <flaggor>`.
