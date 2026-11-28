@@ -978,7 +978,7 @@ export class Car {
       // signature move: brutal frontal stop -> driver through the windshield
       const fwdPre = pre.dot(this.forward);
       if (Car.debug && dmg > 0.03) console.log(`[veh] hit ${this.name} dv=${dvMag.toFixed(1)} zone=${zone} fwdPre=${fwdPre.toFixed(1)} dmg=${dmg.toFixed(3)} kind=${kind}`);
-      if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 * (this.ctx.ejectDvScale ?? 1) && fwdPre > 19.4) this.ejectDriver();
+      if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 * (this.ctx.ejectDvScale ?? 1) * (this.damageTakenScale < 1 ? 1.3 : 1) && fwdPre > 19.4) this.ejectDriver();
     } else if (dvMag > 2.5) {
       this._dent(lp, dvLocal, Math.min(0.3, dvMag / 30));
     }
@@ -1222,7 +1222,7 @@ export class Car {
     if (self) return;
     const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
     let dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1) * (this.ctx.blastDamageScale ?? 1);
-    if (this.damageTakenScale < 1) dmg = Math.min(dmg, 0.4); // protected player car: one blast never wrecks a healthy car
+    if (this.damageTakenScale < 1) dmg = Math.min(dmg, 0.22); // protected player car: one blast never wrecks a healthy car
     _q1.copy(this._curQuat).invert();
     const dl = _v4.copy(dir).negate().applyQuaternion(_q1); // direction toward the blast in local space
     const zone = Math.abs(dl.z) >= Math.abs(dl.x) ? (dl.z > 0 ? 'front' : 'rear') : (dl.x > 0 ? 'left' : 'right');

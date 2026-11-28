@@ -16,7 +16,7 @@ const wrap01 = (x) => ((x % 1) + 1) % 1;
 const wrapHalf = (x) => { x = wrap01(x); return x > 0.5 ? x - 1 : x; };
 const ORD = (n) => n + (n % 10 === 1 && n % 100 !== 11 ? 'ST' : n % 10 === 2 && n % 100 !== 12 ? 'ND' : n % 10 === 3 && n % 100 !== 13 ? 'RD' : 'TH');
 
-const PLAYER_DAMAGE_SCALE = 0.7;
+const PLAYER_DAMAGE_SCALE = 0.55, AI_DAMAGE_SCALE = 1.2;
 
 export class RaceMode extends Mode {
   async load() {
@@ -40,7 +40,8 @@ export class RaceMode extends Mode {
     if (this.localCar) this.ctx.cameraRig.setTarget(this.localCar);
     else if (!this.isAttract) this._enterSpectator();
     // player protection: ordinary racing contact must not wreck the local player (AIs keep full damage for the spectacle)
-    if (this.localCar && !this.isAttract) this.localCar.damageTakenScale = PLAYER_DAMAGE_SCALE;
+    // ...and the AI field is a bit more fragile than the player so a 3-lap race reliably produces a few wrecks/explosions
+    for (const car of this.cars.values()) car.damageTakenScale = car === this.localCar && !this.isAttract ? PLAYER_DAMAGE_SCALE : AI_DAMAGE_SCALE;
     console.log(`[mode] race: track=${this.trackDef.id} laps=${this.laps} checkpoints=${this.nCp} length=${this.track.path.length.toFixed(0)}m`);
   }
 

@@ -85,7 +85,14 @@ export class Mode {
     this.subs.on('car:wrecked', (e) => { if (e?.car && this.cars.get(e.car.id) === e.car) { st.wrecks++; if (e.car === this.localCar) st.localWrecks++; } });
     this.subs.on('car:explode', (e) => { if (e?.car && this.cars.get(e.car.id) === e.car) st.explodes++; });
     this.subs.on('explosion', (e) => { st.blasts++; const k = typeof e?.source === 'string' ? e.source : (e?.source?.spec ? 'car' : 'other'); st.blastsBy[k] = (st.blastsBy[k] || 0) + 1; });
-    this.subs.on('car:damage', (e) => { if (e?.car === this.localCar && e.car) st.localDamage += e.amount || 0; if ((e?.amount || 0) > 0.12) st.bigHits++; });
+    const dmgLog = !!(args().stats || args().aiLog);
+    this.subs.on('car:damage', (e) => {
+      if (e?.car === this.localCar && e.car) {
+        st.localDamage += e.amount || 0;
+        if (dmgLog && (e.amount || 0) > 0.06) console.log(`[mode] local dmg ${e.amount.toFixed(3)} zone=${e.zone} by=${e.source?.name || '-'} health=${(e.health ?? 0).toFixed(2)} v=${(e.car.speedKmh || 0).toFixed(0)}km/h`);
+      }
+      if ((e?.amount || 0) > 0.12) st.bigHits++;
+    });
     this._offRespawnEvt = null;
     this._offScoreEvt = null;
   }
