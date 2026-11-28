@@ -268,7 +268,8 @@ export class Car {
     attachRouter(ctx.physics, this);
     this._offs = [
       bus.on('explosion', (e) => { try { this._onExplosion(e); } catch (err) { console.error('[car] explosion handler', err); } }),
-      bus.on('prop:broken', (e) => { if (e && e.car === this && this.isLocal) this.addNitro(Math.min(0.1, 0.012 + (Number(e.value) || 0) * 0.0004)); }),
+      // smashing stuff fills the tank (WORLD suggests e.nitro per prop; boosted so destruction is a real nitro source)
+      bus.on('prop:broken', (e) => { if (e && e.car === this && this.isLocal) this.addNitro(typeof e.nitro === 'number' ? Math.min(0.15, e.nitro * 2.5) : Math.min(0.1, 0.012 + (Number(e.value) || 0) * 0.0004)); }),
     ];
     this.setAuthority(isLocal);
   }
@@ -408,7 +409,8 @@ export class Car {
     const hand = alive ? !!c.handbrake : false;
     if (alive) {
       if (this.gear > 0) {
-        if (brk > 0.3 && thr < 0.1 && speed < 0.8) { this._revHold += dt; if (this._revHold > 0.22) { this.gear = -1; this._revHold = 0; this._shiftT = 0; } }
+        // (never while the handbrake is held: modes hold brake+handbrake on the grid during the countdown)
+        if (brk > 0.3 && thr < 0.1 && speed < 0.8 && !hand) { this._revHold += dt; if (this._revHold > 0.22) { this.gear = -1; this._revHold = 0; this._shiftT = 0; } }
         else this._revHold = 0;
       } else if (thr > 0.1 && speed > -0.8) { this.gear = 1; this._shiftT = 0; }
     }
@@ -680,8 +682,10 @@ export class Car {
 
   _airControl(dt, thr, brk, steerIn, hand, tq, left) {
     const T = this.tune, I = T.inertiaVec, up = this._up, fwd = this._fwd, w = this.angularVelocity;
-    // pitch only with handbrake held (stunt flips) — everyone holds throttle over jumps; brake alone lifts the nose a little
-    const pitchIn = hand ? thr - brk : -brk * 0.5;
+    // throttle/brake give a gentle nose down/up (auto-level still wins, so held throttle never nose-plants);
+    // with the handbrake held they become full-authority flips and the leveling backs off (stunts)
+    const pitchIn = hand ? thr - brk : (thr - brk) * 0.22;
+    const stunt = hand ? Math.min(1, Math.abs(thr - brk) + Math.abs(steerIn)) : 0;
     // player torques (local axes): +X(left) = nose down, -Y = yaw right, +Z = roll right
     tq.addScaledVector(left, I.x * T.airControl * pitchIn * dt);
     tq.addScaledVector(up, -I.y * T.airControl * 0.8 * steerIn * dt * (hand ? 0.3 : 1));
@@ -699,12 +703,12 @@ export class Car {
     const axis = _v2.crossVectors(up, tn);
     const s = axis.length(), cdot = up.dot(tn);
     const angle = Math.atan2(s, cdot);
-    const gain = T.airLevel * (1 - 0.75 * Math.min(1, Math.abs(pitchIn))) * (hand ? 0.2 : 1) * (this.wrecked ? 0.2 : 1);
+    const gain = T.airLevel * (1 - 0.8 * stunt) * (this.wrecked ? 0.2 : 1);
     const alpha = _v3.set(0, 0, 0);
     if (s > 1e-4) alpha.addScaledVector(axis, (angle / s) * gain);
     // damp tumbling (not yaw)
     const wn = w.dot(tn);
-    const dampK = 1.3 * (1 - 0.7 * Math.min(1, Math.abs(pitchIn))) * (hand ? 0.3 : 1);
+    const dampK = 1.3 * (1 - 0.75 * stunt);
     alpha.addScaledVector(w, -dampK).addScaledVector(tn, wn * dampK);
     // world angular accel -> torque using local principal inertia
     const right = this._right;
@@ -1169,7 +1173,7 @@ export class Car {
     b.applyTorqueImpulse({ x: (Math.random() - 0.5) * I.x * spin, y: (Math.random() - 0.5) * I.y * spin, z: (Math.random() - 0.5) * I.z * spin }, true);
     this._ignoreDv = 2;
     if (self) return;
-    const src = e.source && e.source !== this && e.source.spec ? e.source : null;
+    const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
     const dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1);
     _q1.copy(this._curQuat).invert();
     const dl = _v4.copy(dir).negate().applyQuaternion(_q1); // direction toward the blast in local space
