@@ -13,9 +13,10 @@ const PRESETS = {
     cloud: 0xffffff, cloudShade: 0xdfe8f5, silhouette: 0x9fbedc, envI: 0.75, glow: 0xfff3c4,
   },
   sunset: {
-    top: 0x2a7ff0, mid: 0xffe2b0, horizon: 0xffb25e, bottom: 0xffd7a0, sun: 0xffd090, sunI: 3.8, sunEl: 22, sunAz: 250,
-    hemiSky: 0xffe6c8, hemiGround: 0xa88058, hemiI: 1.55, fog: 0xffdcae, fogNear: 260, fogFar: 1500, exposure: 1.1,
-    cloud: 0xfff0e0, cloudShade: 0xf5b98f, silhouette: 0xc7a08e, envI: 0.8, glow: 0xffb35c,
+    // golden hour, punchy (not hazy/beige): saturated warm key light + cool blue sky fill -> readable warm/cool contrast
+    top: 0x1d6ae6, mid: 0xffd49a, horizon: 0xff9d48, bottom: 0xffc286, sun: 0xffc47c, sunI: 4.1, sunEl: 24, sunAz: 250,
+    hemiSky: 0xc4d8ff, hemiGround: 0x9a6c48, hemiI: 1.3, fog: 0xffc38c, fogNear: 340, fogFar: 1750, exposure: 1.04,
+    cloud: 0xfff0e0, cloudShade: 0xf5a878, silhouette: 0xc0907e, envI: 0.8, glow: 0xffa040, grade: { saturation: 1.12, contrast: 0.42 },
   },
   dawn: {
     top: 0x4a86e8, mid: 0xfff0f0, horizon: 0xffd2c4, bottom: 0xf3dcd2, sun: 0xffe2c4, sunI: 2.9, sunEl: 16, sunAz: 100,
@@ -228,6 +229,11 @@ export function createEnvironment(scene, { theme = 'downtown', timeOfDay = 'day'
   }
   let prevExposure = null;
   if (glr) { prevExposure = glr.toneMappingExposure; glr.toneMappingExposure = p.exposure; }
+  // per-preset colour grade (post.params); reapplied each frame so a pipeline rebuild (quality change) keeps it
+  const grade = Object.assign({ saturation: 1, contrast: 0.32 }, p.grade || {});
+  const postOf = () => (renderer && !renderer.isWebGLRenderer ? renderer.post : null);
+  const applyGrade = () => { const pp = postOf()?.params; if (pp) { pp.saturation = grade.saturation; pp.contrast = grade.contrast; } };
+  applyGrade();
 
   const _lp = new THREE.Vector3(), _fw = new THREE.Vector3(), _right = new THREE.Vector3(), _up = new THREE.Vector3();
   _right.crossVectors(new THREE.Vector3(0, 1, 0), sunDir).normalize();
@@ -240,6 +246,7 @@ export function createEnvironment(scene, { theme = 'downtown', timeOfDay = 'day'
     timeOfDay, group: root,
     update(dt, camera) {
       time += dt;
+      applyGrade();
       if (!camera) return;
       const cp = camera.position;
       sky.position.copy(cp);
@@ -264,6 +271,7 @@ export function createEnvironment(scene, { theme = 'downtown', timeOfDay = 'day'
       sun.shadow?.map?.dispose?.(); sun.dispose?.();
       if (envRT) { if (scene.environment === envRT.texture) scene.environment = null; envRT.dispose(); }
       if (glr && prevExposure !== null) glr.toneMappingExposure = prevExposure;
+      { const pp = postOf()?.params; if (pp) { pp.saturation = 1; pp.contrast = 0.32; } }
       scene.fog = null;
     },
   };

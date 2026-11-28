@@ -44,7 +44,7 @@ function shared() {
   if (SHARED) return SHARED;
   SHARED = {
     chrome: new THREE.MeshStandardMaterial({ color: 0xe6e8ee, metalness: 1.0, roughness: 0.16 }),
-    chromeVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.95, roughness: 0.22, vertexColors: true }),
+    chromeVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.95, roughness: 0.3, vertexColors: true }),
     paintedVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.15, roughness: 0.45, vertexColors: true }),
     rubber: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true }),
     trim: new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.65, metalness: 0.1 }),

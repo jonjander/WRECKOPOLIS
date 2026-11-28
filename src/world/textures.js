@@ -1422,7 +1422,7 @@ const DEFS = {
   signs: { w: 512, h: 512, wrap: CLAMP, atlas: [2, 8], draw: drawSigns },
   billboards: { w: 1024, h: 1024, wrap: CLAMP, atlas: [2, 4], draw: drawBillboards },
   graffiti: { w: 512, h: 512, wrap: CLAMP, atlas: [2, 4], draw: drawGraffiti },
-  crowd: { w: 512, h: 128, wrap: 'repeatX', nearest: true, draw: drawCrowd },
+  crowd: { w: 512, h: 128, wrap: 'repeatX', nearest: true, aniso: 1, draw: drawCrowd }, // aniso 1: distant grandstands read as a calm colourful blur instead of TV static
   road: { w: 256, h: 512, wrap: REP, draw: drawRoad },
   road_plain: { w: 256, h: 256, wrap: REP, draw: drawRoadPlain },
   road_dirt: { w: 256, h: 256, wrap: REP, draw: drawDirt },
@@ -1446,7 +1446,7 @@ function finishTexture(c, name, def = {}) {
   const t = new THREE.CanvasTexture(c);
   t.name = name;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = def.aniso ?? 4;
   t.generateMipmaps = true;
   t.minFilter = THREE.LinearMipmapLinearFilter;
   t.magFilter = def.nearest ? THREE.NearestFilter : THREE.LinearFilter;

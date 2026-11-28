@@ -26,7 +26,9 @@ export async function buildArena(track, rng) {
   const us = [];
   for (let k = 0; k <= RINGS; k++) us.push((k / RINGS));
   for (let k = 1; k <= 6; k++) us.push(1 + BANK * (k / 6));
-  const dirtC = col(0xc89a62), bankC = col(0xd8d4cc);
+  const dirtC = col(0xc89a62), bankC = col(0xaaa59c);
+  // painted 90s stadium banking: concrete with big colour blocks (keeps the white-hot sunlit bank from blowing out)
+  const bankPaint = [col(0xff3b5c), col(0xffc21a), col(0x18a8d8), col(0x8a3ad0), col(0x22b85a)];
   const grid = [];
   for (let j = 0; j < us.length; j++) {
     const row = [];
@@ -43,7 +45,12 @@ export async function buildArena(track, rng) {
     const tgt = onBank ? fl : dirtB;
     const c = onBank ? ((Math.floor(i / 2) % 2) ? bankC : col(0xe8262a)) : dirtC;
     if (onBank && j === RINGS) tgt.quad(p00, p01, p11, p10, null, (Math.floor(i / 2) % 2) ? col(0x2a6ad8) : col(0xffd21a));
-    else if (onBank && j < us.length - 2) tgt.quad(p00, p01, p11, p10, null, (i % 2) ? bankC : shade(bankC, 0.94));
+    else if (onBank && j < us.length - 2) {
+      const blk = Math.floor(i / 6);
+      const painted = blk % 3 === 0 && j > RINGS + 1 && j < us.length - 3;
+      const bc = painted ? bankPaint[(blk / 3) % bankPaint.length | 0] : (i % 2) ? bankC : shade(bankC, 0.93);
+      tgt.quad(p00, p01, p11, p10, null, shade(bc, 1 - ((i * 7 + j * 3) % 5) * 0.02));
+    }
     else if (onBank) tgt.quad(p00, p01, p11, p10, null, c);
     else tgt.quad(p00, p01, p11, p10, null, shade(c, 0.95 + ((i + j) % 2) * 0.05));
     const base = phys.pos.length / 3;

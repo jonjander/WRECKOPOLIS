@@ -29,6 +29,7 @@ import { getTex } from './textures.js';
 import { MeshBuilder, BuilderSet, col, shade } from './geom.js';
 import { PropSystem } from './props.js';
 import { decorateTrack } from './decor.js';
+import { LifeSystem } from './life.js';
 import { buildArena } from './arena.js';
 
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
@@ -238,6 +239,7 @@ class Track {
     }
     this.sets.buildInto(this.group, this.materials, { shadowless: ['road', 'sidewalk', 'terrain', 'decal', 'water', 'sign', 'crowd'] });
     this.props.finalize(this.group);
+    try { this.life = new LifeSystem(this, this.ctx); this.life.build(makeRng((def.seed || 1) * 7 + 3)); } catch (e) { console.error('[track] life failed', e); this.life = null; }
     this.group.updateMatrixWorld(true);
   }
 
@@ -855,12 +857,14 @@ class Track {
     try {
       this.props?.update(dt, camera);
       for (const a of this.animated) a(dt, camera);
+      this.life?.update(dt, camera);
       this.environment?.update(dt, camera);
     } catch (e) { console.error('[track] update', e); }
   }
 
   dispose() {
     try { this.props?.dispose(); } catch (e) { console.error(e); }
+    try { this.life?.dispose(); } catch (e) { console.error(e); }
     const physics = this.ctx.physics;
     for (const b of this.bodies) { try { physics.removeBody(b); } catch {} }
     this.bodies = [];
