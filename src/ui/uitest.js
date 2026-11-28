@@ -122,6 +122,18 @@ export async function runUiTest(ui) {
     await press('Escape'); await goto('QUIT TO MENU'); await press('Enter'); await wait(600); expect('main', 'quit to menu');
     ui.show('results'); await wait(900); await press('Enter'); await wait(400); expect('main', 'results -> menu (offline)');
     ui.show('podium'); await wait(1300); await press('Enter'); await wait(400); expect('main', 'podium -> menu (offline)');
+    // pause / restart / quit in the other modes
+    for (const q of [{ kind: 'stunt', stuntId: 'bowling', aiCount: 0, name: 'STRIKE KING' }, { kind: 'derby', trackId: 'scrapbowl', aiCount: 5, name: 'SCRAPBOWL' }]) {
+      ui.startQuick(q); await wait(3500); expect('hud', q.kind + ' loaded');
+      await wait(2500);
+      await press('Escape'); expect('pause', q.kind + ' pause');
+      await press('Escape'); expect('hud', q.kind + ' resume');
+      await wait(500);
+      await press('Escape'); await goto('RESTART'); await press('Enter'); await wait(3500); expect('hud', q.kind + ' restart');
+      if (g.mode?.def?.kind !== q.kind) { fails++; console.log('[uitest] FAIL restart changed mode to ' + g.mode?.def?.kind); }
+      await wait(1000);
+      await press('Escape'); await goto('QUIT TO MENU'); await press('Enter'); await wait(700); expect('main', q.kind + ' quit to menu');
+    }
     // cup: start from the menu, pause -> quit cup (asks twice) -> main menu
     await goto('WRECK CUP'); await press('Enter'); expect('cup', 'cup setup 2');
     await goto('START THE CUP!'); await press('Enter'); await wait(3000); expect('hud', 'cup event 1 loaded');
