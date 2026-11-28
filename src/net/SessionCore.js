@@ -676,6 +676,11 @@ export class SessionCore {
     this.net.setTimeMaster?.(lid);
     if (lid === this.localId) {
       // instant takeover from our own copy: same phase, same deadlines, same event
+      this._takeoverBase = s.v | 0;
+      this._takeoverAt = this.now();
+      let best = null, bestV = s.v | 0;
+      for (const [id, info] of this.peerInfo) if (info.sid === s.id && (info.v | 0) > bestV && this.net.isConnected(id)) { best = id; bestV = info.v | 0; }
+      if (best) this.net.send(best, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); // someone saw a newer version than us
       this._leaderTick(true);
       this._changed();
     } else {
@@ -772,6 +777,10 @@ export class SessionCore {
           let lid = this._computeLeader();
           if (!this.state && m.s.leaderId === from && (lid === null || lid === from)) lid = from; // joining: trust the claimed leader
           if (lid !== from) return;
+          const prev = this.state;
+          if (prev && typeof m.tb === 'number' && prev.id === m.s.id && prev.leaderId !== from && (prev.v | 0) > m.tb) {
+            this.net.send(from, 'ses', { t: 'copy', s: prev }, { reliable: true }); // we saw a newer version than the new leader
+          }
           this._adoptState(m.s, from);
           return;
         }
@@ -882,12 +891,17 @@ export class SessionCore {
   _mergeCopy(copy, from) {
     const s = this.state;
     if (copy.id === s.id) {
-      if ((copy.v | 0) <= s.v) return;
+      const recent = this._takeoverAt && this.now() - this._takeoverAt < 10000;
+      const base = recent ? this._takeoverBase : s.v;
+      if ((copy.v | 0) <= base) return;
+      this._takeoverBase = copy.v | 0;
+      this._log(`adopting newer session copy v${copy.v} from ${from} (had base v${base})`);
       // same session, newer version (we missed the last update before taking over): adopt it, keep leading
       const keepLeader = this.localId;
       this.state = JSON.parse(JSON.stringify(copy));
       this.state.leaderId = keepLeader;
       this.state.v = Math.max(copy.v | 0, s.v) + 1;
+      this._pubParts = null; // force a full snapshot
       this._leaderTick(true);
       this._changed();
       return;
@@ -1002,14 +1016,14 @@ export class SessionCore {
       this.net.broadcast('ses', d, { reliable: true });
       return;
     }
-    this.net.broadcast('ses', { t: 'state', s }, { reliable: true });
+    this.net.broadcast('ses', { t: 'state', s, tb: this._takeoverBase }, { reliable: true });
   }
 
   /** Full snapshot to one peer (new peer / resync). */
   _sendFull(to) {
     const s = this.state; if (!s || !this.isLeader || !this.isOnline) return;
     if (this._dirty) this._publish(); // make sure the snapshot and the delta chain line up
-    this.net.send(to, 'ses', { t: 'state', s }, { reliable: true });
+    this.net.send(to, 'ses', { t: 'state', s, tb: this._takeoverBase }, { reliable: true });
   }
 
   _emitChanged() {

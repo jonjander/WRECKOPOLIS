@@ -264,6 +264,20 @@ const tests = [
     for (const p of peers) assert(Object.values(p.s.players).filter((x) => !x.isAI && x.connected).length === 4, p.id + ' all connected');
   }],
 
+  ['new leader missed the last update -> adopts the higher version from a follower', async () => {
+    const { w, peers } = await lobbyOf(3, { loss: 0, jitter: 0 });
+    const [H, A, B] = peers;
+    w.net.block('H', 'P1'); // A (next in line) will miss H's last change
+    H.session.setOptions({ laps: 9, tournamentLength: 7 });
+    w.run(60);
+    assert(B.s.options.laps === 9 && A.s.options.laps !== 9, 'only B got it');
+    w.kill(H);
+    w.run(8000);
+    assert(A.s.leaderId === A.id && B.s.leaderId === A.id, 'A leads');
+    assert(A.s.options.laps === 9 && A.s.options.tournamentLength === 7, 'A adopted the newer copy: laps=' + A.s.options.laps);
+    assert(B.s.options.laps === 9 && A.s.v === B.s.v, 'converged v=' + A.s.v + '/' + B.s.v);
+  }],
+
   ['room full + chat', async () => {
     const w = new World();
     const H = w.add('H', 'host', 'Hosty'); await H.host();
