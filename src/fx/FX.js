@@ -1117,7 +1117,7 @@ export class FX {
       if (this.time - last < 0.12) return;
       rd.__fxLastImpact = this.time;
     }
-    // CARS ragdoll: impulse = N·s summed over all bodies, events start at ~170
+    // CARS ragdoll: impulse = NÂ·s summed over all bodies, events start at ~170
     const amt = clamp(0.3 + ((e.impulse || 300) - 170) / 470, 0.2, 1.6);
     if (amt < 0.25) return;
     this.blood(e.point, null, amt);

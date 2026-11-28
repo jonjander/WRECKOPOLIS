@@ -21,7 +21,7 @@
 - **Ragdolls**: `driver:ejected` -> double glass burst at `model.windshieldOffset`; `ragdoll:impact` -> cartoony blood blobs + ground blood decal (+ cartoon stars on big hits). `settings.gore === false` -> dust + cartoon stars instead.
 - **Cartoon extras** (THPS attitude): comic "POW" burst on really big hits, nuts/bolts/gears/springs flying out of metal impacts and lost parts, tire chunks, cartoon teeth on hard ragdoll hits, oil puddle decal under wrecks, cartoon "poof" + sparkles on `car:respawn`, nitro ignition kick (flash + blue shock puff + pops) on `car:nitro {active:true}`.
 - **Slow-mo grade**: FX compares the scaled dt it receives with real frame time and drives `post.params.slowmo` automatically when `loop.timeScale < 1` (set `fx.autoSlowmo = false` if another module wants to own that param).
-- **Explosion extras**: 2�3 delayed secondary fire pops around the main blast.
+- **Explosion extras**: 2–3 delayed secondary fire pops around the main blast.
 - `car:land` -> dust per wheel (splash on water), sparks + a dust shock ring on hard landings. `car:part` -> sparks + paint bits. `race:finish` of the focus car -> confetti.
 
 ## Public API (FX.js header is the contract)
@@ -56,7 +56,7 @@ node_modules\electron\dist\electron.exe . --dev=fx --shots=1.1,3,5.4,7 --shotPre
   --fxcycle=14                  timeline loop length (s)
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --fxstats --shots=8,14 --exitAfter=15 --timeout=60
 ```
-Timeline (loops every 14 s): 0.8 barrel explosion, 1.5 hard impact + scrape on the donut car (sparks, paint chips, nuts & gears, POW), 2.0 glass, 2.6 wood crate, 3.4 ragdoll blood, 4.2 hydrant, 5.0 + 5.6 double explosion, 6.5 confetti, 7.5 bush, 8.0 fruit stand, 8.6 trash, 9.3�10.3 slow-mo (loop.timeScale 0.35, use `--fxnoslowmo` to disable), 9.4 wreck `car:explode`, 11.0 big explosion, 12.0 confetti (race:finish), 12.6 respawn poof. Plus `car:land`, `driver:ejected`, `car:part`, `car:damage`, `car:nitro` are exercised. Always on: donut car on asphalt (smoke, skids, nitro), donut truck on dirt (dust, ruts), burning wreck, smoking damaged car, parked nitro showcase car, grinder spark shower.
+Timeline (loops every 14 s): 0.8 barrel explosion, 1.5 hard impact + scrape on the donut car (sparks, paint chips, nuts & gears, POW), 2.0 glass, 2.6 wood crate, 3.4 ragdoll blood, 4.2 hydrant, 5.0 + 5.6 double explosion, 6.5 confetti, 7.5 bush, 8.0 fruit stand, 8.6 trash, 9.3–10.3 slow-mo (loop.timeScale 0.35, use `--fxnoslowmo` to disable), 9.4 wreck `car:explode`, 11.0 big explosion, 12.0 confetti (race:finish), 12.6 respawn poof. Plus `car:land`, `driver:ejected`, `car:part`, `car:damage`, `car:nitro` are exercised. Always on: donut car on asphalt (smoke, skids, nitro), donut truck on dirt (dust, ruts), burning wreck, smoking damaged car, parked nitro showcase car, grinder spark shower.
 
 ## Performance
 FX CPU update measured at 0.09–0.15 ms/frame with ~1–2k live particles (dev gallery). 4 draw calls (alpha, additive, decals, skidmarks) + 2 per exhaust while nitro burns. Post: 1 scene pass + bloom + 1 uber pass. Pools recycle when full (never grow). Distance LOD on per-car emission, cars > 260 m skipped.
