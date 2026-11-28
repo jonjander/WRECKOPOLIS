@@ -287,7 +287,9 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     fl.cylinder(x, 0, z, 0.2, 0.3, h, 6, col(0x7a5030));
     lv.sphere(x, h + 1.8, z, rng.range(2, 3.2), col(rng.pick([0x48b83c, 0x5ac848, 0x3aa83a])), 7, 5);
   }
-  sets.buildInto(group, materials, { shadowless: ['terrain', 'lines', 'numbers', 'water', 'road'] });
+  // ---------------------------------------------------------------- the SHOW: distance boards, bunting, jumbotron, blimp, live crowd
+  const show = buildShow(ctx, group, sets, materials, rng, { FIELD_W, FIELD_L, Z_LIP, Z_RAMP0, RW, profile, lakeOn });
+  sets.buildInto(group, materials, { shadowless: ['terrain', 'lines', 'numbers', 'water', 'road', 'boards', 'bunting'] });
   const props = new PropSystem(ctx);
   props.finalize(group);
   group.updateMatrixWorld(true);
@@ -313,9 +315,13 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
         const w = materials.water.map; if (w) { w.offset.x = (animT * 0.012) % 1; w.offset.y = (animT * 0.007) % 1; }
         const c = materials.crowd.map; if (c) c.offset.y = (Math.floor(animT * 5) % 2) * 0.012;
         props.update(dt, camera); environment.update(dt, camera);
+        show.update(dt);
       } catch (e) { console.error('[stadium] update', e); }
     },
+    /** Stunt-show hooks for MODES: show.cheer(0..1) (crowd jumps, cannons), show.setScreen(lines[]) (jumbotron text). */
+    show,
     dispose() {
+      try { show.dispose(); } catch (e) { console.error(e); }
       try { props.dispose(); } catch (e) { console.error(e); }
       try { physics.removeBody(staticBody); } catch {}
       scene.remove(group);
@@ -326,4 +332,211 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     },
   };
   return st;
+}
+
+// ------------------------------------------------------------------------------------------------ stunt-show dressing
+function canvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  t.userData.canvas = c;
+  return t;
+}
+function signText(g, txt, x, y, size, fill, stroke = '#16163a') {
+  g.font = `italic 900 ${size}px Impact, "Arial Black", sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineJoin = 'round'; g.lineWidth = Math.max(4, size * 0.14); g.strokeStyle = stroke; g.strokeText(txt, x, y);
+  g.fillStyle = fill; g.fillText(txt, x, y);
+}
+
+/**
+ * Adds the stunt-show dressing to the stadium. Static parts go into `sets` (merged); dynamic parts (blimp, crowd,
+ * jumbotron screen) are own meshes. Returns {update(dt), cheer(k), setScreen(lines), dispose()}.
+ */
+function buildShow(ctx, group, sets, materials, rng, L) {
+  const { FIELD_W, FIELD_L, Z_LIP, Z_RAMP0, RW, profile } = L;
+  const disp = [];
+  const own = (x) => { disp.push(x); return x; };
+  const met = sets.get('metal'), fl = sets.get('flat');
+  const COLORS = [0xff2d55, 0xffcc00, 0x00c7ff, 0x34c759, 0xff9500, 0xaf52de, 0xff3bd0, 0x00e0b0];
+  // ---- distance boards every 20 m on both sides, angled toward the runway so the flight cam can read them
+  const BG = ['#ffd21a', '#ff3b8a', '#22c8ff', '#7be35a'];
+  const boardTex = own(canvasTex(1024, 512, (g) => {
+    for (let i = 0; i < 16; i++) {
+      const cx = (i % 4) * 256, cy = Math.floor(i / 4) * 128;
+      g.fillStyle = '#16163a'; g.fillRect(cx, cy, 256, 128);
+      g.fillStyle = BG[i % 4]; g.fillRect(cx + 7, cy + 7, 242, 114);
+      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(cx + 7, cy + 7, 242, 20);
+      signText(g, `${(i + 1) * 20}M`, cx + 128, cy + 68, 86, '#ffffff');
+    }
+  }));
+  materials.boards = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.6, emissive: 0xffffff, emissiveMap: boardTex, emissiveIntensity: 0.22 });
+  const bd = sets.get('boards');
+  const up = new THREE.Vector3(0, 1, 0), n = new THREE.Vector3(), r = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i < 13; i++) {
+    const d = (i + 1) * 20, z = Z_LIP + d;
+    for (const sg of [-1, 1]) {
+      const x = sg * (FIELD_W / 2 - 4);
+      n.set(-sg * 0.55, 0, -0.84).normalize();
+      r.crossVectors(n.clone().negate(), up).normalize();
+      const W = 7.2, H = 3.6, y0 = 1.2;
+      c.set(x, y0, z);
+      const u0 = (i % 4) * 0.25, v1 = 1 - Math.floor(i / 4) * 0.25, v0 = v1 - 0.25;
+      const p0 = c.clone().addScaledVector(r, -W / 2), p1 = c.clone().addScaledVector(r, W / 2);
+      bd.quad(p0, p1, p1.clone().setY(y0 + H), p0.clone().setY(y0 + H), [u0, v0, u0 + 0.25, v1], [1, 1, 1], n);
+      // back panel + legs
+      const yaw = Math.atan2(n.x, n.z);
+      fl.box(x - n.x * 0.12, y0 + H / 2, z - n.z * 0.12, W + 0.3, H + 0.3, 0.2, yaw, { color: col(0x16163a) });
+      for (const s of [-1, 1]) met.box(x + r.x * s * W * 0.35 - n.x * 0.3, y0 / 2 + 0.6, z + r.z * s * W * 0.35 - n.z * 0.3, 0.25, y0 + 1.2, 0.25, yaw, { color: col(0xd0d4da) });
+    }
+  }
+  // ---- bunting: pennant strings across the runway + along the field sides
+  materials.bunting = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide, emissive: 0x222222 });
+  const bn = sets.get('bunting');
+  const string = (ax, ay, az, bx, by, bz, sag, count) => {
+    for (let k = 0; k < count; k++) {
+      const t0 = k / count, t1 = (k + 0.7) / count;
+      const P = (tt) => new THREE.Vector3(ax + (bx - ax) * tt, ay + (by - ay) * tt - Math.sin(Math.PI * tt) * sag, az + (bz - az) * tt);
+      const a = P(t0), b = P(t1), m = P((t0 + t1) / 2); m.y -= 1.1;
+      bn.quad(a, b, m, m.clone(), null, col(COLORS[k % COLORS.length]), new THREE.Vector3(0, 0, -1));
+    }
+  };
+  const hw = RW / 2 + 1.2;
+  for (const z of [30, 90, 150, 200, 250, 290]) {
+    const gy = profile(z), y = gy + 8.5;
+    string(-hw, y, z, hw, y, z, 1.2, 14);
+    for (const sg of [-1, 1]) met.box(sg * hw, (gy + y) / 2, z, 0.3, y - gy + 0.6, 0.3, 0, { color: col(0xe8e8ec) });
+  }
+  for (const sg of [-1, 1]) for (let k = 0; k < 9; k++) {
+    const z0 = Z_LIP - 10 + k * 30, z1 = z0 + 30, x = sg * (FIELD_W / 2 + 2.5);
+    string(x, 6, z0, x, 6, z1, 1.4, 18);
+    met.box(x, 3, z0, 0.3, 6, 0.3, 0, { color: col(0xe8e8ec) });
+  }
+  // ---- launch arch over the run-up just before the kicker
+  const archZ = Z_RAMP0 - 6, archY = profile(archZ) + 14;
+  for (const sg of [-1, 1]) met.box(sg * (hw + 1.2), archY / 2, archZ, 1.2, archY, 1.2, 0, { color: col(0xff2d55) });
+  fl.box(0, archY, archZ, hw * 2 + 3.6, 2.6, 1.0, 0, { color: col(0xffcc00) });
+  sets.get('neon').box(0, archY - 1.5, archZ - 0.55, hw * 2 + 2, 0.25, 0.1, 0, { color: col(0xff3bd0) });
+  sets.get('neon').box(0, archY + 1.5, archZ - 0.55, hw * 2 + 2, 0.25, 0.1, 0, { color: col(0x00e0ff) });
+  const archTex = own(canvasTex(1024, 128, (g, w, h) => {
+    g.fillStyle = '#ffcc00'; g.fillRect(0, 0, w, h);
+    for (let x = 0; x < w; x += 64) { g.fillStyle = '#16163a'; if ((x / 64) % 2) { g.fillRect(x, h - 14, 64, 14); g.fillRect(x + 32, 0, 32, 10); } }
+    signText(g, '★ LAUNCH ZONE ★ EJECT! EJECT! ★', w / 2, h / 2 + 2, 70, '#ff2d55', '#16163a');
+  }));
+  {
+    const W = hw * 2 + 3.4;
+    const am = own(new THREE.MeshBasicMaterial({ map: archTex, toneMapped: false }));
+    const ag = own(new THREE.PlaneGeometry(W, 2.4));
+    const m = new THREE.Mesh(ag, am); m.position.set(0, archY, archZ - 0.52); m.rotation.y = Math.PI; group.add(m);
+    const m2 = new THREE.Mesh(ag, am); m2.position.set(0, archY, archZ + 0.52); group.add(m2);
+  }
+  // ---- jumbotron at the far end
+  const scr = own(canvasTex(512, 256, () => {}));
+  const scrMat = own(new THREE.MeshBasicMaterial({ map: scr, toneMapped: false }));
+  const JZ = Z_LIP + FIELD_L + 36, JY = 24, JW = 40, JH = 20;
+  for (const sg of [-1, 1]) met.box(sg * (JW / 2 - 4), JY / 2 - 2, JZ + 1.5, 2.2, JY + 2, 2.2, 0, { color: col(0x50565e) });
+  fl.box(0, JY, JZ + 1.2, JW + 3, JH + 3, 1.6, 0, { color: col(0x16163a) });
+  fl.box(0, JY + JH / 2 + 2.6, JZ + 1.2, JW + 3, 2.2, 1.8, 0, { color: col(0xff2d55) });
+  sets.get('neon').box(0, JY - JH / 2 - 1.7, JZ + 0.3, JW + 2, 0.4, 0.2, 0, { color: col(0x00e0ff) });
+  const screen = new THREE.Mesh(own(new THREE.PlaneGeometry(JW, JH)), scrMat);
+  screen.position.set(0, JY, JZ + 0.3); screen.rotation.y = Math.PI; group.add(screen);
+  let scrLines = ['WRECKOPOLIS', 'STUNT SHOW', 'SEND IT!'], scrFlash = 0, scrT = 0;
+  const drawScreen = () => {
+    const g = scr.userData.canvas.getContext('2d'), w = 512, h = 256;
+    const hot = scrFlash > 0 && Math.floor(scrFlash * 4) % 2 === 0;
+    const grd = g.createLinearGradient(0, 0, 0, h); grd.addColorStop(0, hot ? '#ff2d92' : '#1a1aa8'); grd.addColorStop(1, hot ? '#ffcc00' : '#0a0a40');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.06)'; for (let y = 0; y < h; y += 4) g.fillRect(0, y, w, 2);
+    signText(g, String(scrLines[0] || '').slice(0, 18), w / 2, 62, 60, '#ffd21a');
+    signText(g, String(scrLines[1] || '').slice(0, 20), w / 2, 140, 56, '#ffffff');
+    signText(g, String(scrLines[2] || '').slice(0, 26), w / 2, 210, 36, '#7be3ff');
+    scr.needsUpdate = true;
+  };
+  drawScreen();
+  // ---- blimp circling the stadium
+  const blimp = new THREE.Group();
+  const hull = new THREE.Mesh(own(new THREE.SphereGeometry(1, 28, 14)), own(new THREE.MeshStandardMaterial({ color: 0xf4f4f8, roughness: 0.45, metalness: 0.1 })));
+  hull.scale.set(7, 7, 24); blimp.add(hull);
+  const finMat = own(new THREE.MeshStandardMaterial({ color: 0xff2d55, roughness: 0.5 }));
+  const finGeo = own(new THREE.BoxGeometry(0.5, 7, 5));
+  for (let k = 0; k < 4; k++) { const f = new THREE.Mesh(finGeo, finMat); f.rotation.z = k * Math.PI / 2; f.position.z = -19; f.translateY(4.2); blimp.add(f); }
+  const gond = new THREE.Mesh(own(new THREE.BoxGeometry(2.4, 1.8, 6)), finMat); gond.position.set(0, -7.4, 2); blimp.add(gond);
+  const blimpTex = own(canvasTex(1024, 256, (g, w, h) => {
+    g.fillStyle = '#ffcc00'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#ff2d55'; g.fillRect(0, h - 26, w, 26); g.fillRect(0, 0, w, 14);
+    signText(g, 'WRECKOPOLIS', w / 2, h / 2 - 6, 150, '#16163a', '#ffffff');
+  }));
+  const bannerMat = own(new THREE.MeshBasicMaterial({ map: blimpTex, toneMapped: false }));
+  const bannerGeo = own(new THREE.PlaneGeometry(26, 6.5));
+  for (const sg of [-1, 1]) {
+    const b = new THREE.Mesh(bannerGeo, bannerMat);
+    b.position.set(sg * 7.05, 0, 0); b.rotation.y = sg * Math.PI / 2; blimp.add(b);
+  }
+  blimp.traverse((o) => { if (o.isMesh) o.castShadow = false; });
+  group.add(blimp);
+  let blimpA = rng.next() * Math.PI * 2;
+  const BC = new THREE.Vector3(0, 78, Z_LIP + 110);
+  // ---- live crowd: instanced fans on the grandstand tiers (bob in the vertex shader; zero CPU per frame)
+  const fans = [];
+  for (const sg of [-1, 1]) {
+    const x0 = sg * (FIELD_W / 2 + 8);
+    for (let seg = 0; seg < 6; seg++) {
+      const z0 = Z_LIP - 30 + seg * 44, z1 = z0 + 38;
+      for (let tier = 0; tier < 8; tier++) {
+        for (let z = z0 + 0.7; z < z1 - 0.5; z += 0.78 + rng.next() * 0.25) {
+          if (rng.next() < 0.22) continue;
+          fans.push([x0 + sg * (tier * 1.6 + 0.75 + rng.next() * 0.2), tier * 1.2 + 1.2, z]);
+        }
+      }
+    }
+  }
+  const uni = { uTime: { value: 0 }, uAmp: { value: 0.06 } };
+  const bob = (m) => {
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = uni.uTime; sh.uniforms.uAmp = uni.uAmp;
+      sh.vertexShader = 'uniform float uTime;\nuniform float uAmp;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n  float phs = float(gl_InstanceID) * 2.39996;\n  float hop = 0.5 + 0.5 * sin(uTime * (6.0 + fract(phs) * 3.0) + phs);\n  transformed.y += hop * uAmp * (0.55 + 0.45 * fract(phs * 7.13));');
+    };
+    m.customProgramCacheKey = () => 'stadiumFanBob';
+    return m;
+  };
+  const bodyGeo = own(new THREE.BoxGeometry(0.56, 0.78, 0.36)); bodyGeo.translate(0, 0.39, 0);
+  const headGeo = own(new THREE.BoxGeometry(0.34, 0.36, 0.34)); headGeo.translate(0, 0.98, 0);
+  const bodyMat = own(bob(new THREE.MeshStandardMaterial({ roughness: 0.8 })));
+  const headMat = own(bob(new THREE.MeshStandardMaterial({ roughness: 0.8 })));
+  const bodies = new THREE.InstancedMesh(bodyGeo, bodyMat, fans.length);
+  const heads = new THREE.InstancedMesh(headGeo, headMat, fans.length);
+  const m4 = new THREE.Matrix4(), cl = new THREE.Color();
+  const SKIN = [0xf2c9a0, 0xe0a878, 0xb87a50, 0x8a5a3a, 0xffd8b8];
+  const SHIRT = [0xff2d55, 0xffcc00, 0x00b8ff, 0x34c759, 0xff9500, 0xaf52de, 0xffffff, 0xff3bd0, 0x1e5fd4, 0xe0281e];
+  fans.forEach(([x, y, z], i) => {
+    m4.makeTranslation(x, y, z);
+    bodies.setMatrixAt(i, m4); heads.setMatrixAt(i, m4);
+    bodies.setColorAt(i, cl.setHex(SHIRT[(rng.next() * SHIRT.length) | 0]));
+    heads.setColorAt(i, cl.setHex(SKIN[(rng.next() * SKIN.length) | 0]));
+  });
+  for (const im of [bodies, heads]) { im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; im.castShadow = false; im.receiveShadow = true; im.frustumCulled = false; group.add(im); }
+  let t = 0, excite = 0;
+  return {
+    fanCount: fans.length,
+    update(dt) {
+      t += dt;
+      excite = Math.max(0, excite - dt * 0.35);
+      uni.uTime.value = t;
+      uni.uAmp.value = 0.06 + excite * 0.55;
+      blimpA += dt * 0.035;
+      blimp.position.set(BC.x + Math.cos(blimpA) * 150, BC.y + Math.sin(t * 0.3) * 2, BC.z + Math.sin(blimpA) * 120);
+      blimp.rotation.y = Math.atan2(-Math.sin(blimpA) * 150, Math.cos(blimpA) * 120);
+      if (scrFlash > 0) { scrFlash -= dt; scrT += dt; if (scrT > 0.25) { scrT = 0; drawScreen(); } if (scrFlash <= 0) drawScreen(); }
+    },
+    cheer(k = 1) { excite = Math.min(1, Math.max(excite, k)); if (k >= 0.8) { scrFlash = 2.5; drawScreen(); } },
+    setScreen(lines) { scrLines = Array.isArray(lines) ? lines : [String(lines)]; drawScreen(); },
+    dispose() {
+      for (const im of [bodies, heads]) { group.remove(im); im.dispose?.(); }
+      for (const d of disp) { try { d.dispose(); } catch {} }
+      try { materials.boards?.dispose(); materials.bunting?.dispose(); } catch {}
+    },
+  };
 }

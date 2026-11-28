@@ -124,6 +124,7 @@ export class StuntMode extends Mode {
     this.autoplay = !!args().autodrive;
     this.subs.on('ragdoll:impact', (e) => this._safe(() => this._onRagImpact(e)));
     this.flash(this.stunt.name, this.stunt.desc, 'big', 3200);
+    try { this.stadium.show?.setScreen?.([this.stunt.name, 'STUNT SHOW', String(this.stunt.hint || '').toUpperCase()]); } catch {}
     this.attempt = 1;
     this._beginAttempt(true);
     console.log(`[mode] stunt: ${this.stunt.id} (${this.stunt.name}) loaded, players=${this.leader.size}, autoplay=${this.autoplay}`);
@@ -333,6 +334,14 @@ export class StuntMode extends Mode {
       bus.emit('camera:shake', { intensity: 0.25, duration: 0.4 });
     }
     this._popup(res, title, pb);
+    try {
+      const show = this.stadium.show;
+      if (show) {
+        show.cheer?.(res.great ? 1 : res.score > 0 ? 0.45 : 0.15);
+        const me = this.leader.get(this.localId);
+        show.setScreen?.([String(me ? me.name : 'YOU').toUpperCase(), String(res.text).toUpperCase(), title || (pb ? 'NEW PERSONAL BEST!' : String(res.sub || '').toUpperCase())]);
+      }
+    } catch (e) { console.error('[stunt] show', e); }
     if (this._flightCam) { this._flightCam.state.mode = 'replay'; this._flightCam.state.orbitSpeed = 0.45; }
     const me = this.leader.get(this.localId);
     this._addMarker(me ? me.name : 'YOU', me ? me.color : '#ffffff', res.score, res.landing.x, res.landing.z, true);
@@ -440,6 +449,7 @@ export class StuntMode extends Mode {
       this._painT = now;
       const list = e.part === 'head' ? HEAD : PAIN;
       this.flashSmall(list[Math.floor(Math.random() * list.length)]);
+      try { this.stadium.show?.cheer?.(0.5); } catch {}
       try { this.ctx.audio.play(imp > 1100 ? 'crowd_ooh' : 'oof', { volume: 0.9, position: e.point }); } catch {}
       bus.emit('camera:shake', { intensity: Math.min(0.6, imp / 2500), duration: 0.3 });
     }
@@ -507,11 +517,11 @@ export class StuntMode extends Mode {
         st.orbit += st.orbitSpeed * dt;
         const flying = st.mode === 'flight';
         const sp = this.R.vel.length();
-        const back = flying ? 8.5 + Math.min(5, sp * 0.1) : st.mode === 'impact' ? 7.5 : 12;
-        const lat = flying ? 3.5 : 5;
+        const back = flying ? 6.5 + Math.min(3, sp * 0.06) : st.mode === 'impact' ? 7.5 : 12;
+        const lat = flying ? 2.8 : 5;
         const bx = -L.dir.x * back + L.right.x * side * lat, bz = -L.dir.z * back + L.right.z * side * lat;
         const c = Math.cos(st.orbit), s = Math.sin(st.orbit);
-        st.want.set(bx * c - bz * s, flying ? 2.6 + Math.min(3, Math.max(0, this.R.vel.y) * 0.15) : st.mode === 'impact' ? 2.8 : 5, bx * s + bz * c);
+        st.want.set(bx * c - bz * s, flying ? 1.9 + Math.min(2.5, Math.max(0, this.R.vel.y) * 0.1) : st.mode === 'impact' ? 2.8 : 5, bx * s + bz * c);
         if (!st.init) { st.off.copy(cam.position).sub(p); st.look.copy(p); st.init = true; }
         st.off.lerp(st.want, 1 - Math.exp(-dt * (flying ? 2.2 : 1.6)));
         st.pos.copy(p).add(st.off);
@@ -532,7 +542,7 @@ export class StuntMode extends Mode {
         st.focus.copy(p);
         if (flying) {
           const d = p.distanceTo(this._camTarget);
-          st.focus.lerp(this._camTarget, d > 6 ? 0.28 : 0.1);
+          st.focus.lerp(this._camTarget, d > 6 ? 0.16 : 0.06);
         }
         st.look.lerp(st.focus, 1 - Math.exp(-dt * 7));
         cam.position.copy(st.pos);
