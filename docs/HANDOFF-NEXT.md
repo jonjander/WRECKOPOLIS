@@ -1,5 +1,11 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
+## Uppdatering 10:00
+- Blood mode ihopslagen i main. Release byggd ~09:55 (`release/Wreckopolis.zip`, 176 MB): musiken ligger både i `music/` bredvid exe:n OCH inbyggd i appen (`package.json` build.extraResources → resources/music, används om mappen bredvid exe:n saknar låtar). Verifierat: portable-exe ur zippen spelar musik.
+- TESTLÄGE: alla körningar med testflaggor (--timeout/--exitAfter/--quick/--dev/--shot/--host/--join ...) är ljudlösa, ligger utanför skärmen utan fokus och använder egen userData (`instance-testN`). Användaren spelar annat under tiden — kör ALDRIG med --visible och håll nere antalet samtidiga instanser.
+- Agenter igång (worktrees `C:\Git\wreck-wt-*`): FIX-HANDLING (överstyrning/understyrning, nitro-styrning, props påverkar inte bilen, explosioner max 2 m lyft + 2 % skada), FIX-NETFIX (fel heading på andra spelarens bil), FIX-STUNTS2 (Ctrl håll = slowmo + pendlande mätare, släpp = eject; långsammare mätare; mindre sprattlig ragdoll; oändlig nitro i stunts), FIX-UITEXT (text som inte får plats).
+- Användarfeedback som återstår efter dessa: inget utöver listan ovan.
+
 ## Uppdatering 09:20
 - TESTRELEASE byggd 09:13 från main (utan blood mode): `release/Wreckopolis.zip` (142,5 MB, 13 låtar). Röktestad ur zippen; musiken spelas.
 - 2D-publiken på läktarna är borttagen (tomma stolsrader). 2D-fotgängarna är borta (art runda 2).
