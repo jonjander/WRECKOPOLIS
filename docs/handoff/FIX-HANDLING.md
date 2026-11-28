@@ -15,7 +15,9 @@ Files: `src/vehicle/Car.js`, `src/vehicle/devscene.js` (measurement dynos), `src
   pallets, hay, tyres, tyre walls, gnomes, balls, trees/palms, planters. **Heavy (normal two-way physics):** dumpster 380,
   jersey barrier 500, wreck 800, junk cars 950, forklift 1200, static walls/buildings, other cars.
 - Light props get a small extra lift + spin on the first car hit so they fly up and away instead of wedging under a bumper.
-  `prop:hit` / `prop:broken` (score, nitro, sounds, FX) are unchanged — impulses on the prop are still reported.
+  `prop:hit` / `prop:broken` (score, nitro, sounds, FX) still fire. Rapier's contact-force events are unreliable for
+  dominance contacts, so each local car also runs a swept-body shape query against props every step (`Car._sweepCb` →
+  `PropSystem.carHit(p, car)`). The first smack is rated at m·v·0.6, so breakables break as they did before.
 - `Car.js`: contacts with light props and debris are no longer impacts/scrapes (no damage, no crash yaw-kick, no sparks);
   instead `_propThud` applies a tiny speed loss **along the velocity** once per prop (`PROP_THUD`: ~2 % for a 110 kg lamp
   post, ~0.1 % for a cone, cap 6 %/step) so smashing stuff still has a little weight.
@@ -51,18 +53,26 @@ clean coast; coast noise from gear changes is about ±2 km/h.
 
 | obstacle | speed loss before → after | heading change avg / max, before → after | sideways drift before → after |
 |---|---|---|---|
-| fence line (2 wood fences) | 2.3 → 2.7 km/h | 0 / 0° → 0 / 0° | 0 → 0 m |
-| cone row (5 cones) | 8.1 → 0.6 km/h | 1.6 / 3.1° → 0 / 0° | 0.27 → 0 m |
-| 3 barrels | **25.9 → 1.4 km/h** | **12.7 / 48.1° → 0 / 0°** | 0.83 → 0 m |
-| lamp post, 0.7 m off-centre | 2.7 → 0.7 km/h | 0.4 / 0.6° → 0 / 0° | 1.25 → 0 m |
-| hydrant + mailbox | 5.5 → 1.1 km/h | 1.3 / 2.4° → 0 / 0° | 0.28 → 0 m |
-| bench + trash can | 2.6 → 0.6 km/h | 0.3 / 1.2° → 0 / 0° | 0.36 → 0 m |
-| tyres + crate + pallets | 5.7 → 1.6 km/h | 0.7 / 1.9° → 0 / 0° | 0.22 → 0 m |
-| fruit stand | 3.5 → 6.1 km/h (gear noise) | 0.1 / 0.3° → 0 / 0° | 0.12 → 0 m |
-| concrete planter (260 kg) | 14.2 → 4.1 km/h | 2.8 / 4.1° → 0 / 0° | 1.14 → 0 m |
+| fence line (2 wood fences) | 2.3 → 0.7 km/h | 0 / 0° → 0 / 0° | 0 → 0 m |
+| cone row (5 cones) | 7.5–8.1 → 0.7 km/h | 1.6–2.5 / 3.1–9.9° → 0 / 0° | 0.27–0.44 → 0 m |
+| 3 barrels | **17–26 → 2.0 km/h** | **11.5–12.7 / 48–66° → 0 / 0°** | 0.8–1.7 → 0 m |
+| lamp post, 0.7 m off-centre | 2.7–3.3 → 2.1 km/h | 0.4–0.9 / 0.6–1.6° → 0 / 0° | 1.25–1.96 → 0 m |
+| hydrant + mailbox | 5.5 → 1.2 km/h | 1.3–1.4 / 2.4–2.6° → 0 / 0° | 0.28–0.37 → 0 m |
+| bench + trash can | 2.6 → 0.5 km/h | 0.3–0.5 / 1.2–1.8° → 0 / 0° | 0.36–0.49 → 0 m |
+| tyres + crate + pallets | 5.7 → 1.1 km/h | 0.6–0.7 / 1.3–1.9° → 0 / 0° | 0.22–0.30 → 0 m |
+| fruit stand | 3.4–3.5 → 0.8 km/h | 0.1–0.2 / 0.3–0.5° → 0 / 0° | 0.12–0.20 → 0 m |
+| concrete planter (260 kg) | 14.2 → 3.3 km/h | 2.8–3.4 / 4.1–4.5° → 0 / 0° | 1.14–1.53 → 0 m |
 
-After the fix every car finished at 100 % health, and all the props still flew or broke. (In the "before" run, 3 of the 16
-lanes hit a dev-ground wall and gave no data; the lanes were moved afterwards.)
+"Before" ranges come from two `--propsTwoWay` runs.
+
+Prop events, final build vs two-way: `prop:broken` 87 vs 85, and every breakable prop broke (16/16 fences, 8/8 hydrants,
+mailboxes, benches, tyres, crates, pallets, stands and planters). Every car finished at 100 % health.
+
+An intermediate build relied on Rapier's contact-force events alone. Those miss many dominance contacts, so only 52 props
+broke. The fix is a swept-body query: each step, every local car above 4 m/s runs one `intersectionsWithShape` box query
+over the body, 0.8 m longer in the direction of travel, against props. A light prop in the path goes through
+`PropSystem.carHit` (pop, `prop:hit`, break when m·v·0.6 > brk) and the car's thud. Vehicle cost stays 0.33–0.50 ms per
+step for 16 cars.
 
 **Keyboard step steer, holding speed** (`--dyno=turn`; full keyboard input through the input.js ramp). Averages over 8 cars.
 t20 is the time to 20° of heading change. R is the radius over 1.5–3 s.
@@ -95,8 +105,22 @@ t20 is the time to 20° of heading change. R is the radius over 1.5–3 s.
 | car wreck (force 24) at 0 m | ≈15 m + tumble → 1.94 m | 4.5 m/s | none | 45 % (cap) → 1.45 % |
 | car wreck at 6 m | ≈4 m → 1.94 m | 4.5 m/s | none | 22.5 % → 0.45 % |
 
-**AI, 12-car quick races, 40 s per circuit** (one instance at a time, muted): see the AI section below.
-Vehicle cost was 0.42–0.50 ms per step for 12 cars, at 60 FPS.
+**AI, 12-car quick races, 40 s per circuit** (`--quick=race --autodrive --ai=11 --stats`, one instance at a time, muted).
+AI code is unchanged; its learned steering gain and yaw trim absorb the quicker car. Counters at t = 30 s:
+
+| track | stuck | resets | wall hits | car hits | blasts | wrecks |
+|---|---|---|---|---|---|---|
+| downtown | 0 | 0 | 7 | 2 | 0 | 0 |
+| suburbs | 1 | 2 (1 no-progress after a pile-up, 1 hauler flip) | 18 | 20 | 22 | 0 |
+| docks | 0 | 0 | 37 | 19 | 1 | 0 |
+| boardwalk | 1 | 2 (1 hauler flip, 1 no-progress) | 19 | 13 | 5 | 0 |
+
+These are within the POLISH-FEEL full-race ranges (0–7 resets per race on these circuits). A full lap takes more than
+40 s, so lap completion itself was not observed in these short runs. No console errors in any run. FPS was 59–60, and
+vehicle cost was 0.42–0.57 ms per step for 12 cars.
+
+**Keyboard** (`--kbdSteer`, vandal on suburbs, PWM taps; note that Mode.js still uses the old smoothing rates): 0 resets,
+0 spins and 4 wall taps in 30 s.
 
 ## How to test
 ```

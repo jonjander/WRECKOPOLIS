@@ -547,6 +547,11 @@ function setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log }
     }));
   }
   let reported = false, T = 0;
+  const propEv = { hit: 0, broken: 0, kinds: {} };
+  const offs = [
+    bus.on('prop:hit', (e) => { if (e.car) propEv.hit++; }),
+    bus.on('prop:broken', (e) => { if (e.car) { propEv.broken++; propEv.kinds[e.kind] = (propEv.kinds[e.kind] || 0) + 1; } }),
+  ];
   const speedCtl = (c, vT) => {
     const v = c.speed;
     c.controls.throttle = v < vT - 1.5 ? 1 : Math.max(0, Math.min(1, 0.35 + (vT - v) * 0.4));
@@ -608,6 +613,7 @@ function setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log }
         const all = entries.flatMap((e) => { const b = e.res.find((r) => r.name === 'clean')?.dv || 0; return e.res.filter((r) => r.name !== 'clean').map((r) => ({ ...r, dv: r.dv - b })); });
         const by = {};
         for (const r of all) { const s = by[r.name] || (by[r.name] = { n: 0, dv: 0, dh: 0, dhMax: 0, dl: 0 }); s.n++; s.dv += r.dv; s.dh += r.dh; s.dhMax = Math.max(s.dhMax, r.dh); s.dl += Math.abs(r.dl); }
+        log(`PROPS events: prop:hit=${propEv.hit} prop:broken=${propEv.broken} (${Object.entries(propEv.kinds).map(([k, n]) => k + ':' + n).join(' ')})`);
         for (const [n, s] of Object.entries(by)) log(`PROPS-AVG ${n.padEnd(12)} dv=${(s.dv / s.n).toFixed(1)}km/h heading avg=${(s.dh / s.n).toFixed(1)}° max=${s.dhMax.toFixed(1)}° lat=${(s.dl / s.n).toFixed(2)}m`);
       } else {
         for (const e of entries) {
@@ -628,6 +634,6 @@ function setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log }
     step,
     post(dt) { try { props?.fixedUpdate(dt); } catch (e) { console.error(e); } },
     update(dt) { try { props?.update(dt, ctx.camera); } catch (e) { console.error(e); } },
-    dispose() { try { props?.dispose(); } catch {} scene.remove(group); },
+    dispose() { for (const off of offs) off(); try { props?.dispose(); } catch {} scene.remove(group); },
   };
 }

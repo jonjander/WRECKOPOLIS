@@ -290,7 +290,7 @@ export class PropSystem {
     const c = physics.world.createCollider(cd, body);
     physics.register(c, { kind: 'prop', ref: p, material: t.mat });
     body.sleep();
-    p.body = body; p.collider = c;
+    p.body = body; p.collider = c; p.sys = this;
     this.colliderToProp.set(c.handle, p);
   }
 
@@ -302,12 +302,32 @@ export class PropSystem {
     const impulse = evt.force / 60;
     const car = other && other.kind === 'car' ? other.ref : null;
     if (!p.awake) this._activate(p);
+    if (car) { this._carSmack(p, car, impulse); return; }
+    let eff = impulse * (other && other.kind === 'static' ? (this.time < 3 ? 0 : 0.4) : (this.time < 3 ? 0.2 : 0.9));
+    if (eff > p.type.brk && !p.queued) {
+      p.queued = true;
+      this.pendingBreaks.push({ p, car: p.hitBy, impulse: eff, carBody: null });
+    }
+  }
+
+  /** Car.js swept-body query found light prop `p` in the car's path. Rapier's contact-force events miss many dominance
+   *  contacts, so this is the reliable trigger for knock/score/break on light props (same path as a contact event). */
+  carHit(p, car) {
+    if (!p || p.broken || !p.body || !p.light || p.popped) return;
+    if (!p.awake) this._activate(p);
+    this._carSmack(p, car, 0);
+  }
+
+  _carSmack(p, car, impulse) {
     // light prop smacked by a car: a little extra lift + spin so it flies up and away instead of getting wedged under the
     // bumper (the car itself is unaffected: dominance, see LIGHT_PROP_MAX)
-    if (car && p.light && !p.popped && p.body) {
+    if (p.light && !p.popped && p.body) {
       const cv = car.velocity, sp = cv ? Math.hypot(cv.x, cv.z) : 0;
       if (sp > 4) {
         p.popped = true;
+        // the solver may spread a dominance contact over several steps (nose rides over it): rate the first smack by
+        // what a solid hit at this speed delivers (m·Δv), so light props still break reliably (score / nitro / debris)
+        impulse = Math.max(impulse, p.type.mass * sp * 0.6);
         const m = p.type.mass, k = Math.min(1, sp / 30);
         try {
           p.body.applyImpulse({ x: cv.x * 0.12 * m, y: (1.5 + sp * 0.16) * m * (p.type.tall ? 0.5 : 1), z: cv.z * 0.12 * m }, true);
@@ -316,7 +336,7 @@ export class PropSystem {
         } catch { /* body gone */ }
       }
     }
-    if (car && this.time - p.lastHit > 0.35 && impulse > 15) {
+    if (this.time - p.lastHit > 0.35 && impulse > 15 && p.body) {
       p.lastHit = this.time;
       const first = !p.knocked;
       p.knocked = true;
@@ -324,11 +344,9 @@ export class PropSystem {
       const t = p.body.translation();
       bus.emit('prop:hit', { prop: p, car, point: new THREE.Vector3(t.x, t.y, t.z), impulse, material: p.type.mat, kind: p.kind, value: first ? Math.round(p.type.score * 0.3) : 0, nitro: first ? p.type.nitro * 0.3 : 0 });
     }
-    let eff = impulse;
-    if (!car) eff *= other && other.kind === 'static' ? (this.time < 3 ? 0 : 0.4) : (this.time < 3 ? 0.2 : 0.9);
-    if (eff > p.type.brk && !p.queued) {
+    if (impulse > p.type.brk && !p.queued) {
       p.queued = true;
-      this.pendingBreaks.push({ p, car: car || p.hitBy, impulse: eff, carBody: car ? car.body : null });
+      this.pendingBreaks.push({ p, car, impulse, carBody: car.body });
     }
   }
 

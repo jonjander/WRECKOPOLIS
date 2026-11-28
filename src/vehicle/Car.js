@@ -61,6 +61,7 @@ const BLAST_MAX_LIFT = 2.0;        // m: an explosion lifts a car at most this h
 const BLAST_MAX_SHOVE = 4.5;       // m/s: max horizontal Δv from a blast
 const BLAST_DAMAGE_FRACTION = 0.02; // blast damage = 2 % of the old curve (owner request)
 const BLAST_RAY_GROUPS = groups(G.WHEELRAY, G.STATIC);
+const SWEEP_GROUPS = groups(G.CAR, G.PROP);
 // wheels ride on static geometry AND on other cars (cars can climb/land on each other); our car colliders opt in to wheel rays
 const WHEEL_GROUPS = groups(G.WHEELRAY, G.STATIC | G.PROP | G.CAR);
 const CAR_GROUPS = groups(G.CAR, G.STATIC | G.CAR | G.PROP | G.RAGDOLL | G.TRIGGER | G.WHEELRAY);
@@ -215,6 +216,17 @@ export class Car {
       .setTranslation(0, bodyBottom + lowerH + cabH / 2, cab.z)) : null;
     this._myHandles = [this.collider.handle, this.cabinCollider ? this.cabinCollider.handle : -1];
     this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    // swept-body query for light props (FIX-HANDLING): a box over the whole body, 0.8 m longer to cover one step of travel.
+    // Rapier's contact-force events miss many dominance contacts, so this is what reliably knocks/breaks/scores light props.
+    this._sweepY = bodyBottom + this.halfExtents.y;
+    this._sweepShape = new RAPIER.Cuboid(this.halfExtents.x + 0.08, this.halfExtents.y, this.halfExtents.z + 0.4);
+    this._sweepPos = { x: 0, y: 0, z: 0 };
+    this._sweepCb = (col) => {
+      const ud = this.ctx.physics.userData.get(col.handle);
+      const p = ud && ud.kind === 'prop' ? ud.ref : null;
+      if (p && p.light && !p.popped && p.sys) { p.sys.carHit(p, this); this._propThud(p); }
+      return true;
+    };
 
     // ---- wheels ----
     const hw = d.track / 2, hl = d.wheelbase / 2;
@@ -421,6 +433,12 @@ export class Car {
     const imp = this._imp.set(0, 0, 0), tq = this._tq.set(0, 0, 0);
     // velocity history (for pre-impact velocity used by ejection)
     this._velHist[this._velHistI].copy(vel); this._velHistI = (this._velHistI + 1) % this._velHist.length;
+    // light props in our path this step (box shifted 0.4 m toward the direction of travel)
+    if (speedAbs > 4) {
+      const s = speed >= 0 ? 0.4 : -0.4, sp = this._sweepPos, sy = this._sweepY;
+      sp.x = this._pos.x + up.x * sy + fwd.x * s; sp.y = this._pos.y + up.y * sy + fwd.y * s; sp.z = this._pos.z + up.z * sy + fwd.z * s;
+      try { this.ctx.physics.world.intersectionsWithShape(sp, this._q, this._sweepShape, this._sweepCb, undefined, SWEEP_GROUPS, undefined, b); } catch { /* query unsupported */ }
+    }
 
     // ---------------- controls / gear selection ----------------
     const c = this.controls, alive = !this.wrecked;
