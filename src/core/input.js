@@ -34,6 +34,19 @@ const KEYMAP = {
 };
 
 // Standard gamepad button indices
+// Keyboard steering ramp (1/s exponential rates): press toward a side, reverse through centre, release to centre.
+// Shared with the vehicle dev dyno (src/vehicle/devscene.js --dyno=turn). FIX-HANDLING: quicker turn-in than the old
+// 4.5 / 9 / 7 (90 % lock after 0.33 s instead of 0.51 s) without making a tap twitchy.
+export const KBD_STEER_RATES = { press: 7, reverse: 11, release: 8 };
+/** One step of the keyboard steering smoother: returns the new smoothed value (-1..1). */
+export function smoothKeySteer(cur, target, dt) {
+  const R = KBD_STEER_RATES;
+  const rate = target === 0 ? R.release : (Math.sign(target) !== Math.sign(cur) ? R.reverse : R.press);
+  let v = cur + (target - cur) * Math.min(1, rate * dt);
+  if (Math.abs(v) < 0.001) v = 0;
+  return v;
+}
+
 const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, BACK: 8, START: 9, LS: 10, RS: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 };
 const PADMAP = {
   nitro: [PAD.A], handbrake: [PAD.X], lookBack: [PAD.B], reset: [PAD.Y], eject: [PAD.RB],
@@ -124,10 +137,7 @@ class Input {
     // keyboard steering is smoothed so it is not twitchy; pad is direct
     const keySteer = (k('right') ? 1 : 0) - (k('left') ? 1 : 0);
     if (keySteer !== 0 || Math.abs(p.lx) < 0.01) {
-      const target = keySteer;
-      const rate = target === 0 ? 7 : (Math.sign(target) !== Math.sign(this._steerSmooth) ? 9 : 4.5);
-      this._steerSmooth += (target - this._steerSmooth) * Math.min(1, rate * dt);
-      if (Math.abs(this._steerSmooth) < 0.001) this._steerSmooth = 0;
+      this._steerSmooth = smoothKeySteer(this._steerSmooth, keySteer, dt);
     } else {
       this._steerSmooth = p.lx;
     }

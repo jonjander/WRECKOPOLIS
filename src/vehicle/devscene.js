@@ -9,12 +9,22 @@
 // --booms[=sec] periodic explosions beside the autopilot car; --closeup[=side|front|chase] trackside camera; --stack car-on-car;
 // --dyno[=nitro|brake|slalom] all 8 cars on a 3 km strip (0-100, top speed, braking, high-speed lane-change stability).
 // --stats logs vehicle telemetry every 0.5 s.  --dev-car-all spawns one of every car in a row (handling comparison).
+// Handling measurements (FIX-HANDLING), all 8 cars at once, one line per car in the log:
+//   --dyno=turn [--turnV=60,100,150]  hold speed, then a keyboard step steer (through input.js smoothing): time to 20° of
+//                                     heading, yaw rate after 1 s, steady radius, max slide angle, spins
+//   --dyno=nitroturn [--turnV=100]    same, but full throttle + nitro through the turn (stability / steerability on boost)
+//   --dyno=props                      100 km/h coast (no steering) through fence line / cone row / barrels / lamp post /
+//                                     hydrant+mailbox / bench+trash / tyres+crate+pallets / fruit stand / planter; speed loss
+//                                     (net of a clean coast) and heading/lateral deviation per zone. --propsTwoWay = old physics
+//   --kbdOld                          old keyboard steering rates (4.5 / 9 / 7) for before/after comparisons
 import * as THREE from 'three';
 import { createEnvironment } from '../world/environment.js';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { Car } from './Car.js';
 import { CAR_SPECS, getSpec, CAR_COLORS } from './specs.js';
 import { bus } from '../core/events.js';
+import { smoothKeySteer, KBD_STEER_RATES } from '../core/input.js';
+import { PropSystem } from '../world/props.js';
 
 const yawQ = (yaw) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
 
@@ -199,7 +209,9 @@ export async function run(ctx, args) {
   // --dyno: every car on a 3 km asphalt strip, full throttle in a straight line (or --dyno=nitro); logs 0-100 time,
   // speeds at 5/10/20 s and top speed for each — balance check that all 8 cars are distinct and viable.
   const dyno = [];
-  if (args.dyno) {
+  const hd = setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log: (...a) => console.log('[veh]', ...a) });
+  if (hd) local = hd.local;
+  if (args.dyno && !hd) {
     physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(70, 0.5, 1600).setTranslation(0, -0.5, 1300).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
       { kind: 'static', material: 'concrete', surface: 'asphalt' });
     const strip = new THREE.Mesh(track(new THREE.PlaneGeometry(140, 3200)), padMat);
@@ -385,7 +397,8 @@ export async function run(ctx, args) {
   return {
     def: { kind: 'dev' }, cars, ais: new Map(), localCar: local, localFinished: false, track: null,
     fixedUpdate(dt) {
-      if (dyno.length) dynoStep(dt);
+      if (hd) hd.step(dt);
+      else if (dyno.length) dynoStep(dt);
       else if (auto.on) autopilot(dt);
       else {
         const inp = ctx.input.getDriveInput(dt);
@@ -407,9 +420,10 @@ export async function run(ctx, args) {
       }
       for (const car of cars.values()) car.fixedUpdate(dt);
     },
-    postPhysics(dt) { for (const car of cars.values()) car.postPhysics(dt); },
+    postPhysics(dt) { for (const car of cars.values()) car.postPhysics(dt); if (hd) hd.post(dt); },
     update(dt, alpha) {
       for (const car of cars.values()) car.update(dt, alpha);
+      if (hd) hd.update(dt);
       syncProps();
       env.update(dt, ctx.camera);
       if (args.stats) {
@@ -433,9 +447,187 @@ export async function run(ctx, args) {
       for (const off of subs) off();
       for (const c of cars.values()) { try { ctx.audio.detachCar?.(c); } catch {} try { ctx.fx.detachCar?.(c); } catch {} c.dispose(); }
       cars.clear();
+      if (hd) hd.dispose();
       scene.remove(group);
       for (const d of disposables) d.dispose?.();
       env.dispose();
     },
+  };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// Handling dyno (FIX-HANDLING): --dyno=turn | nitroturn | props. Returns null for other modes.
+function setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log }) {
+  const mode = args.dyno;
+  if (mode !== 'turn' && mode !== 'nitroturn' && mode !== 'props' && mode !== 'blast') return null;
+  const { physics, scene } = ctx;
+  if (args.kbdOld) Object.assign(KBD_STEER_RATES, { press: 4.5, reverse: 9, release: 7 });
+  // huge flat asphalt slab
+  physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(1500, 0.5, 2000).setTranslation(0, -0.5, 1500).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
+    { kind: 'static', material: 'concrete', surface: 'asphalt' });
+  for (const p of parked) { cars.delete(p.id); p.dispose(); }
+  parked.length = 0;
+  cars.delete(local.id); local.dispose();
+  const entries = [];
+  const D = 180 / Math.PI;
+  const headOf = (c) => Math.atan2(c.forward.x, c.forward.z);
+  const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  let props = null;
+  const group = new THREE.Group(); scene.add(group);
+  // two zone sets (each car class runs both, in separate lanes) so a run fits in ~25 s; zone k sits at z = 330 + k * 90
+  const ZA = [
+    { name: 'clean', items: [] },
+    { name: 'fence', items: [['woodfence', -1.5, 0], ['woodfence', 1.5, 0]] },
+    { name: 'cones', items: [['cone', 0.3, 0], ['cone', -0.3, 4], ['cone', 0.3, 8], ['cone', -0.3, 12], ['cone', 0.3, 16]] },
+    { name: 'barrels', items: [['barrel', -0.6, 0], ['barrel', 0.6, 1.5], ['barrel_y', 0, 3]] },
+    { name: 'lamp(off-c)', items: [['lamp', 0.7, 0]] },
+  ];
+  const ZB = [
+    { name: 'clean', items: [] },
+    { name: 'hydr+mail', items: [['hydrant', -0.6, 0], ['mailbox', 0.8, 4]] },
+    { name: 'bench+trash', items: [['bench', 0, 0], ['trash', 1.2, 3]] },
+    { name: 'tyre+crate', items: [['tires', -0.5, 0], ['crate', 0.7, 2], ['pallets', 0, 5]] },
+    { name: 'stand', items: [['stand', 0, 0]] },
+    { name: 'planter', items: [['planter', 0.5, 0]] },
+  ];
+  for (const zs of [ZA, ZB]) zs.forEach((zn, k) => { zn.z = 330 + k * 90; });
+  if (mode === 'blast') {
+    // parked vandals, one explosion each at t = 2 s: barrel force 14 / car-wreck force 24 at 0 / 2 / 4 / 6 m
+    const cfg = [[0, 14], [2, 14], [4, 14], [6, 14], [0, 24], [2, 24], [4, 24], [6, 24]];
+    cfg.forEach(([d, f], i) => {
+      const x = -300 + i * 80;
+      const car = new Car({ ctx, spec: getSpec(args.car || 'vandal'), id: 'bd' + i, name: 'blast' + i, color: CAR_COLORS[i % CAR_COLORS.length], position: new THREE.Vector3(x, 0.8, 100), quaternion: yawQ(0), isLocal: true });
+      cars.set(car.id, car);
+      entries.push({ car, d, f, done: false, rise: 0, upMin: 1, hv: 0 });
+    });
+    let t = 0, rep = false;
+    return {
+      local: entries[0].car,
+      step(dt) {
+        t += dt;
+        for (const e of entries) {
+          const c = e.car; c.controls.throttle = 0; c.controls.brake = 0; c.controls.steer = 0; c.controls.handbrake = true;
+          if (!e.done && t > 2) {
+            e.done = true; e.y0 = c.position.y; e.h0 = c.health;
+            bus.emit('explosion', { position: new THREE.Vector3(c.position.x + e.d, 0.45, c.position.z), radius: 10, force: e.f, source: null });
+          }
+          if (e.done) {
+            e.rise = Math.max(e.rise, c.position.y - e.y0);
+            e.upMin = Math.min(e.upMin, new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion).y);
+            e.hv = Math.max(e.hv, Math.hypot(c.velocity.x, c.velocity.z));
+          }
+        }
+        if (!rep && t > 8) {
+          rep = true;
+          for (const e of entries) log(`BLAST force=${e.f} dist=${e.d}m rise=${e.rise.toFixed(2)}m shove=${e.hv.toFixed(1)}m/s minUp=${e.upMin.toFixed(2)} dmg=${((e.h0 - e.car.health) * 100).toFixed(2)}%${e.car.wrecked ? ' WRECKED' : ''}`);
+        }
+      },
+      post() {}, update() {}, dispose() { scene.remove(group); },
+    };
+  }
+  if (mode === 'props') {
+    props = new PropSystem({ scene, physics, debris: ctx.debris, quality: ctx.quality || 'high', camera: ctx.camera });
+    const lanes = [];
+    CAR_SPECS.forEach((s, i) => { lanes.push({ s, i, zs: ZA, x: -290 + i * 24 }); lanes.push({ s, i, zs: ZB, x: 20 + i * 24 }); });
+    for (const L of lanes) for (const zn of L.zs) for (const [k, dx, dz] of zn.items) props.add(k, L.x + dx, 0, zn.z + dz, 0);
+    props.finalize(group);
+    lanes.forEach((L, j) => {
+      const car = new Car({ ctx, spec: L.s, id: 'pd' + j, name: L.s.id, color: CAR_COLORS[L.i % CAR_COLORS.length], position: new THREE.Vector3(L.x, 0.8, 120), quaternion: yawQ(0), isLocal: true });
+      cars.set(car.id, car);
+      entries.push({ car, x: L.x, zs: L.zs, vT: 100 / 3.6, zi: 0, res: [], t: 0 });
+    });
+  } else {
+    const speeds = (typeof args.turnV === 'string' || typeof args.turnV === 'number' ? String(args.turnV) : (mode === 'nitroturn' ? '100' : '60,100,150')).split(',').map(Number);
+    let k = 0;
+    speeds.forEach((v) => CAR_SPECS.forEach((s, i) => {
+      const x = -1300 + k++ * 110;
+      const car = new Car({ ctx, spec: s, id: 'td' + k, name: s.id, color: CAR_COLORS[i % CAR_COLORS.length], position: new THREE.Vector3(x, 0.8, 100), quaternion: yawQ(0), isLocal: true });
+      cars.set(car.id, car);
+      entries.push({ car, x, vT: v / 3.6, vKmh: v, phase: 'accel', t: 0, hold: 0, sm: 0 });
+    }));
+  }
+  let reported = false, T = 0;
+  const speedCtl = (c, vT) => {
+    const v = c.speed;
+    c.controls.throttle = v < vT - 1.5 ? 1 : Math.max(0, Math.min(1, 0.35 + (vT - v) * 0.4));
+    c.controls.brake = v > vT + 3 ? 0.6 : 0;
+  };
+  const laneKeep = (c, x) => THREE.MathUtils.clamp(headOf(c) * 3 + (c.position.x - x) * 0.05, -1, 1);
+  const step = (dt) => {
+    T += dt;
+    for (const e of entries) {
+      const c = e.car, k = c.controls;
+      e.t += dt; k.handbrake = false; k.nitro = false;
+      if (mode === 'props') {
+        const zn = e.zs[e.zi];
+        const z = c.position.z;
+        if (!zn) { k.throttle = 0; k.brake = 1; k.steer = 0; continue; }
+        if (z < zn.z - 25) { speedCtl(c, e.vT); k.steer = laneKeep(c, e.x); continue; }
+        // in the zone: coast straight, no steering
+        k.throttle = 0; k.brake = 0; k.steer = 0;
+        if (!e.cur) e.cur = { v0: c.speedKmh, h0: headOf(c), x0: c.position.x, maxH: 0, maxR: 0 };
+        e.cur.maxH = Math.max(e.cur.maxH, Math.abs(wrap(headOf(c) - e.cur.h0)));
+        e.cur.maxR = Math.max(e.cur.maxR, Math.abs(c.angularVelocity.y));
+        if (z > zn.z + 30) {
+          e.res.push({ name: zn.name, dv: e.cur.v0 - c.speedKmh, dh: e.cur.maxH * D, dl: c.position.x - e.cur.x0, r: e.cur.maxR * D });
+          e.cur = null; e.zi++;
+        }
+        continue;
+      }
+      // turn tests
+      if (e.phase === 'accel') {
+        speedCtl(c, e.vT); k.steer = laneKeep(c, e.x);
+        if (Math.abs(c.speed - e.vT) < 0.5) e.hold += dt; else e.hold = 0;
+        if (e.hold > 1.2 || e.t > 27) { e.phase = 'turn'; e.t0 = e.t; e.h0 = headOf(c); e.prevH = e.h0; e.dh = 0; e.v0 = c.speedKmh; e.maxB = 0; e.rs = 0; e.vs = 0; e.n = 0; e.sm = 0; if (mode === 'nitroturn') c.nitro = 1; }
+        continue;
+      }
+      if (e.phase === 'turn') {
+        const tt = e.t - e.t0;
+        e.sm = smoothKeySteer(e.sm, 1, dt);
+        k.steer = e.sm;
+        if (mode === 'nitroturn') { k.throttle = 1; k.brake = 0; k.nitro = true; } else speedCtl(c, e.vT);
+        const h = headOf(c); e.dh += wrap(h - e.prevH); e.prevH = h;
+        if (!e.t20 && Math.abs(e.dh) >= 20 / D) e.t20 = tt;
+        if (!e.r1 && tt >= 1) e.r1 = Math.abs(c.angularVelocity.y);
+        e.maxB = Math.max(e.maxB, Math.abs(c.driftAngle));
+        if (tt >= 1.5 && tt < 3) { e.rs += Math.abs(c.angularVelocity.y); e.vs += Math.abs(c.speed); e.n++; }
+        if (Math.abs(c.driftAngle) > 1.2) e.spun = true;
+        if (tt >= 3) { e.phase = 'done'; e.vEnd = c.speedKmh; e.upMin = Math.min(e.upMin ?? 1, new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion).y); }
+        continue;
+      }
+      k.throttle = 0; k.brake = 1; k.steer = 0;
+    }
+    if (!reported && (entries.every((e) => (mode === 'props' ? e.zi >= e.zs.length : e.phase === 'done')) || T > 31)) {
+      reported = true;
+      if (mode === 'props') {
+        for (const e of entries) {
+          const clean = e.res.find((r) => r.name === 'clean');
+          const base = clean ? clean.dv : 0;
+          log(`PROPS ${e.car.spec.id.padEnd(9)} coast-base=${base.toFixed(1)}km/h ` + e.res.filter((r) => r.name !== 'clean').map((r) => `${r.name}: dv=${(r.dv - base).toFixed(1)} dh=${r.dh.toFixed(1)}° lat=${r.dl.toFixed(2)}m`).join(' | ') + ` hp=${(e.car.health * 100).toFixed(0)}`);
+        }
+        const all = entries.flatMap((e) => { const b = e.res.find((r) => r.name === 'clean')?.dv || 0; return e.res.filter((r) => r.name !== 'clean').map((r) => ({ ...r, dv: r.dv - b })); });
+        const by = {};
+        for (const r of all) { const s = by[r.name] || (by[r.name] = { n: 0, dv: 0, dh: 0, dhMax: 0, dl: 0 }); s.n++; s.dv += r.dv; s.dh += r.dh; s.dhMax = Math.max(s.dhMax, r.dh); s.dl += Math.abs(r.dl); }
+        for (const [n, s] of Object.entries(by)) log(`PROPS-AVG ${n.padEnd(12)} dv=${(s.dv / s.n).toFixed(1)}km/h heading avg=${(s.dh / s.n).toFixed(1)}° max=${s.dhMax.toFixed(1)}° lat=${(s.dl / s.n).toFixed(2)}m`);
+      } else {
+        for (const e of entries) {
+          const r = e.n ? e.rs / e.n : 0, v = e.n ? e.vs / e.n : 0;
+          log(`${mode.toUpperCase()} ${e.car.spec.id.padEnd(9)} @${e.vKmh} v0=${(e.v0 || 0).toFixed(0)} t20=${e.t20 ? e.t20.toFixed(2) + 's' : '--'} r1=${((e.r1 || 0) * D).toFixed(0)}deg/s R=${r > 0.01 ? (v / r).toFixed(0) : '--'}m maxSlide=${(e.maxB * D).toFixed(0)}deg vEnd=${(e.vEnd || 0).toFixed(0)}${e.spun ? ' SPUN' : ''} hp=${(e.car.health * 100).toFixed(0)}`);
+        }
+        const sp = [...new Set(entries.map((e) => e.vKmh))];
+        for (const s of sp) {
+          const es = entries.filter((e) => e.vKmh === s);
+          const avg = (f) => es.reduce((a, e) => a + f(e), 0) / es.length;
+          log(`${mode.toUpperCase()}-AVG @${s}: t20=${avg((e) => e.t20 || 3).toFixed(2)}s r1=${avg((e) => (e.r1 || 0) * D).toFixed(0)}deg/s R=${avg((e) => (e.n ? (e.vs / e.n) / Math.max(0.01, e.rs / e.n) : 0)).toFixed(0)}m maxSlide=${avg((e) => e.maxB * D).toFixed(0)}deg spins=${es.filter((e) => e.spun).length}`);
+        }
+      }
+    }
+  };
+  return {
+    local: entries[0].car,
+    step,
+    post(dt) { try { props?.fixedUpdate(dt); } catch (e) { console.error(e); } },
+    update(dt) { try { props?.update(dt, ctx.camera); } catch (e) { console.error(e); } },
+    dispose() { try { props?.dispose(); } catch {} scene.remove(group); },
   };
 }

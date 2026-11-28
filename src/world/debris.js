@@ -59,7 +59,9 @@ export class DebrisSystem {
       const pos = position || object.getWorldPosition(new THREE.Vector3());
       const quat = quaternion || object.getWorldQuaternion(new THREE.Quaternion());
       const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, pos.y, pos.z).setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w })
-        .setLinearDamping(0.05).setAngularDamping(0.3);
+        .setLinearDamping(0.05).setAngularDamping(0.3)
+        // one-way contacts (FIX-HANDLING): loose car parts never shove cars (-1, like light props); cosmetic debris yields to props (-2)
+        .setDominanceGroup(collide === 'prop' ? -1 : -2);
       if (velocity) bd.setLinvel(velocity.x, velocity.y, velocity.z);
       if (angularVelocity) bd.setAngvel({ x: angularVelocity.x, y: angularVelocity.y, z: angularVelocity.z });
       const body = physics.world.createRigidBody(bd);
@@ -86,7 +88,8 @@ export class DebrisSystem {
       const b = this.boxes[idx];
       const hx = halfExtents ? halfExtents.x : size[0] / 2, hy = halfExtents ? halfExtents.y : size[1] / 2, hz = halfExtents ? halfExtents.z : size[2] / 2;
       b.hx = Math.max(0.02, hx); b.hy = Math.max(0.02, hy); b.hz = Math.max(0.02, hz);
-      const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(position.x, position.y, position.z).setLinearDamping(0.08).setAngularDamping(0.25);
+      const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(position.x, position.y, position.z).setLinearDamping(0.08).setAngularDamping(0.25)
+        .setDominanceGroup(-2); // cosmetic: yields to props (FIX-HANDLING one-way contacts)
       if (quaternion) bd.setRotation({ x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w });
       if (velocity) bd.setLinvel(velocity.x, velocity.y, velocity.z);
       if (angularVelocity) bd.setAngvel({ x: angularVelocity.x, y: angularVelocity.y, z: angularVelocity.z });
