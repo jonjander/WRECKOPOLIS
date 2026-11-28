@@ -62,6 +62,9 @@ export class MainScreen extends Screen {
       <div class="wk-logo-sub"><span class="wk-tag">DEMOLITION DERBY RACING</span><span class="ver">v${escapeHtml(GAME_VERSION)}</span></div>`;
     el.appendChild(logo);
     const tl = h('div', 'wk-tagline'); tl.textContent = ui.tagline; el.appendChild(tl);
+    // first boot: TV-broadcast style intro (logo slam + flash + "ON AIR" lower third)
+    this.intro = !ui._introShown; ui._introShown = true;
+    if (this.intro) { el.classList.add('intro'); el.appendChild(h('div', 'wk-flash')); }
     const m = h('div', 'wk-main-menu');
     this.menu = new Menu(ui, [
       { label: 'QUICK RACE', cls: 'big', desc: 'One event. Zero mercy. Pick a track and go.', action: () => ui.show('quickrace', { kind: ui.lastQuick?.kind && ui.lastQuick.kind !== 'stunt' ? ui.lastQuick.kind : 'race' }) },
@@ -77,7 +80,13 @@ export class MainScreen extends Screen {
     this.l3 = h('div', 'wk-l3 wk-hide', '<div class="ps"></div><div class="tx"><div class="nm"></div><div class="cr"></div></div>');
     this.l3Ps = this.l3.querySelector('.ps'); this.l3Nm = this.l3.querySelector('.nm'); this.l3Cr = this.l3.querySelector('.cr');
     el.appendChild(this.l3);
-    this.subs.on('camera:shot', (e = {}) => this.lowerThird(e.target));
+    this.subs.on('camera:shot', (e = {}) => { if (!this._introUntil || performance.now() > this._introUntil) this.lowerThird(e.target); });
+    if (this.intro) {
+      this._introUntil = performance.now() + 4200;
+      setText(this.l3Ps, 'ON AIR'); setText(this.l3Nm, 'WRECK-TV PRESENTS'); setText(this.l3Cr, 'LIVE FROM DOWNTOWN WRECKOPOLIS');
+      this.l3.classList.remove('wk-hide'); this.l3.classList.add('in');
+      this._l3t = setTimeout(() => { this.l3.classList.add('wk-hide'); }, 4000);
+    }
     // live bug (director shot label)
     this.live = h('div', 'wk-live', '<div class="dot"><span><i></i>LIVE</span></div><div class="lbl"><span>LIVE</span></div>');
     this.liveLbl = this.live.querySelector('.lbl'); this.liveTxt = this.live.querySelector('.lbl span');
@@ -109,7 +118,7 @@ export class MainScreen extends Screen {
     super.update(dt);
     if (this._descIx !== this.menu.index) { this._descIx = this.menu.index; this.desc.innerHTML = `<span>${escapeHtml(this.menu.current?.desc || '')}</span>`; this.desc.classList.remove('in'); void this.desc.offsetWidth; this.desc.classList.add('in'); }
     const rig = this.game.cameraRig;
-    if (rig?.spectateTarget && rig.spectateTarget !== this._lastTgt) { this._lastTgt = rig.spectateTarget; this.lowerThird(rig.spectateTarget); }
+    if (rig?.spectateTarget && rig.spectateTarget !== this._lastTgt && (!this._introUntil || performance.now() > this._introUntil)) { this._lastTgt = rig.spectateTarget; this.lowerThird(rig.spectateTarget); }
     const lbl = rig?.shotLabel || 'LIVE';
     if (this._serial !== rig?.shotSerial) { this._serial = rig?.shotSerial; this.liveLbl.classList.remove('flash'); void this.liveLbl.offsetWidth; this.liveLbl.classList.add('flash'); }
     setText(this.liveTxt, lbl.replace(/^WRECK-TV\s*/, '').replace(/^LIVE$/, 'LIVE FEED') + (rig?.spectateTarget?.name ? ' · ' + String(rig.spectateTarget.name).toUpperCase() : ''));
@@ -470,7 +479,9 @@ export class LoadingScreen extends Screen {
     const tn = trackName(def.trackId);
     const sub = kind === 'stunt' ? 'STUNT SHOW · 3 ATTEMPTS' : kind === 'derby' ? `${tn || 'THE BOWL'} · LAST CAR RUNNING WINS` : [tn && tn.toUpperCase() !== String(name).toUpperCase() ? tn : '', `${def.laps || 3} LAPS`, `${Object.keys(sess?.players || {}).length || 8} CARS`].filter(Boolean).join(' · ');
     const el = h('div', 'wk-loading');
-    el.innerHTML = `<div class="wk-load-top">${escapeHtml(idx)} · ${escapeHtml(pick(LOADING_TAGS))}…</div><div class="wk-load-band"></div><div class="wk-load-ghost">${escapeHtml(k.name)}</div>
+    let pips = '';
+    if (sess?.playlist?.length > 1) { const cur = sess.eventIndex ?? 0; pips = '<div class="wk-load-pips">' + sess.playlist.map((_, i) => `<i class="${i < cur ? 'done' : i === cur ? 'cur' : ''}"></i>`).join('') + '</div>'; }
+    el.innerHTML = `<div class="wk-load-top">${escapeHtml(idx)} · ${escapeHtml(pick(LOADING_TAGS))}…${pips}</div><div class="wk-load-bar"><i></i></div><div class="wk-load-band"></div><div class="wk-load-ghost">${escapeHtml(k.name)}</div>
       <div class="wk-load-in"><div class="kind"><span class="wk-tag" style="font-size:1.6rem;background:var(--y);color:var(--ink)">${escapeHtml(k.name)}</span></div>
       <div class="name">${escapeHtml(String(name).toUpperCase())}</div><div class="sub">${escapeHtml(sub.toUpperCase())}</div></div>
       <div class="wk-load-tip"><b>PRO TIP</b>${escapeHtml(pick(TIPS))}</div><div class="wk-tire"></div>`;
