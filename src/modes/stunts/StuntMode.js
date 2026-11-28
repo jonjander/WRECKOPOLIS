@@ -525,13 +525,13 @@ export class StuntMode extends Mode {
         const flying = st.mode === 'flight';
         const sp = this.R.vel.length();
         const wide = this.stunt.id === 'bowling';
-        const back = flying ? 6.5 + Math.min(3, sp * 0.06) : st.mode === 'impact' ? (wide ? 15 : 7.5) : (wide ? 18 : 12);
-        const lat = flying ? 2.8 : 5;
+        const back = flying ? 5 + Math.min(2.5, sp * 0.05) : st.mode === 'impact' ? (wide ? 15 : 7.5) : (wide ? 18 : 12);
+        const lat = flying ? 2.2 : 5;
         const bx = -L.dir.x * back + L.right.x * side * lat, bz = -L.dir.z * back + L.right.z * side * lat;
         const c = Math.cos(st.orbit), s = Math.sin(st.orbit);
-        st.want.set(bx * c - bz * s, flying ? 1.9 + Math.min(2.5, Math.max(0, this.R.vel.y) * 0.1) : st.mode === 'impact' ? (wide ? 8 : 2.8) : (wide ? 10 : 5), bx * s + bz * c);
+        st.want.set(bx * c - bz * s, flying ? 1.4 + Math.min(2, Math.max(0, this.R.vel.y) * 0.08) : st.mode === 'impact' ? (wide ? 8 : 2.8) : (wide ? 10 : 5), bx * s + bz * c);
         if (!st.init) { st.off.copy(cam.position).sub(p); st.look.copy(p); st.init = true; }
-        st.off.lerp(st.want, 1 - Math.exp(-dt * (flying ? 2.2 : 1.6)));
+        st.off.lerp(st.want, 1 - Math.exp(-dt * (flying ? 3.2 : 1.6)));
         st.pos.copy(p).add(st.off);
         const gy = this.stadium.groundY ?? 0;
         if (st.pos.y < gy + 1.3) st.pos.y = gy + 1.3;
@@ -654,7 +654,7 @@ export class StuntMode extends Mode {
         if (this._flightCam) { this._flightCam.state.mode = 'impact'; this._flightCam.state.orbitSpeed = 0.75; }
         if (R.vel.length() > 24) { try { this.ctx.audio.play('crowd_ooh', { volume: 0.85 }); } catch {} }
         try { this.ctx.audio.play('ragdoll_thud', { position: R.pos, volume: 1 }); } catch {}
-        this.ctx.fx?.dust?.(R.pos.clone(), 1);
+        this.ctx.fx?.dust?.(R.pos.clone(), 0.55);
         bus.emit('camera:shake', { intensity: 0.35, duration: 0.3 });
       }
     }
