@@ -250,6 +250,7 @@ export class Car {
     this._scrapeTarget = 0; this._scrapeEvtT = 0; this._impactEvtT = 0;
     this._lastAttackerT = 0;
     this._detachedMask = 0;
+    this._detachedObjs = [];
     this._lastDamageLevel = -1;
     this._errLogged = false;
     this._time = 0;
@@ -1138,11 +1139,12 @@ export class Car {
 
   /** Detach a body part: hand the model's detached mesh to the debris system with the car's velocity + random spin. */
   _detachPart(name, spawn = true) {
-    if (this.detachedParts.has(name)) return null;
+    if (!name || this.detachedParts.has(name)) return null;
     this.detachedParts.add(name);
     this._detachedMask |= PART_BIT[name] || 0;
     let res = null;
     try { res = this.model.detachPart?.(name) || null; } catch (e) { console.error('[car] detachPart', e); }
+    if (res && res.object) this._detachedObjs.push(res.object); // geometry freed in dispose() (debris despawn doesn't own it)
     if (res && res.object && spawn && this.ctx.debris) {
       const v = new THREE.Vector3().copy(this.velocity).multiplyScalar(0.85);
       v.x += (Math.random() - 0.5) * 4; v.y += 2 + Math.random() * 3; v.z += (Math.random() - 0.5) * 4;
@@ -1180,7 +1182,7 @@ export class Car {
     // two wheels fly off the husk (deterministic per car so remote peers mirror it via the part bitmask anyway)
     const h = hashStr(String(this.id));
     this._detachPart(['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'][h % 4]);
-    this._detachPart(['wheelRR', 'wheelRL', 'wheelFR', 'wheelFL'][(h >> 3) % 4]);
+    this._detachPart(['wheelRR', 'wheelRL', 'wheelFR', 'wheelFL'][(h >>> 3) % 4]);
     try { this.model.setDamageLevel?.(1); } catch {}
   }
 
@@ -1503,5 +1505,7 @@ export class Car {
     try { this.ctx.physics.removeBody(this.body); } catch {}
     this.ctx.scene.remove(this.object);
     try { this.model.dispose(); } catch (e) { console.error(e); }
+    for (const o of this._detachedObjs) { try { o.parent?.remove(o); o.userData?.dispose?.(); } catch {} }
+    this._detachedObjs.length = 0;
   }
 }
