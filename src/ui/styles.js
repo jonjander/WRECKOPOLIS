@@ -50,10 +50,13 @@ export const CSS = `
 
 /* ---------- generic pieces ---------- */
 .wk-panel { position:relative; background: linear-gradient(135deg, rgba(var(--pa),.78), rgba(var(--pb),.72)); border: .18rem solid rgba(255,255,255,.9);
-  box-shadow: .5rem .5rem 0 rgba(21,18,31,.75); transform: skewX(-8deg); }
+  box-shadow: .5rem .5rem 0 rgba(21,18,31,.75); --sk: -8deg; transform: skewX(var(--sk)); }
+/* tall panels lean less: content inside is unskewed (upright), so a -8deg lean on a 40rem-tall card pushes the top-left /
+   bottom-right corners of the text ~2.8rem past the slanted edge (glyphs hanging outside the panel) */
+.wk-card .wk-panel, .wk-help .wk-panel { --sk: -3.5deg; }
 .wk-panel::before { content:''; position:absolute; inset:0; background: ${HALFTONE}; pointer-events:none; opacity:.6; }
 .wk-panel::after { content:''; position:absolute; inset:0; background: ${NOISE}; opacity:.14; mix-blend-mode: overlay; pointer-events:none; }
-.wk-panel > .wk-unskew { transform: skewX(8deg); position:relative; z-index:1; }
+.wk-panel > .wk-unskew { transform: skewX(calc(var(--sk, -8deg) * -1)); position:relative; z-index:1; }
 .wk-tag { display:inline-block; font-family: var(--ft); font-size: .95rem; letter-spacing:.06em; padding:.15rem .6rem; background: var(--m); color:#fff; transform: skewX(-12deg) rotate(-2deg);
   box-shadow: .22rem .22rem 0 var(--ink); }
 .wk-h1 { font-family: var(--ft); font-size: 3.4rem; line-height:1; color: var(--y); transform: skewX(-10deg);
@@ -70,7 +73,10 @@ export const CSS = `
   text-shadow: .09em .09em 0 var(--ink); transition: transform .11s ease-out, background .11s, box-shadow .11s, color .11s; white-space:nowrap; }
 .wk-item > * { transform: skewX(12deg); }
 .wk-item .wk-lab { flex: 0 0 auto; }
-.wk-item .wk-val { margin-left:auto; display:flex; align-items:center; gap:.6rem; font-size: 1.35rem; }
+.wk-item .wk-val { margin-left:auto; display:flex; align-items:center; gap:.6rem; font-size: 1.35rem; flex: 0 1 auto; min-width: 0; }
+/* long select values (LAN host names, kick targets) get an ellipsis instead of running out of the row */
+.wk-item .wk-vtxt { min-width: 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding: 0 .12em .08em 0; }
+.wk-item .wk-arrow { flex: 0 0 auto; }
 .wk-item .wk-arrow { font-size:1.1rem; opacity:.65; padding: 0 .25rem; }
 .wk-item .wk-sub { font-family: var(--fn); font-size:1.25rem; letter-spacing:.05em; opacity:.85; text-shadow:none; }
 .wk-item.sel { background: var(--y); color: var(--ink); border-left-color: var(--r); text-shadow: none; transform: skewX(-12deg) translateX(.9rem);
@@ -89,7 +95,7 @@ export const CSS = `
 .wk-item.sel .wk-slider > i { background: linear-gradient(90deg, var(--r), var(--m)); }
 .wk-check { display:inline-block; min-width: 3.4rem; text-align:center; padding: 0 .4rem; border:.12rem solid currentColor; font-size:1.1rem; }
 .wk-check.on { background: var(--g); color: var(--ink); border-color: var(--ink); }
-.wk-input { font-family: var(--ft); font-size: 1.3rem; width: 15rem; padding: .15rem .5rem; color: var(--ink); background:#fff; border: .15rem solid var(--ink); outline: none; transform: skewX(12deg); text-transform: uppercase; }
+.wk-input { font-family: var(--ft); font-size: 1.3rem; width: 19rem; /* 16-char Bungee names ("WWWW…") fit without scrolling */ padding: .15rem .5rem; color: var(--ink); background:#fff; border: .15rem solid var(--ink); outline: none; transform: skewX(12deg); text-transform: uppercase; }
 .wk-input:focus { background: #fffbe0; box-shadow: 0 0 0 .2rem var(--m); }
 
 /* footer hint bar */
@@ -98,8 +104,12 @@ export const CSS = `
 
 /* ---------- toasts ---------- */
 .wk-toasts { position:absolute; right:1.6rem; top:16rem; display:flex; flex-direction:column; align-items:flex-end; gap:.5rem; }
-.wk-toast { font-family: var(--fb); font-size: 1.15rem; padding: .45rem 1.2rem .45rem 1rem; color:#fff; background: linear-gradient(90deg, rgba(var(--pb),.9), rgba(60,30,130,.85));
-  border-left: .45rem solid var(--c); transform: skewX(-12deg); box-shadow: .3rem .3rem 0 rgba(21,18,31,.7); animation: wkSlideR .24s cubic-bezier(.2,1.2,.35,1) both; max-width: 34rem; }
+/* menus: toasts sit bottom-center above the footer hints (the right side is where the setup/preview cards live,
+   top-left is the title/logo) */
+.wk-toasts.menu { right:auto; left:50%; top:auto; bottom: 4.4rem; transform: translateX(-50%); align-items:center; width: 34rem; }
+.wk-toast { font-family: var(--fb); font-size: 1.15rem; line-height:1.2; padding: .45rem 1.4rem .45rem 1.1rem; color:#fff; background: linear-gradient(90deg, rgba(var(--pb),.9), rgba(60,30,130,.85));
+  border-left: .45rem solid var(--c); transform: skewX(-12deg); box-shadow: .3rem .3rem 0 rgba(21,18,31,.7); animation: wkSlideR .24s cubic-bezier(.2,1.2,.35,1) both; max-width: 28rem; overflow-wrap: anywhere; }
+.wk-toasts.menu .wk-toast { max-width: 34rem; text-align:center; }
 .wk-toast > span { display:inline-block; transform: skewX(12deg); }
 .wk-toast.warn { border-left-color: var(--y); } .wk-toast.error { border-left-color: var(--r); background: linear-gradient(90deg, rgba(150,10,30,.92), rgba(200,30,60,.85)); }
 .wk-toast.good { border-left-color: var(--g); }
@@ -107,9 +117,14 @@ export const CSS = `
 .wk-music { position:absolute; left:2rem; bottom:12rem; display:flex; align-items:stretch; transform: skewX(-12deg); animation: wkSlideL .3s cubic-bezier(.2,1.2,.35,1) both;
   box-shadow: .35rem .35rem 0 rgba(21,18,31,.7); }
 .wk-music .n { font-family: var(--ft); font-size: 1.6rem; background: var(--m); color:#fff; padding: .15rem .7rem; display:flex; align-items:center; }
-.wk-music .t { font-family: var(--fn); font-size: 1.9rem; letter-spacing:.04em; background: rgba(255,255,255,.95); color: var(--ink); padding: .1rem 1.1rem 0; line-height:1.3; }
+.wk-music .t { font-family: var(--fn); font-size: 1.9rem; letter-spacing:.04em; background: rgba(255,255,255,.95); color: var(--ink); padding: .1rem 1.1rem 0; line-height:1.3; max-width: 40rem; }
+.wk-music .t > span { line-height:1.15; padding: .12rem 0 .04rem; }
 .wk-music > * > span { display:inline-block; transform: skewX(12deg); }
 .wk-music.out { animation: wkFadeOut .25s ease-in forwards; }
+/* menus: the slide-in drops to the footer line (bottom 12rem sits on the main-menu description / left columns) */
+.wk-layer.menu .wk-music { bottom: 1.2rem; }
+.wk-layer.menu .wk-music .t { max-width: 32rem; }
+.wk-layer.menu .wk-music .t > span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:.1em; }
 
 /* ---------- main menu ---------- */
 @keyframes wkSlam { 0% { opacity:0; transform: scale(3.4) rotate(-6deg); filter: blur(6px); } 55% { opacity:1; transform: scale(.94) rotate(1deg); filter: blur(0); } 70% { transform: scale(1.04) rotate(-.5deg); } 100% { opacity:1; transform: none; } }
@@ -154,8 +169,9 @@ export const CSS = `
 .wk-l3.in { animation: wkSlideR .3s cubic-bezier(.2,1.2,.35,1) both; }
 .wk-l3 .ps { font-family: var(--ft); font-size: 2.2rem; background: var(--y); color: var(--ink); padding: .1rem .9rem; display:flex; align-items:center; border-right: .5rem solid var(--cc, var(--r)); }
 .wk-l3 .tx { background: rgba(255,255,255,.96); color: var(--ink); padding: .25rem 1.3rem .2rem; }
-.wk-l3 .nm { font-family: var(--ft); font-size: 1.7rem; line-height: 1; }
-.wk-l3 .cr { font-family: var(--fn); font-size: 1.4rem; letter-spacing: .08em; color: #5a4a8a; line-height:1.1; }
+.wk-l3 .tx { max-width: 36rem; }
+.wk-l3 .nm { font-family: var(--ft); font-size: 1.7rem; line-height: 1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:.2em; }
+.wk-l3 .cr { font-family: var(--fn); font-size: 1.4rem; letter-spacing: .08em; color: #5a4a8a; line-height:1.3; margin-bottom: -.2em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .wk-l3 > * > *, .wk-l3 .ps { transform: skewX(12deg); }
 .wk-l3 .ps { transform: none; }
 
@@ -169,7 +185,7 @@ export const CSS = `
 .wk-card .chip { font-family: var(--ft); font-size: .95rem; padding: .15rem .55rem; background: var(--c); color: var(--ink); transform: skewX(-10deg); }
 .wk-card .icon { font-family: var(--ft); font-size: 7rem; line-height: 1; text-align:center; margin: .4rem 0 .2rem; color: #fff; text-shadow: .06em .06em 0 var(--m), .12em .12em 0 var(--ink); animation: wkFloat 3s ease-in-out infinite; }
 
-@keyframes wkPanelPop { 0% { transform: skewX(-8deg) scale(1.07) rotate(-1deg); } 100% { transform: skewX(-8deg) scale(1); } }
+@keyframes wkPanelPop { 0% { transform: skewX(var(--sk, -8deg)) scale(1.07) rotate(-1deg); } 100% { transform: skewX(var(--sk, -8deg)) scale(1); } }
 .wk-card .wk-panel.locked { animation: wkPanelPop .35s ease-out; box-shadow: .5rem .5rem 0 var(--r), 1rem 1rem 0 rgba(21,18,31,.6); }
 
 .wk-bgfill { position:absolute; inset:0; background: linear-gradient(180deg, #5ec8ff 0%, #9fe3ff 38%, #ffd27a 58%, #ff7a9c 78%, #7a3bd4 100%); overflow:hidden; }
@@ -209,6 +225,12 @@ export const CSS = `
 .wk-prow .rdy { font-family: var(--ft); font-size: .85rem; padding: .05rem .4rem; background: rgba(255,255,255,.2); }
 .wk-prow .rdy.on { background: var(--g); color: var(--ink); }
 .wk-prow .crown { color: var(--y); font-size: 1.2rem; text-shadow: .08rem .08rem 0 var(--ink); }
+.wk-list.dense { gap:.16rem; }
+.wk-list.dense .wk-prow { padding: .06rem 1rem; font-size: 1.02rem; gap:.6rem; }
+.wk-list.dense .wk-prow .sm { font-size: 1.15rem; line-height:1.15; }
+.wk-list.dense .wk-prow .sm[style*="min-width"] { min-width: 5.6rem !important; }
+.wk-list.dense .wk-prow .chip { width: 1rem; height: 1rem; }
+.wk-list.dense .wk-prow .rdy { font-size: .72rem; }
 .wk-code { font-family: var(--ft); font-size: 4.2rem; letter-spacing: .12em; color: #fff; text-shadow: .06em .06em 0 var(--m), .12em .12em 0 var(--ink); line-height:1; }
 .wk-chat { position:absolute; right: 3.5rem; bottom: 5.5rem; width: 34rem; height: 15rem; padding: .7rem 1rem; display:flex; flex-direction:column; }
 .wk-chat .log { flex:1; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; font-family: var(--fn); font-size: 1.45rem; line-height:1.1; letter-spacing:.02em; }
@@ -222,15 +244,15 @@ export const CSS = `
 .wk-loading::after { content:''; position:absolute; inset:0; background: ${NOISE}; opacity:.25; mix-blend-mode: multiply; }
 .wk-load-band { position:absolute; left:-5%; right:-5%; top: 30%; height: 40%; background: linear-gradient(90deg, var(--m), #8a2be2); transform: skewY(-5deg); box-shadow: 0 .8rem 0 var(--ink), 0 -.8rem 0 var(--ink); z-index:1; }
 .wk-load-ghost { position:absolute; right:-2rem; top: 31%; z-index:1; font-family: var(--ft); font-size: 17rem; line-height:1; color: transparent; -webkit-text-stroke: .25rem rgba(255,255,255,.35); transform: skewY(-5deg) skewX(-10deg); white-space:nowrap; animation: wkSlideR .5s .1s both; }
-.wk-load-in { position:absolute; left: 7%; top: 37%; z-index:2; }
+.wk-load-in { position:absolute; left: 7%; right: 7%; top: 37%; z-index:2; }
 .wk-load-in .kind { animation: wkSlideL .3s .05s both; }
-.wk-load-in .name { font-family: var(--ft); font-size: 6.2rem; line-height:1; color:#fff; text-shadow: .06em .06em 0 var(--r), .12em .12em 0 var(--ink); transform: skewX(-10deg); margin-top:.8rem; animation: wkSlideL .35s .1s cubic-bezier(.2,1.2,.35,1) both; white-space:nowrap; }
+.wk-load-in .name { font-family: var(--ft); font-size: 6.2rem; line-height:1; color:#fff; text-shadow: .06em .06em 0 var(--r), .12em .12em 0 var(--ink); transform: skewX(-10deg); margin-top:.8rem; animation: wkSlideL .35s .1s cubic-bezier(.2,1.2,.35,1) both; text-wrap: balance; overflow-wrap: anywhere; }
 .wk-load-in .sub { font-family: var(--fn); font-size: 2.1rem; letter-spacing:.06em; margin-top:.4rem; color: var(--y); text-shadow: .1rem .1rem 0 var(--ink); animation: wkSlideL .35s .16s both; }
 .wk-load-tip { position:absolute; left: 7%; right: 18%; bottom: 10%; z-index:2; font-family: var(--fn); font-size: 2.1rem; line-height:1.05; color: var(--ink); animation: wkSlideL .4s .25s both; }
 .wk-load-tip b { font-family: var(--ft); font-weight:normal; font-size: 1.3rem; background: var(--ink); color: var(--y); padding: .1rem .5rem; margin-right: .7rem; display:inline-block; transform: skewX(-10deg) translateY(-.2rem); }
 .wk-tire { position:absolute; right: 7%; bottom: 7%; z-index:2; width: 9rem; height: 9rem; border-radius:50%; background: repeating-conic-gradient(var(--ink) 0 10deg, #3a3550 10deg 20deg); border: .9rem solid var(--ink); animation: wkSpin .6s linear infinite; box-shadow: inset 0 0 0 1.6rem #3a3550, inset 0 0 0 2.2rem #c9c9d6; }
-.wk-load-esc { position:absolute; right: 7%; top: 8%; z-index:3; font-family: var(--fn); font-size: 1.7rem; color:#fff; background: var(--ink); padding: .1rem 1rem 0; transform: skewX(-12deg); animation: wkSlideR .25s both; }
-.wk-load-top { position:absolute; left:7%; top: 8%; z-index:2; font-family: var(--ft); font-size: 1.6rem; color: var(--ink); letter-spacing:.06em; }
+.wk-load-esc { position:absolute; right: 7%; top: calc(8% + 3.4rem); z-index:3; font-family: var(--fn); font-size: 1.7rem; color:#fff; background: var(--ink); padding: .1rem 1rem 0; transform: skewX(-12deg); animation: wkSlideR .25s both; }
+.wk-load-top { position:absolute; left:7%; right:7%; top: 8%; z-index:2; font-family: var(--ft); font-size: 1.6rem; color: var(--ink); letter-spacing:.06em; }
 .wk-load-pips { display:flex; gap:.5rem; margin-top:.7rem; }
 .wk-load-pips i { width: 3.2rem; height: 1rem; transform: skewX(-20deg); background: rgba(21,18,31,.25); border: .14rem solid var(--ink); }
 .wk-load-pips i.done { background: var(--ink); } .wk-load-pips i.cur { background: var(--m); animation: wkBlink .5s infinite; }
@@ -273,11 +295,18 @@ export const CSS = `
 .wk-res .num { font-family: var(--fn); font-size: 1.75rem; text-align:right; letter-spacing:.03em; }
 .wk-res .pts { font-family: var(--ft); font-size: 1.1rem; color: var(--g); text-align:right; text-shadow: .08em .08em 0 var(--ink); }
 .wk-res .chip { width: 1.3rem; height: 1.3rem; border: .12rem solid #fff; }
-.wk-res .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.wk-res .nm small { font-family: var(--fn); font-size: 1.2rem; opacity:.75; margin-left:.5rem; letter-spacing:.04em; }
+/* name + car: the car name gives way first, then the driver name gets an ellipsis */
+.wk-res .nm { display:flex; align-items:baseline; min-width:0; white-space:nowrap; overflow:hidden; }
+.wk-res .nm b { font-weight:normal; flex: 0 1 auto; min-width: 0; overflow:hidden; text-overflow:ellipsis; }
+.wk-res.dense .row { padding: .08rem 1.2rem; margin-bottom: .14rem; }
+.wk-res.dense .rk { font-size: 1.3rem; } .wk-res.dense .num { font-size: 1.4rem; } .wk-res.dense .nm { font-size: .95rem; }
+.wk-res.dense .chip { width: 1.05rem; height: 1.05rem; }
+.wk-res .nm small { font-family: var(--fn); font-size: 1.2rem; opacity:.75; margin-left:.5rem; letter-spacing:.04em; flex: 0 100 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .wk-podium { position:absolute; left:50%; bottom: 13rem; transform: translateX(-50%); display:flex; align-items:flex-end; gap: 1.2rem; }
 .wk-pod { width: 15rem; display:flex; flex-direction:column; align-items:center; animation: wkDrop .5s cubic-bezier(.2,1.3,.4,1) both; }
-.wk-pod .nm { font-family: var(--ft); font-size: 1.5rem; text-shadow: .08em .08em 0 var(--ink); text-align:center; margin-bottom:.4rem; max-width: 15rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* podium names wrap onto 2 lines ("MAXIMILIANA / CRASHWELL") before an ellipsis kicks in */
+.wk-pod .nm { font-family: var(--ft); font-size: 1.4rem; line-height:1.1; text-shadow: .08em .08em 0 var(--ink); text-align:center; margin-bottom:.4rem; max-width: 15rem; padding: 0 .2rem .1rem;
+  display:-webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow:hidden; overflow-wrap: anywhere; }
 .wk-pod .pt { font-family: var(--fn); font-size: 1.8rem; color: var(--y); text-shadow: .08em .08em 0 var(--ink); }
 .wk-pod .blk { width:100%; display:flex; align-items:flex-start; justify-content:center; font-family: var(--ft); font-size: 5rem; color: var(--ink); transform: skewX(-6deg);
   box-shadow: .5rem .5rem 0 rgba(21,18,31,.6); position:relative; overflow:hidden; }
@@ -292,6 +321,7 @@ export const CSS = `
 /* ---------- pause / overlay ---------- */
 .wk-dim { position:absolute; inset:0; background: linear-gradient(110deg, rgba(255,47,160,.16), rgba(25,211,255,.12)); backdrop-filter: saturate(1.25) blur(1.5px); pointer-events:auto; }
 .wk-pause { position:absolute; left: 50%; top: 50%; width: 30rem; margin-left:-15rem; margin-top:-14rem; animation: wkDrop .25s cubic-bezier(.2,1.3,.4,1) both; }
+.wk-pause .wk-tag { text-wrap: balance; line-height: 1.35; max-width: 100%; }
 
 /* ---------- HUD ---------- */
 .wk-hud { position:absolute; inset:0; pointer-events:none; }
@@ -313,7 +343,7 @@ export const CSS = `
 .wk-times .score { color: var(--y); font-size: 2rem; display:inline-block; transform-origin: left center; }
 .wk-times .score.bump { animation: wkPop .3s ease-out; }
 .wk-times .score .k { color: #fff; }
-.wk-stand { position:relative; margin-top:.2rem; display:flex; flex-direction:column; gap:.16rem; width: 17rem; }
+.wk-stand { position:relative; margin-top:.2rem; display:flex; flex-direction:column; gap:.16rem; width: 19rem; }
 .wk-srow { display:flex; align-items:center; gap:.45rem; height: 1.75rem; padding: 0 .6rem 0 .4rem; background: rgba(var(--pb),.6); transform: skewX(-12deg); font-size: 1rem; transition: background .2s; }
 .wk-srow > * { transform: skewX(12deg); }
 .wk-srow .ps { font-family: var(--ft); width: 1.7rem; text-align:right; color: var(--y); font-size: .95rem; }
@@ -349,7 +379,8 @@ export const CSS = `
 .wk-mini canvas { width:100%; height:100%; }
 .wk-fps { position:absolute; z-index: 50; right: .6rem; top: .3rem; font-family: var(--fn); font-size: 1.2rem; color: var(--g); text-shadow: .08rem .08rem 0 var(--ink); }
 .wk-msgs { position:absolute; left:0; right:0; top: 22%; display:flex; flex-direction:column; align-items:center; gap:.6rem; }
-.wk-msg { font-family: var(--ft); font-size: 4.2rem; line-height: 1; color: var(--y); text-shadow: .05em .05em 0 var(--r), .1em .1em 0 var(--ink); transform: skewX(-10deg); animation: wkPop .4s cubic-bezier(.2,1.4,.4,1) both; text-align:center; white-space:nowrap; }
+.wk-msg { font-family: var(--ft); font-size: 4.2rem; line-height: 1.05; color: var(--y); text-shadow: .05em .05em 0 var(--r), .1em .1em 0 var(--ink); transform: skewX(-10deg); animation: wkPop .4s cubic-bezier(.2,1.4,.4,1) both; text-align:center;
+  max-width: 60rem; padding: 0 .3em; text-wrap: balance; }
 .wk-msg .sub { display:block; font-family: var(--fn); font-size: 2rem; color:#fff; text-shadow: .08em .08em 0 var(--ink); letter-spacing:.06em; margin-top: .3rem; }
 .wk-msg.small { font-size: 2.4rem; color:#fff; text-shadow: .07em .07em 0 var(--m), .13em .13em 0 var(--ink); }
 .wk-msg.warn { color: var(--r); text-shadow: .05em .05em 0 #fff, .1em .1em 0 var(--ink); animation: wkPop .4s both, wkPulse .5s .4s ease-in-out infinite; }
@@ -427,8 +458,10 @@ export const CSS = `
 .wk-stunt-pop small { display:block; font-size: 1.6rem; color:#fff; }
 
 .wk-board.wk-panel { background: linear-gradient(135deg, rgba(var(--pa),.94), rgba(var(--pb),.92)); }
-.wk-board { position:absolute; left:50%; top: 50%; transform: translate(-50%,-50%) skewX(-8deg); width: 52rem; padding: 1.2rem 1.6rem 1.4rem; }
-.wk-board .row { display:grid; grid-template-columns: 3rem 1.2rem 1fr 7rem 6rem 5rem; gap:.7rem; align-items:center; padding: .18rem .8rem; font-size: 1.1rem; }
+.wk-board { position:absolute; left:50%; top: 50%; --sk: -3.5deg; transform: translate(-50%,-50%) skewX(var(--sk)); width: 52rem; padding: 1.2rem 2.6rem 1.4rem; }
+/* minmax(0,1fr): a 24-char name must not widen its own row's grid (that shoved GAP/PING/PTS out of their columns) */
+.wk-board .row { display:grid; grid-template-columns: 3rem 1.2rem minmax(0,1fr) 7rem 6rem 5rem; gap:.7rem; align-items:center; padding: .18rem .8rem; font-size: 1.1rem; }
+.wk-board .row .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .wk-board .row:nth-child(odd) { background: rgba(255,255,255,.07); }
 .wk-board .row.me { background: rgba(255,47,160,.8); }
 .wk-board .row .rk { font-family: var(--ft); color: var(--y); }

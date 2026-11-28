@@ -70,7 +70,10 @@ node_modules\electron\dist\electron.exe . --quick=race --autodrive --shots=2,6 -
 node_modules\electron\dist\electron.exe . --quick=race --spectate --shots=4,8 --shotPrefix=scratch/s --exitAfter=9
 # scripted menu smoke test (synthetic keys through every screen, pause/options/resume/restart/quit, results, podium, host->lobby->leave):
 node_modules\electron\dist\electron.exe . --uiTest --timeout=90      # prints "[uitest] DONE fails=0", exit code 0
+# text-fit / overflow sweep (worst-case names, 20-player lobby/results, every tip/card/HUD state; screenshots + DOM overflow log):
+node_modules\electron\dist\electron.exe . --uiSweep --noAttract --width=1280 --height=720 --timeout=160   # "[sweep] DONE issues=0"
 ```
+See `FIX-UITEXT.md` for what the sweep checks.
 Camera-only test flags: `--camDebug` (logs cuts and slow-mo), `--camShot=<chase|lowchase|heli|trackside|tracking|flyby|bumper|hood>`, `--camTestEvents` (fake explosion/ejection every 7 s), `--camMode=0..3`.
 
 ## Integration check (done)
