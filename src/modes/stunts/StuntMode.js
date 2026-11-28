@@ -569,8 +569,8 @@ export class StuntMode extends Mode {
     const car = this.localCar;
     const rig = this.ctx.cameraRig;
     if (!car || this.started || this.startAt === null) {
-      if (this._introCam && rig.override === this._introCam) { rig.setOverride(null); rig.setTarget(car); }
-      this._introCam = null;
+      if (this._introCam && this._introActive) { rig.setOverride(null); rig.setTarget(car); }
+      this._introCam = null; this._introActive = false;
       return;
     }
     if (!this._introCam) {
@@ -588,6 +588,7 @@ export class StuntMode extends Mode {
         return true;
       };
       rig.setOverride(this._introCam);
+      this._introActive = true;
     }
   }
 

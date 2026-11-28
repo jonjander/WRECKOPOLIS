@@ -357,7 +357,8 @@ export class Mode {
   }
 
   _clearFollow() {
-    if (this.ctx.cameraRig && this.ctx.cameraRig.override === this._followOverride) this.ctx.cameraRig.setOverride(null);
+    // don't rely on the rig exposing its current override: if we installed one, we remove it
+    if (this._followOverride && this.ctx.cameraRig) this.ctx.cameraRig.setOverride(null);
     this._followOverride = null;
   }
 

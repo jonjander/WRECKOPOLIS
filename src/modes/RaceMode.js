@@ -175,6 +175,7 @@ export class RaceMode extends Mode {
 
   _enterSpectator() {
     this.spectating = true;
+    this._clearFollow();
     try { this.ctx.cameraRig.setSpectator(true, { cars: this.cars, track: this.track, mode: this }); } catch (e) { console.error(e); }
   }
 
