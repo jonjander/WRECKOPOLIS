@@ -114,6 +114,16 @@ function detachRouter(physics, car) {
 
 // --stats: log the total vehicle simulation cost per fixed step every ~4 s
 const VEH_LOG = !!cliArgs().vehLog;
+// Continuous collision detection for the chassis (FIX-DERBY, request from FIX-NORESPAWN): full (shape-cast) CCD clamped the
+// car's motion against one-way light props every step (a car shoving a cone crawled while its speed read 60-110 km/h).
+// Soft CCD = predictive contacts in the solver, which respect dominance. SOFT_CCD m of look-ahead (larger values made phantom
+// contacts with ramp slopes). Soft CCD alone let cars tunnel through heavy dynamic props (1400 kg barrier) at >= 200 km/h, so
+// full CCD is switched on above CCD_FULL_KMH (per-step travel > the soft look-ahead); light props are rarely met that fast and
+// props.js unpins a stalled car anyway. --ccd=full: always full (old); --ccd=soft: never full; --ccd=<m>: soft distance.
+const SOFT_CCD = 0.5, CCD_FULL_KMH = 115;
+const CCD_ARG = (() => { try { return cliArgs().ccd; } catch { return undefined; } })();
+const CCD_MODE = CCD_ARG === 'full' ? -1 : (parseFloat(CCD_ARG) > 0 ? parseFloat(CCD_ARG) : SOFT_CCD);
+const CCD_FULL_V = CCD_ARG === 'soft' ? Infinity : CCD_FULL_KMH / 3.6;
 const PERF = { on: undefined, ms: 0, steps: 0, cars: 0, lastT: -1, maxStep: 0, stepMs: 0, lastLog: 0 };
 function perfSample(car, ms) {
   const t = car.ctx.physics.time;
@@ -182,8 +192,9 @@ export class Car {
     const bd = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(position.x, position.y, position.z)
       .setRotation({ x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w })
-      .setLinearDamping(0).setAngularDamping(0.05).setCcdEnabled(true).setCanSleep(false)
+      .setLinearDamping(0).setAngularDamping(0.05).setCcdEnabled(CCD_MODE < 0).setCanSleep(false)
       .setAdditionalMassProperties(T.mass, { x: 0, y: T.comY, z: T.comZ }, T.inertiaVec, { x: 0, y: 0, z: 0, w: 1 });
+    if (CCD_MODE > 0) { try { bd.setSoftCcdPrediction(CCD_MODE); } catch { bd.setCcdEnabled(true); } }
     this.body = world.createRigidBody(bd);
     const R = d.wheelRadius;
     const rr = 0.07;
@@ -778,6 +789,11 @@ export class Car {
     this._impPre.copy(imp);
     b.applyImpulse(imp, true);
     b.applyTorqueImpulse(tq, true);
+    // hybrid CCD (see CCD_FULL_KMH): soft CCD always, full shape-cast CCD only while fast enough to tunnel
+    if (CCD_MODE > 0) {
+      const fast = vv > (this._ccdFull ? CCD_FULL_V * 0.9 : CCD_FULL_V);
+      if (fast !== !!this._ccdFull) { this._ccdFull = fast; try { b.enableCcd(fast); } catch {} }
+    }
   }
 
   _airControl(dt, thr, brk, steerIn, hand, tq, left) {
