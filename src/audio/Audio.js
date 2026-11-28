@@ -751,7 +751,9 @@ export class AudioSystem {
     setInterval(() => {
       const parts = [];
       for (const k in meters) { const m = meters[k]; parts.push(`${k}=${Math.sqrt(m.sum / Math.max(1, m.n)).toFixed(3)}/${m.peak.toFixed(2)}`); m.peak = 0; m.sum = 0; m.n = 0; }
-      console.log('[audio] meters rms/peak ' + parts.join(' '));
+      let extra = '';
+      try { const ps = ctx.playoutStats; if (ps) extra = ` glitchFrames=${ps.fallbackFramesEvents ?? ps.fallbackFrames ?? '?'} latencyMs=${(ps.averageLatency ?? 0).toFixed?.(1) ?? ps.averageLatency}`; } catch {}
+      console.log('[audio] meters rms/peak ' + parts.join(' ') + extra);
     }, 2000);
   }
 

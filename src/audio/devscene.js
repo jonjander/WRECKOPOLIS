@@ -436,6 +436,25 @@ async function runOfflineTest(args) {
     console.log('[audiotest] sfx: ' + report.sfx.map((s) => `${s.name}#${s.v} pk=${s.rawPeak} rms=${s.rms}`).join(' | '));
   }
 
+  // ---- CPU cost: 6 full engine voices for 10 s (offline render speed ~ realtime audio-thread load)
+  if (!only || only.includes('perf')) {
+    const secs = 10, oc = new OfflineAudioContext(1, sr * secs, sr);
+    const url = URL.createObjectURL(new Blob([ENGINE_WORKLET_SOURCE], { type: 'application/javascript' }));
+    await oc.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    for (let v = 0; v < 6; v++) {
+      const e = chars[v % chars.length];
+      const node = new AudioWorkletNode(oc, ENGINE_PROCESSOR_NAME, { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { character: e.character, cylinders: e.cylinders, redline: e.redline, idle: e.idleRpm, seed: v + 1 } });
+      node.parameters.get('gain').value = 0.15; node.parameters.get('rpm').setValueAtTime(e.idleRpm, 0); node.parameters.get('rpm').linearRampToValueAtTime(e.redline, secs);
+      node.parameters.get('throttle').value = 1;
+      node.connect(oc.destination);
+    }
+    const t1 = performance.now();
+    await oc.startRendering();
+    const ms = performance.now() - t1;
+    report.perf = { voices: 6, seconds: secs, renderMs: Math.round(ms), loadPct: +(ms / (secs * 1000) * 100).toFixed(1) };
+    console.log(`[audiotest] perf: 6 engine voices x ${secs}s rendered in ${ms.toFixed(0)} ms (~${report.perf.loadPct}% of one core in real time)`);
+  }
+
   // ---- loop buffers (tyres, gravel, scrape, fire...) for inspection
   if (!only || only.includes('loops')) {
     const { makeLoopBuffers } = await import('./synth.js');
