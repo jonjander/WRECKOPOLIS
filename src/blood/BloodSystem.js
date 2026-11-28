@@ -19,7 +19,8 @@ import { settings } from '../core/settings.js';
 import { args } from '../core/env.js';
 import { hashString } from '../core/rng.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
-import { restJointOffsets } from '../ragdoll/character.js';
+import { restJointOffsets, characterMaterial } from '../ragdoll/character.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { DogRagdoll, dogDims } from './dog.js';
 import { WalkerCrowd } from './walkers.js';
 
@@ -38,7 +39,7 @@ const PARENT = { head: 'torso', upperArmL: 'torso', upperArmR: 'torso', lowerArm
 const OFFS = restJointOffsets();
 
 const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _av = new THREE.Vector3(), _L = new THREE.Vector3();
-const _d = new THREE.Vector3(), _qi = new THREE.Quaternion(), _w = new THREE.Vector3();
+const _d = new THREE.Vector3(), _qi = new THREE.Quaternion(), _w = new THREE.Vector3(), _m4 = new THREE.Matrix4();
 const UP = new THREE.Vector3(0, 1, 0);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -194,6 +195,7 @@ export class BloodSystem {
         rd = new Ragdoll(ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: _v.clone(), angularVelocity: _av.clone(), variant: T.variant, shirtColor: T.shirt, ignoreCarsFor: 0.45, pose: 'stand' });
       }
     } catch (e) { console.error('[blood] ragdoll spawn failed', e); }
+    if (rd && !this.gore) rd.noBlood = true; // FX: dust + stars instead of blood on its impacts
     const jay = w.jay, onRoad = w.onRoad, crossing = w.mode === 1;
     crowd.kill(w);
     if (!rd) return;
@@ -230,7 +232,8 @@ export class BloodSystem {
     } catch {}
     crowd.panic(pos.x, pos.z, 30);
     this._panicScream(pos);
-    try { bus.emit('camera:shake', { intensity: clamp(sp / 60, 0.05, 0.25), duration: 0.2 }); } catch {}
+    const cam = ctx.camera?.position;
+    if (car === this.mode.localCar || (cam && cam.distanceToSquared(pos) < 400)) { try { bus.emit('camera:shake', { intensity: clamp(sp / 60, 0.05, 0.25), duration: 0.2 }); } catch {} }
     bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity: sp, position: pos });
     let name, pts;
     if (!gore) { name = dog ? 'FETCH!' : 'PEDESTRIAN BOWLING'; pts = 150; }
@@ -405,9 +408,24 @@ export class BloodSystem {
       const t = rd.torso.translation();
       const g = new THREE.Group(); g.name = 'blood:corpse';
       g.position.set(t.x, t.y, t.z);
-      for (const p of rd.parts) { const m = p.mesh; m.position.sub(g.position); m.castShadow = false; g.add(m); }
+      // bake the final pose into ONE geometry (1 draw per corpse instead of 7-11); freed in _removeCorpse
+      let geo = null;
+      try {
+        const list = [];
+        for (const p of rd.parts) {
+          const m = p.mesh; m.updateMatrix();
+          const gg = m.geometry.clone();
+          _m4.makeTranslation(-t.x, -t.y, -t.z).multiply(m.matrix);
+          gg.applyMatrix4(_m4);
+          list.push(gg);
+        }
+        geo = mergeGeometries(list, false);
+        for (const gg of list) gg.dispose();
+      } catch (e) { geo = null; }
+      if (geo) { geo.computeBoundingSphere(); const mesh = new THREE.Mesh(geo, characterMaterial()); mesh.castShadow = false; g.add(mesh); }
+      else for (const p of rd.parts) { const m = p.mesh; m.position.sub(g.position); m.castShadow = false; g.add(m); }
       this.ctx.scene.add(g);
-      this.corpses.push({ group: g, x: t.x, y: t.y, z: t.z, born: this.time, squishT: -9, kind: rag.kind, squished: 0 });
+      this.corpses.push({ group: g, geo, x: t.x, y: t.y, z: t.z, born: this.time, squishT: -9, kind: rag.kind, squished: 0 });
       if (this.gore && rd.position.y > (this.track.bounds?.min?.y ?? -50)) {
         try { this.ctx.fx.bloodPool?.(_p.set(t.x, t.y, t.z), rag.kind === 'dog' ? 0.7 : 1); } catch {}
         this._addSpot(t.x, t.z, 1.4, CORPSE_LIFE);
@@ -421,7 +439,8 @@ export class BloodSystem {
     const c = this.corpses[i];
     this.corpses.splice(i, 1);
     c.group.parent?.remove(c.group);
-    c.group.clear(); // meshes share cached geometry/material
+    c.group.clear(); // material is shared; part meshes share cached geometry
+    if (c.geo) { c.geo.dispose(); c.geo = null; }
   }
 
   _squishCorpses() {
@@ -510,6 +529,8 @@ export class BloodSystem {
     if (this._log) {
       this._statT += dt;
       if (this._statT > 3) {
+        let ims = 0, sh = 0; if (this.crowd) for (const im of this.crowd._allIM) if (im.visible) { ims++; if (im.castShadow) sh++; }
+        console.log(`[blood] ims=${ims} shadowIms=${sh} ragMeshes=${this.rags.reduce((a, r) => a + r.rd.parts.length, 0)}`);
         console.log(`[blood] frame ${(st.msFrame / st.n).toFixed(3)}ms fixed ${(st.msFixed / st.n).toFixed(3)}ms alive=${this.crowd?.count || 0} spawned=${this.crowd?.spawnedTotal || 0} rags=${this.rags.length} corpses=${this.corpses.length} hits=${st.hits} dogs=${st.dogs} dismember=${st.dismember} heads=${st.heads} squish=${st.squish} bloodyWheels=${st.bloodyWheels}`);
         this._statT = 0; st.msFrame = 0; st.msFixed = 0; st.n = 0;
       }

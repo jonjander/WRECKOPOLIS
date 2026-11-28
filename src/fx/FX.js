@@ -1186,6 +1186,7 @@ export class FX {
     // CARS ragdoll: impulse = N·s summed over all bodies, events start at ~170
     const amt = clamp(0.3 + ((e.impulse || 300) - 170) / 470, 0.2, 1.6);
     if (amt < 0.25) return;
+    if (rd && rd.noBlood) { if (amt > 0.6) { this.dust(e.point, 0.4 * amt, '#d8c8a8'); this._stars(e.point, 3); } return; } // BLOOD MODE off: bowled-over pedestrians
     this.blood(e.point, null, amt);
     if (settings.gore !== false && amt > 0.8) this._stars(e.point, 3);
     if (amt > 0.9 && Math.random() < 0.45) { // cartoon teeth fly out

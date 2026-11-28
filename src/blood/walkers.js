@@ -116,6 +116,7 @@ export class WalkerCrowd {
       for (const k of PART_KEYS) {
         const src = parts[k] || parts[k + 'L'];
         o[k] = mk(src.geometry, PAIRED[k] ? cap * 2 : cap);
+        if (k === 'head' || k === 'upperArm' || k === 'lowerArm') o[k].castShadow = false; // body + legs carry the shadow
       }
       return o;
     });
@@ -123,6 +124,7 @@ export class WalkerCrowd {
     for (let b = 0; b < DOG_BREEDS; b++) {
       const g = dogGeometries(b);
       this.dogIM.push({ full: mk(g.full, cap), leg: mk(g.leg, cap * 4), tail: mk(g.tail, cap) });
+      this.dogIM[b].tail.castShadow = false;
     }
     // leashes: one LineSegments for every dog walker pair
     this.leashPos = new Float32Array(cap * 6);
