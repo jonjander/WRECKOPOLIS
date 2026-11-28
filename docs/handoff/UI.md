@@ -73,35 +73,32 @@ node_modules\electron\dist\electron.exe . --uiTest --timeout=90      # prints "[
 ```
 Camera-only test flags: `--camDebug` (logs cuts and slow-mo), `--camShot=<chase|lowchase|heli|trackside|tracking|flyby|bumper|hood>`, `--camTestEvents` (fake explosion/ejection every 7 s), `--camMode=0..3`.
 
+## Integration check (done)
+Merged `main` + every `mod/*` branch in a throwaway detached worktree and ran `--uiTest` (fails=0, including host → real lobby → leave), `--quick=race|derby|stunt --autodrive`, `--host` and `--menuShot=main` against the real NET/MODES/VEHICLE/CARS/WORLD/AUDIO/FX code. HUD, stunt panel, aim gauge, derby panel, minimap, music toasts, lobby and director all work with the real contracts and produce no console errors. The UI is aligned with the real Session API: `deadline`/`secondsLeft()`, `advance()`, `setOptions({allowedKinds, aiCount, laps, tournamentLength})`, `peerStats()`, `kick()`, `sendChat()`, `session:podium`. MODES already plays the countdown/go beeps and flashes the lap/wreck/stunt-score callouts, so the UI doesn't duplicate them.
+
 ## Integration notes for LEAD (Game.js)
 1. **UI constructor:** it calls `game.cameraRig.attachGame(game)`, which gives the rig `game.loop` (slow-mo), `game.ctx.physics` (collision rays), session and audio. Nothing else is required; adding the same call in `Game.init` is harmless.
 2. **Drive input while a menu is open:** `Mode.applyLocalInput` reads `input.getDriveInput()` even while a menu is open. Online, the pause menu does not pause the sim, so arrow keys used for menu navigation also steer the car. Please zero drive input when `!game.ui.wantsGameInput` (in Mode, or by having Game skip `applyLocalInput`).
 3. **Paused online:** `game.setPaused(true)` is ignored online (correct). The UI keeps showing the pause menu over the live race.
 4. **Restart:** RESTART re-runs `ui.lastQuick` (set whenever the UI starts a quick race). Debug `--quick` runs fall back to `session.state.event.def`.
-5. **Podium:** the UI switches to `podium` on its own when `session.state.phase === 'podium'`. Offline it also switches after the last event of a multi-event playlist when the player presses Enter. Game doesn't need to call it, but `ui.show('podium', {standings})` works.
-6. **Results data:** results rows use `result.points` (or `pointsGained`) for "+pts" and `standings[playerId]` for "TOTAL".
-7. **`settings.invertSteer`:** set by Options, but nothing applies it yet (`input.js` is LEAD's file).
-8. **Sounds:** the UI plays `countdown` (3, 2, 1) and `go` itself. AUDIO should not also play them on `mode:go`, or there will be double beeps.
+5. **Podium:** the UI listens to `session:podium` (and `state.phase === 'podium'`) and shows the podium itself. Game doesn't need to call it.
+6. **Results flow:**
+   - Offline single event: Enter → `game.returnToMenu()`.
+   - Tournament, or online leader: Enter → `session.advance()` (skips the wait).
+   - Online non-leader: waits for the session, showing a "NEXT EVENT/PODIUM/LOBBY IN n" countdown from `state.deadline`.
+   - Online, Esc twice → `game.leaveSession()`.
+7. **`--host` debug path:** it shows the lobby without starting the attract scene. When no scene is running, the UI shows a bright synthwave fallback backdrop (never a black screen). In normal play, `session:lobby` → `startAttract()` provides the backdrop.
+8. **`settings.invertSteer`:** set by Options, but nothing applies it yet (`input.js` is LEAD's file).
+9. **Escape hatch on loading:** after 8 s on the loading screen, Esc returns to the menu (offline) or leaves the session (online).
 
 ## Requests to other modules
-- **NET (Session):** all of these are read defensively.
-  - `session.setOptions(patch)` for lobby options `{tournamentLength, aiCount, laps, kinds: null|['race','derby','stunt']}`. Without it the UI mutates `state.options` and calls `_fillAI?.()`/`_changed?.()` when leader.
-  - `session.sendChat(text)` and bus `net:chat {from, name, text}`.
-  - `state.autoStartAt` (net time, ms) for the lobby auto-start countdown.
-  - `state.nextAt` (net time, ms) for the auto-advance deadline on the results screen.
-  - `session.nextEvent()` (offline tournament, Enter on results), if offline tournaments don't advance on their own.
-  - Bus `session:leader-changed {leaderId}` (the UI toasts it).
-- **MODES:**
-  - Implement exactly the `getHudState()` shape from the brief. `standings[]` entries should include `color` (otherwise the UI looks it up from session players or `mode.cars`).
-  - `score:trick` / `score:combo-end` must carry `car` (the UI only shows the local car's tricks).
-  - `EVENT_TYPES` entries `{kind:'stunt', stuntId, name, desc}` feed the stunt selector.
-  - `mode.standings()` returning `[{car}]` is used by the director and the lower-third position.
-- **AUDIO:** `audio.music.nowPlaying` (string) for the main-menu chip; `audio:track {title}` ("Artist - Title" is split on " - "); one-shots `ui_move/ui_select/ui_back/countdown/go/finish/score/lap/crowd_cheer`.
+- **NET:** none blocking. The UI uses `state.deadline`, `state.autoStartAt`, `secondsLeft()`, `advance()`, `setOptions()`, `peerStats()`, `kick()`, `sendChat()`/`net:chat`, `session:podium`, `session:leader-changed`. The leader kicks a player by clicking their lobby row twice.
+- **MODES:** none blocking. `combo.name` is split on " + " for the stacked trick list. `mode.standings()` returning `[{car}]` feeds the director and the menu lower-third position; `AttractMode` could expose it too.
+- **AUDIO:** `audio.music.nowPlaying` (string) feeds the main-menu chip; `audio:track {title}` ("Artist - Title") feeds the slide-in. UI one-shots used: `ui_move`, `ui_select`, `ui_back`, `finish`, `score`, `crowd_cheer`.
 - **WORLD:** only STATIC-group colliders block the camera, so buildings and walls must be static.
-- **CARS:** the garage uses `createCarModel(spec,{color})`, `model.setColor`, `model.dispose`. The ragdoll cam reads `ragdoll.position`/`velocity`.
+- **CARS:** the garage uses `createCarModel(spec,{color})`, `model.setColor`, `model.dispose`. The camera ragdoll cam reads `ragdoll.position`/`velocity`/`getPosition()`.
 
 ## Known issues
-- With stub cars the garage turntable shows box cars; the real CarModel will drop in.
-- The ragdoll follow-cam is only tested with a fake ballistic object.
+- The ragdoll follow-cam (director) is only tested with a fake ballistic object; MODES' own stunt/ejection cams take over via `setOverride` in real play.
 - Hood and bumper cam offsets come from `spec.dims` and may need tuning against the real models.
-- The Lobby EVENT MIX option only works once Session honours `options.kinds`.
+- `src/ui/uitest.js` drives the UI with synthetic key events; it is only active with `--uiTest`.
