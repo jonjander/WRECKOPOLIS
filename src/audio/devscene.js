@@ -50,6 +50,21 @@ export async function run(ctx, args) {
       if (++n > 60) { clearInterval(iv); ctx.audio.detachCar(fake); console.log('[audiotest] fuzz done', JSON.stringify(ctx.audio.stats())); }
     }, 50);
   }
+  if (args.audioLeak) { // many scene load/unload cycles: one-shots + voices must all be released
+    const audio = ctx.audio;
+    let cycle = 0;
+    const mk = (i) => ({ id: 'leak' + i, spec: getSpec(CAR_SPECS[i % CAR_SPECS.length].id), position: new THREE.Vector3(i * 4, 0, 10), velocity: new THREE.Vector3(), forward: new THREE.Vector3(0, 0, 1), wheels: [], controls: { throttle: 1 }, rpm: 4000, speed: 20, health: 1, gear: 1, maxRpm: 6000 });
+    const iv = setInterval(() => {
+      const cars = []; for (let i = 0; i < 20; i++) { const c = mk(i); cars.push(c); audio.attachCar(c); }
+      for (let i = 0; i < 25; i++) audio.play(['crunch_heavy', 'glass', 'explosion', 'scream', 'thump'][i % 5], { position: { x: i, y: 0, z: 5 } });
+      bus.emit('driver:ejected', { car: cars[0], ragdoll: { position: new THREE.Vector3() } });
+      setTimeout(() => { for (const c of cars) audio.detachCar(c); audio.clearScene(); }, 150);
+      if (++cycle >= 30) {
+        clearInterval(iv);
+        setTimeout(() => console.log('[audiotest] leak check after 30 cycles: ' + JSON.stringify({ ...audio.stats(), followers: audio.followers.length, busyVoices: audio.voices.filter((v) => v.car).length })), 6000);
+      }
+    }, 200);
+  }
   if (args.audioTest) {
     setTimeout(() => runOfflineTest(args).then(() => { if (!args.noQuit) quitApp(0); }).catch((e) => { console.error('[audiotest] failed', e && e.stack || e); quitApp(1); }), 100);
   }
