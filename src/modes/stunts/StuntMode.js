@@ -3,17 +3,19 @@
 // events 'stunt:attempt' {playerId, name, color, attempt, score, landing:[x,z]} and show as colored flags + live leaderboard.
 // CPU opponents get deterministic seeded scores (same on every peer); the peer owning them reports their results.
 //
-// Attempt flow: runup (drive, nitro ok) -> EJECT near the ramp (auto at the lip / time limit) -> aim (slow-mo, up/down sets
-// the launch angle) -> flight (steer = body english) -> scored (message, crowd, confetti, flag) -> next attempt / done.
+// Attempt flow: runup (drive; NITRO IS ALWAYS ON + INFINITE) -> HOLD the eject key (the NITRO key: Ctrl / N / pad A, or
+// E / pad RB) in the eject zone = slow-mo + the angle meter ping-pongs min<->max -> RELEASE = launch at the angle shown
+// (held through the lip = auto-launch at the current angle; never pressed = short automatic aim at the lip, tap to launch)
+// -> flight (steer = body english) -> scored (message, crowd, confetti, flag) -> next attempt / done.
 import * as THREE from 'three';
 import { Mode } from '../Mode.js';
 import { bus } from '../../core/events.js';
-import { args } from '../../core/env.js';
+import { args, ipcSendSync } from '../../core/env.js';
 import { Car } from '../../vehicle/Car.js';
 import { getSpec } from '../../vehicle/specs.js';
 import { Ragdoll } from '../../ragdoll/Ragdoll.js';
 import { makeRng } from '../../core/rng.js';
-import { G, groups } from '../../physics/physics.js';
+import { G, groups, DEFAULT_GROUPS } from '../../physics/physics.js';
 import { getStadiumBuilder } from './stadiumBridge.js';
 import { getStunt } from './events.js';
 import { makeChaseCam, makeOrbitCam } from '../cams.js';
@@ -21,7 +23,11 @@ import { makeLabelSprite, Disposer } from './art.js';
 
 const ATTEMPTS = 3;
 const ATTEMPT_TIME = 25;        // s of run-up before an automatic launch
-const AIM_REAL_TIME = 1.8;      // s (real time) of slow-mo aiming
+const AIM_SWEEP = 1.45;         // s (real time) for the angle meter to sweep min -> max (then back: ping-pong)
+const AIM_AUTO_TIME = 1.8;      // s (real time) of automatic aiming when the player never pressed (lip / time limit)
+const AIM_HOLD_MAX = 9;         // s (real time) safety: held that long (car stuck?) -> launch at the current angle
+const EJECT_ZONE = 90;          // m before the lip where holding the eject key starts the slow-mo aim
+const PERFECT_BONUS = 2.5;      // m/s extra launch speed for a PERFECT TIMING release
 const AIM_SLOWMO = 0.25;
 const FLIGHT_TIMEOUT = 14;
 const SCORED_HOLD = 2.9;
@@ -34,6 +40,7 @@ const CAR_FLIGHT_GROUPS = groups(G.CAR, G.STATIC | G.PROP);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 const CAM_RAY = groups(G.WHEELRAY, G.STATIC | G.PROP);
+const RAG_GHOST_GROUPS = groups(G.RAGDOLL, G.PROP | G.RAGDOLL); // ragdoll that passes through statics (the kicker)
 
 export class StuntMode extends Mode {
   constructor(def, ctx) {
@@ -53,7 +60,11 @@ export class StuntMode extends Mode {
     this.markers = [];
     this.lastResult = null;
     this.D = new Disposer();
-    this._ejectReq = false; this._launchReq = false;
+    this._holdPrev = false;     // eject key held last frame (edge detection: down = start aim, up = launch)
+    this._needRelease = false;  // key still held from an auto-launch: ignore it until it is released once
+    this._aimHeld = false; this._aimRealT = 0; this._meterT = 0;
+    this._autoKey = false;      // autoplay's virtual eject key
+    this._lp = { dx: 0, dz: 0, speed: 0, carSpeed: 0 };
     this._slowUntil = 0;
     this._lbPool = [];
     this._autoAngle = null;
@@ -155,11 +166,21 @@ export class StuntMode extends Mode {
   _beginAttempt(first = false) {
     this.phase = 'runup'; this.phaseT = 0; this.attemptT = 0;
     this.aimAngle = this.stunt.aim.def;
-    this._ejectReq = false; this._launchReq = false; this._zoneShown = false; this._nowShown = false;
+    this._zoneShown = false; this._nowShown = false; this._earlyShown = false;
+    this._aimHeld = false; this._aimRealT = 0; this._meterT = 0; this._aimReason = null;
+    this._needRelease = this._holdPrev; // still holding from the last attempt: let go first
     this._autoAngle = this.stunt.autoAngle[0] + Math.random() * (this.stunt.autoAngle[1] - this.stunt.autoAngle[0]);
+    // autoplay: where it presses, how sloppy its release is, and now and then it holds straight through the lip
+    this._autoKey = false;
+    this._autoHoldAt = 25 + Math.random() * 55;
+    this._autoErr = (Math.random() - 0.5) * (Math.random() < 0.3 ? 5 : 2.5);
+    this._autoToLip = Math.random() < 0.15;
+    this._autoRelD = 8 + Math.random() * 30; // only lets go (on a meter crossing) once this close to the lip
+
+    this._autoTgt = null;
     this._disposeRagdoll();
     this._clearPopups();
-    this._carry = null; this._flightCam = null;
+    this._carry = null; this._flightCam = null; this._ghost = false;
     try { this.event.reset(this.attempt - 1); } catch (e) { console.error('[stunt] reset', e); }
     const car = this.localCar;
     if (car) {
@@ -169,7 +190,7 @@ export class StuntMode extends Mode {
       car.reset(this.startPos, this.startQuat, { repair: true });
       car.position.copy(this.startPos); car.quaternion.copy(this.startQuat); car.velocity.set(0, 0, 0); // visual state lags one frame otherwise
       car.controls.throttle = 0; car.controls.brake = 0; car.controls.nitro = false;
-      car.nitro = Math.max(car.nitro ?? 0, 0.6);
+      car.nitro = 1; // stunts: infinite nitro (topped up every step during the run-up)
       this.ctx.cameraRig.setOverride(null);
       this.ctx.cameraRig.setTarget(car);
       if (!first) { this.flash(`ATTEMPT ${this.attempt}/${ATTEMPTS}`, this.stunt.hint, 'big', 1600); bus.emit('car:respawn', { car }); }
@@ -177,44 +198,81 @@ export class StuntMode extends Mode {
     console.log(`[mode] stunt: attempt ${this.attempt} runup`);
   }
 
+  /** Name of the eject key for prompts (the NITRO key: nitro is automatic in stunts). */
+  _keyName() { return this.ctx.input?.usingPad ? 'A' : 'CTRL'; }
+
+  /** reason: 'hold' (player holds the eject key) | 'lip' | 'time' | 'fell' (automatic: tap to launch, else auto). */
   _enterAim(reason) {
     if (this.phase !== 'runup') return;
     this.phase = 'aim'; this.phaseT = 0;
     this._aimReason = reason;
+    this._aimHeld = reason === 'hold';
+    this._aimRealT = 0;
+    this._meterT = 0; // meter starts at the minimum angle, sweeping up
+    this.aimAngle = this.stunt.aim.min;
     this._ejectLipD = this.localCar ? -this.frameOf(this.localCar.position).s : 99;
-    this._aimStartReal = performance.now();
     this._setSlowmo(AIM_SLOWMO);
-    if (reason === 'time') this.flash('TIME!', 'Launching anyway!', 'warn', 1000);
-    else if (reason === 'lip') this.flash('AUTO-EJECT!', 'Press E earlier for PERFECT TIMING', 'small', 1200);
-    else if (this._ejectLipD < PERFECT_EJECT && this._ejectLipD > -3) this.flash('PERFECT TIMING!', '+SPEED   UP / DOWN = angle   EJECT = launch', 'good', 1400);
-    else this.flash('AIM!', 'UP / DOWN = angle   EJECT = launch', 'small', 1400);
-    const car = this.localCar;
-    this._aimCam = makeChaseCam(() => car.position, () => car.velocity, { dist: 9, height: 4.5, side: 3.5, lerp: 6, fov: 60, startFrom: this.ctx.camera.position.clone() });
+    const key = this._keyName();
+    if (reason === 'time') this.flash('TIME!', `TAP ${key} to launch!`, 'warn', 1000);
+    else if (reason === 'lip' || reason === 'fell') this.flash('AUTO-EJECT!', `Next time: HOLD ${key} in the EJECT ZONE`, 'small', 1400);
+    if (this.autoplay && !this._autoTgt) { try { this._autoTgt = this.event.aimTarget?.() || null; } catch { this._autoTgt = null; } }
+    this._aimCam = this._makeAimCam();
     this.ctx.cameraRig.setOverride(this._aimCam);
-    console.log(`[mode] stunt: aim (${reason})`);
+    console.log(`[mode] stunt: aim (${reason}) at ${this._ejectLipD.toFixed(1)} m before the lip`);
   }
 
-  _launch() {
-    if (this.phase !== 'aim') return;
-    const car = this.localCar;
-    // horizontal heading from the car's velocity (or runway direction when slow)
+  /** Aim camera: further back + higher than the run-up chase cam and looking ahead/up the runway, so the car, the ramp
+   *  and the first part of the yellow launch arc are all in frame (the old 9 m chase cam put the arc above the screen).
+   *  Fixed look height: the view doesn't bob with the ping-ponging meter. Runs on real dt (smooth in slow-mo). */
+  _makeAimCam() {
+    const car = this.localCar, d = this.runDir, r = this.L.right, side = this.attempt % 2 ? 1 : -1;
+    const st = { pos: this.ctx.camera.position.clone(), look: new THREE.Vector3(), want: new THREE.Vector3(), lookWant: new THREE.Vector3(), init: false };
+    return (cam, dt) => {
+      try {
+        dt = Math.min(0.1, dt || 0.016);
+        const p = car.position;
+        st.want.set(p.x - d.x * 11 + r.x * side * 3, p.y + 4.8, p.z - d.z * 11 + r.z * side * 3);
+        st.lookWant.set(p.x + d.x * 12, p.y + 2.6, p.z + d.z * 12);
+        if (!st.init) { st.init = true; st.look.copy(p); }
+        st.pos.lerp(st.want, 1 - Math.exp(-dt * 7));
+        st.look.lerp(st.lookWant, 1 - Math.exp(-dt * 4));
+        cam.position.copy(st.pos); cam.lookAt(st.look);
+        if (Math.abs(cam.fov - 66) > 0.05) { cam.fov += (66 - cam.fov) * Math.min(1, dt * 4); cam.updateProjectionMatrix(); }
+        return true;
+      } catch (e) { console.error('[stunt] aim cam', e); return false; }
+    };
+  }
+
+  /** True while releasing the key right now would earn PERFECT TIMING (player-held aim, last 14 m before the lip). */
+  _perfectNow() {
+    if (this.phase !== 'aim' || this._aimReason !== 'hold' || !this.localCar) return false;
+    const d = -this.frameOf(this.localCar.position).s;
+    return d < PERFECT_EJECT && d > -3;
+  }
+
+  /** Launch heading (horizontal unit dx/dz) + speed if the driver left the car right now. Shared by the launch, the aim
+   *  preview arc and the autoplay solver, so all three always agree. */
+  _launchParams(car, perfect) {
+    const o = this._lp;
     _v.copy(car.velocity); _v.y = 0;
     const hs = _v.length();
     if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
-    const carSpeed = Math.max(hs, car.velocity.length());
-    const lipD = this._ejectLipD ?? 99;
-    this._perfect = this._aimReason === 'button' && lipD < PERFECT_EJECT && lipD > -3;
-    const speed = THREE.MathUtils.clamp(22 + carSpeed * 0.4, 22, 42) + (this._perfect ? 2.5 : 0);
-    if (this.autoplay) {
-      // autoplay aims at the event's target (with a little human error) so tests exercise the scoring paths
-      let tgt = null; try { tgt = this.event.aimTarget?.() || null; } catch {}
-      if (tgt) {
-        const f = this.frameOf(car.position);
-        const ang = this._solveAngle(f.s + (this._lOffS ?? 0.6), car.position.y + (this._lOffY ?? 1.3), speed, tgt.s, tgt.y);
-        const sloppy = Math.random() < 0.3 ? 5 : 2.5;
-        if (ang !== null) this.aimAngle = THREE.MathUtils.clamp(ang + (Math.random() - 0.5) * sloppy, this.stunt.aim.min, this.stunt.aim.max);
-      }
-    }
+    o.dx = _v.x; o.dz = _v.z;
+    o.carSpeed = Math.max(hs, car.velocity.length());
+    o.speed = THREE.MathUtils.clamp(22 + o.carSpeed * 0.4, 22, 42) + (perfect ? PERFECT_BONUS : 0);
+    return o;
+  }
+
+  /** how: 'release' (player let go) | 'lip' (held through the lip) | 'auto' (never pressed) | 'timeout'. */
+  _launch(how = 'auto') {
+    if (this.phase !== 'aim') return;
+    const car = this.localCar;
+    this._perfect = how === 'release' && this._perfectNow();
+    const P = this._launchParams(car, this._perfect);
+    const speed = P.speed, carSpeed = P.carSpeed;
+    _v.set(P.dx, 0, P.dz);
+    this._autoKey = false;
+    if (how === 'lip') this.flash('LIP! AUTO-LAUNCH', `Release ${this._keyName()} before the lip for PERFECT TIMING`, 'small', 1300);
     const a = THREE.MathUtils.degToRad(this.aimAngle);
     const vel = new THREE.Vector3(_v.x * Math.cos(a) * speed, Math.sin(a) * speed, _v.z * Math.cos(a) * speed);
     let rag = null;
@@ -227,6 +285,7 @@ export class StuntMode extends Mode {
       bus.emit('driver:ejected', { car, ragdoll: rag, velocity: vel, stunt: true });
     }
     this.ragdoll = rag;
+    this._spinRagdoll(rag);
     // through the windshield! glass, crunch, shake
     try {
       _v2.copy(car.position).addScaledVector(car.forward, 1.2); _v2.y += 1.2;
@@ -247,6 +306,9 @@ export class StuntMode extends Mode {
     { const oy = R.pos.y - car.position.y, os = this.frameOf(R.pos).s - this.frameOf(car.position).s; if (Math.abs(oy) < 4 && Math.abs(os) < 4) { this._lOffY = oy; this._lOffS = os; } }
     { const lf = this.frameOf(R.pos); console.log(`[mode] stunt: launch at s=${lf.s.toFixed(1)} y=${R.pos.y.toFixed(1)} vel=${R.vel.x.toFixed(1)},${R.vel.y.toFixed(1)},${R.vel.z.toFixed(1)}`); }
     R.prev.copy(R.pos); R.t = 0; R.touchdown = null; R.touchdownT = 0; R.restT = 0;
+    // released before the lip: the driver passes through the kicker until past the lip, so a flat launch (skipping,
+    // bowling) flies the arc the preview showed instead of face-planting into the ramp
+    this._ghost = this.frameOf(R.pos).s < 2;
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
     this.phase = 'flight'; this.phaseT = 0;
     this._maxImpact = 0; this._headHits = 0;
@@ -269,7 +331,28 @@ export class StuntMode extends Mode {
     this.ctx.cameraRig.setOverride(this._flightCam);
     if (this._perfect) this.flash('PERFECT TIMING!', '+SPEED BONUS', 'good', 1100);
     try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); this.ctx.audio.play('whoosh', { volume: 0.8 }); } catch {}
-    console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) fallbackRagdoll=${this.ragOwned}`);
+    console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} (hud showed ${(this._hudShownAngle ?? NaN).toFixed(1)}) how=${how} perfect=${this._perfect} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) lipD=${(-this.frameOf(car.position).s).toFixed(1)} aimReal=${this._aimRealT.toFixed(2)}s fallbackRagdoll=${this.ragOwned}`);
+  }
+
+  /** A slow, loose somersault (0.5-1.1 rad/s, mostly head-over-heels, a little roll) so the calmer ragdoll tumbles through
+   *  the air instead of floating stiffly. Adds w x r about the centre of mass to every body: total momentum (and so the
+   *  ballistic arc / flight carrier) is unchanged, and the impact detector sees no net impulse. */
+  _spinRagdoll(rag) {
+    try {
+      if (!rag || !Array.isArray(rag.parts) || typeof rag.comInto !== 'function') return;
+      const C = rag.comInto(new THREE.Vector3());
+      const mag = (0.5 + Math.random() * 0.6) * (Math.random() < 0.75 ? 1 : -1);
+      const R = this.L.right, D = this.runDir, roll = (Math.random() - 0.5) * 0.5;
+      const wx = R.x * mag + D.x * roll, wy = (Math.random() - 0.5) * 0.3, wz = R.z * mag + D.z * roll;
+      for (const p of rag.parts) {
+        const t = p.body.translation(), v = p.body.linvel();
+        const rx = t.x - C.x, ry = t.y - C.y, rz = t.z - C.z;
+        const dvx = wy * rz - wz * ry, dvy = wz * rx - wx * rz, dvz = wx * ry - wy * rx;
+        p.body.setAngvel({ x: wx, y: wy, z: wz }, true);
+        p.body.setLinvel({ x: v.x + dvx, y: v.y + dvy, z: v.z + dvz }, true);
+        if (p.pv) { p.pv[0] += dvx; p.pv[1] += dvy; p.pv[2] += dvz; }
+      }
+    } catch (e) { console.error('[stunt] spin', e); }
   }
 
   /** Low launch angle (deg) that passes through (s1, y1) from (s0, y0) at speed v, or null. */
@@ -282,8 +365,8 @@ export class StuntMode extends Mode {
   }
 
   /** Never get stuck in slow-mo aiming: a failed launch scores 0 and moves on. */
-  _safeLaunch() {
-    try { this._launch(); } catch (e) {
+  _safeLaunch(how) {
+    try { this._launch(how); } catch (e) {
       console.error('[stunt] launch failed', e && e.stack || e);
       this._setSlowmo(1);
       this.phase = 'scored'; this.phaseT = 0;
@@ -441,7 +524,7 @@ export class StuntMode extends Mode {
       const err = K.A.distanceTo(K.C);
       let stop = false;
       if ((rag.lastImpulse || 0) > 140 || rag.sinceImpact < 0.05) stop = true;          // hit something for real
-      else if (K.A.y - gy < 1.15 && K.V.y < 0) stop = true;                                 // about to land: physics takes over
+      else if (!this._ghost && K.A.y - gy < 1.15 && K.V.y < 0) stop = true;                 // about to land: physics takes over
       else if (err > 3) stop = true;                                                       // something is pushing us around
       else { try { if (this.event.carryStop?.(K.A)) stop = true; } catch {} }
       if (stop) { K.on = false; return; }
@@ -578,23 +661,27 @@ export class StuntMode extends Mode {
   applyLocalInput(dt) {
     const car = this.localCar; if (!car) return;
     if (this.phase === 'runup') {
-      if (this.autoplay) { this._autopilot(car); return; }
-      super.applyLocalInput(dt);
+      if (this.autoplay) this._autopilot(car);
+      else super.applyLocalInput(dt);
+      // NITRO IS ALWAYS ON + INFINITE in stunts. The player's nitro key is the eject key (see update()), so whatever the
+      // base input mapping wrote into controls.nitro is overridden here.
+      if (this.started) { car.controls.nitro = true; car.nitro = 1; }
       return;
     }
     const inp = this.ctx.input.getDriveInput(dt);
     if (this.phase === 'aim') {
       car.controls.throttle = 1; car.controls.brake = 0; car.controls.handbrake = false;
       car.controls.steer = this.inputEnabled && !this.autoplay ? inp.steer * 0.5 : 0;
-      car.controls.nitro = false;
-      this._aimInput = this.inputEnabled && !this.autoplay ? inp.aimUp : 0;
+      car.controls.nitro = true; car.nitro = 1; // keep boosting (and the flames burning) through the slow-mo aim
     } else if (this.phase === 'flight' && this.ragdoll && this.inputEnabled) {
       // body english: steer left/right, lean forward/back
       const st = this.autoplay ? 0 : inp.steer, fb = this.autoplay ? 0 : (inp.throttle - inp.brake);
       this._steerDir.set(0, 0, 0);
       if (st || fb) {
         const L = this.L;
-        _v.set(L.right.x * st * 1.4 + L.dir.x * fb * 0.7, 0, L.right.z * st * 1.4 + L.dir.z * fb * 0.7);
+        // (forward lean is subtle: players now still hold W from the run-up when they let go of the eject key, and the
+        //  old 0.7 added ~60 m to a long jump)
+        _v.set(L.right.x * st * 1.4 + L.dir.x * fb * 0.25, 0, L.right.z * st * 1.4 + L.dir.z * fb * 0.25);
         this._steerDir.copy(_v);
         try { this.ragdoll.steer?.(_v, dt); } catch {}
       }
@@ -609,9 +696,46 @@ export class StuntMode extends Mode {
     const fr = car.forward.x * L.right.x + car.forward.z * L.right.z;
     c.steer = THREE.MathUtils.clamp(-(lat * 0.12 + fr * 2.8), -1, 1);
     c.throttle = 1; c.brake = 0; c.handbrake = false;
-    c.nitro = car.speedKmh > 30;
-    const s = this.frameOf(car.position).s;
-    if (s > -6) this._ejectReq = true; // eject right at the lip
+    // hold the (virtual) eject key once inside this attempt's chosen press distance; update() releases it on the meter
+    const d = -this.frameOf(car.position).s;
+    if (d < EJECT_ZONE && d <= this._autoHoldAt) this._autoKey = true;
+  }
+
+  /** Autoplay's wanted launch angle right now (solver toward the event's target + this attempt's human error). */
+  _autoDesired() {
+    const car = this.localCar, { min, max } = this.stunt.aim;
+    let ang = null;
+    const tgt = this._autoTgt;
+    if (tgt && car) {
+      const P = this._launchParams(car, this._perfectNow());
+      const f = this.frameOf(car.position);
+      ang = this._solveAngle(f.s + (this._lOffS ?? 0.6), car.position.y + (this._lOffY ?? 1.3), P.speed, tgt.s, tgt.y);
+    }
+    if (ang === null) ang = this._autoAngle;
+    return THREE.MathUtils.clamp(ang + this._autoErr, min, max);
+  }
+
+  /** One real-time frame of the aim phase: release = launch at the angle on screen, else advance the ping-pong meter. */
+  _aimStep(realDt, down, up) {
+    this._aimRealT += realDt;
+    const auto = this._aimReason !== 'hold';
+    if (this._aimHeld) {
+      // the angle used is the one the HUD showed this frame (the meter only advances below, after the release check)
+      if (up) { this._safeLaunch('release'); return; }
+      if (this._aimRealT > (auto ? AIM_AUTO_TIME + 1.2 : AIM_HOLD_MAX)) { this._safeLaunch('timeout'); return; }
+    } else if (down) this._aimHeld = true; // automatic aim (never pressed): press now, release launches
+    else if (this._aimRealT > AIM_AUTO_TIME) { this._safeLaunch('auto'); return; }
+    // ping-pong meter, driven by REAL time so the slow-mo doesn't slow it down
+    const { min, max } = this.stunt.aim;
+    this._meterT = (this._meterT + realDt / AIM_SWEEP) % 2;
+    const k = this._meterT <= 1 ? this._meterT : 2 - this._meterT;
+    const prev = this.aimAngle;
+    this.aimAngle = min + (max - min) * k;
+    if (this.autoplay && this._aimHeld && !this._autoToLip && this._aimRealT > 0.3 && this.localCar && -this.frameOf(this.localCar.position).s < this._autoRelD) {
+      // let go when the meter crosses the wanted angle; the launch happens next frame at exactly the angle shown now
+      const want = this._autoDesired();
+      if ((prev - want) * (this.aimAngle - want) <= 0 || Math.abs(this.aimAngle - want) < 0.3) this._autoKey = false;
+    }
   }
 
   fixedUpdate(dt) {
@@ -622,15 +746,20 @@ export class StuntMode extends Mode {
     if (car && this.phase === 'runup') {
       this.attemptT += dt;
       const f = this.frameOf(car.position);
-      const canEject = f.s > -90; // within ~90 m of the lip
-      if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', style: 'good', ms: 600 }); }
-      if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: 'Press E / RB to launch yourself', style: 'small', ms: 1500 }); }
-      if (this.attemptT < 0.5) this._ejectReq = false; // fresh attempt: ignore stale requests
-      if (this._ejectReq && canEject) this._enterAim('button');
-      else if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
+      const canEject = f.s > -EJECT_ZONE;
+      if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', sub: `HOLD ${this._keyName()}!`, style: 'good', ms: 600 }); }
+      if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: `HOLD ${this._keyName()}!`, style: 'small', ms: 1000 }); }
+      // (holding the key starts the aim from update(), where key edges are read once per frame)
+      if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
       else if (this.attemptT > ATTEMPT_TIME) this._enterAim('time');
       else if (car.position.y < (this.stadium.groundY ?? 0) - 8) this._enterAim('fell');
-      this._ejectReq = false;
+    } else if (car && this.phase === 'aim' && this._aimReason === 'hold') {
+      // safety: still holding when the car reaches the lip (or drops off the runway) -> launch at the current angle
+      const f = this.frameOf(car.position);
+      if (f.s > -0.5 || (car.airborne && f.s > -8) || car.position.y < (this.stadium.groundY ?? 0) - 8) {
+        this._needRelease = this._holdPrev; // the key is still down: don't let it start anything until released
+        this._safeLaunch('lip');
+      }
     }
   }
 
@@ -639,6 +768,13 @@ export class StuntMode extends Mode {
     if (this.phase !== 'flight' || !this.ragdoll) return;
     const R = this.R;
     if (this.ragOwned) { try { this.ragdoll.fixedUpdate(dt); } catch (e) { console.error(e); } }
+    if (this._ghost) {
+      // re-applied every step (the ragdoll's own spawn-grace logic rewrites its groups at ~0.4 s)
+      const past = this.frameOf(R.pos).s > 2.5 || R.t > 1.2;
+      const cols = this.ragdoll.colliders || [];
+      for (const c of cols) { try { c.setCollisionGroups(past ? DEFAULT_GROUPS.ragdoll : RAG_GHOST_GROUPS); } catch {} }
+      if (past) this._ghost = false;
+    }
     this._carryStep(dt);
     R.prev.copy(R.pos);
     this._readRag(R.pos, R.vel);
@@ -646,7 +782,7 @@ export class StuntMode extends Mode {
     if (args().flightLog && Math.floor(R.t * 8) !== Math.floor((R.t - dt) * 8)) this._logFlight(R);
     const sp = R.vel.length();
     R.restT = sp < 0.8 ? R.restT + dt : 0;
-    if (!R.touchdown && R.t > 0.25) {
+    if (!R.touchdown && R.t > 0.25 && !this._ghost) { // (not while passing through the kicker: the ray would hit the ramp)
       const gy = this._groundY(R.pos);
       if (R.pos.y - gy < 0.95 && R.vel.y < 1) {
         R.touchdown = this._touch.copy(R.pos); R.touchdownT = R.t;
@@ -672,6 +808,53 @@ export class StuntMode extends Mode {
     else if (R.pos.y < -30) this._finishAttempt('fell');
   }
 
+  /** --stuntKeyTest[=shot.png]: drives the REAL input path with synthetic DOM key events (ControlLeft = nitro key).
+   *  Attempt 1: press in the zone, hold ~2.6 s real (meter must ping-pong), release -> launch at the shown angle.
+   *  Attempt 2: press and keep holding -> auto-launch at the lip. Attempt 3: never press -> automatic aim + launch. */
+  _keyTest(realDt) {
+    const T = this._kt || (this._kt = { att: 0, down: false, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, shot: false, logT: 0 });
+    const key = (type) => { window.dispatchEvent(new KeyboardEvent(type, { code: 'ControlLeft', key: 'Control', ctrlKey: type === 'keydown' })); T.down = type === 'keydown'; console.log(`[keytest] ${type} ControlLeft (attempt ${this.attempt}, phase ${this.phase})`); };
+    if (T.att !== this.attempt) { if (T.down) key('keyup'); Object.assign(T, { att: this.attempt, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, logT: 0, reported: false, pressedAt: null, slowLogged: false, releaseAt: null, flS: 0, flN: 0, twS: 0, flLogged: false }); }
+    const car = this.localCar; if (!car || !this.started) return;
+    if (!T.w) { T.w = true; window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' })); } // throttle (held all test long)
+    const d = -this.frameOf(car.position).s;
+    if (this.phase === 'runup' && !T.down && this.attempt <= 2 && d < 70 && this.attemptT > 0.6) { key('keydown'); T.pressedAt = d; }
+    if (this.phase === 'aim') {
+      T.t += realDt;
+      if (T.t > 0.05 && !T.slowLogged) { T.slowLogged = true; console.log(`[keytest] aim: timeScale=${this.ctx.game?.loop?.timeScale} reason=${this._aimReason} held=${this._aimHeld} d=${d.toFixed(1)}`); }
+      const a = this.aimAngle;
+      if (T.prevA !== null && Math.abs(a - T.prevA) > 1e-4) { const dir = Math.sign(a - T.prevA); if (T.dir && dir !== T.dir) { T.flips++; console.log(`[keytest] meter turned at ${T.prevA.toFixed(1)} deg (t=${T.t.toFixed(2)}s real)`); } T.dir = dir; }
+      T.prevA = a; T.lo = Math.min(T.lo, a); T.hi = Math.max(T.hi, a);
+      if ((T.logT += realDt) > 0.2) { T.logT = 0; console.log(`[keytest] t=${T.t.toFixed(2)}s angle=${a.toFixed(1)} timeScale=${this.ctx.game?.loop?.timeScale} d=${d.toFixed(1)}`); }
+      const shot = args().stuntKeyTest;
+      if (this.attempt === 1 && T.t > 1.0 && !T.shot && typeof shot === 'string' && shot.endsWith('.png')) {
+        T.shot = true;
+        if (this._arc) {
+          const m = new THREE.Matrix4(), p = new THREE.Vector3(), out = [];
+          for (const i of [0, 5, 10, 20]) { this._arc.getMatrixAt(i, m); p.setFromMatrixPosition(m); const w = p.clone(); p.project(this.ctx.camera); out.push(`#${i} w=${w.x.toFixed(1)},${w.y.toFixed(1)},${w.z.toFixed(1)} ndc=${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(3)}`); }
+          console.log(`[keytest] arc visible=${this._arc.visible} parent=${this._arc.parent?.type} cam=${this.ctx.camera.position.toArray().map((x) => x.toFixed(1))} ${out.join(' | ')}`);
+        }
+        try { const r = ipcSendSync('capture', shot); console.log(`[keytest] aim screenshot ${r === true ? 'saved' : 'FAILED ' + r}: ${shot}`); } catch (e) { console.error(e); }
+      }
+      if (this.attempt === 1 && T.down && T.t > 2.6) key('keyup');
+    } else if (this.phase === 'flight' && !T.reported) {
+      T.reported = true;
+      console.log(`[keytest] attempt ${this.attempt} RESULT: pressedAt=${T.pressedAt === null ? 'never' : T.pressedAt.toFixed(1) + ' m'} meterRange=${T.lo.toFixed(1)}..${T.hi.toFixed(1)} (aim ${this.stunt.aim.min}..${this.stunt.aim.max}) turns=${T.flips} aimTime=${T.t.toFixed(2)}s real launchAngle=${this.aimAngle.toFixed(1)} hudShown=${(this._hudShownAngle ?? NaN).toFixed(1)}`);
+      if (T.down && this.attempt === 2) T.releaseAt = this.R.t + 0.5;
+    }
+    if (T.down && this.attempt === 2 && this.phase === 'flight' && this.R.t > (T.releaseAt ?? 9)) key('keyup');
+    // flail metric: mean limb angular speed relative to the torso while airborne (before touchdown)
+    if (this.phase === 'flight' && this.ragdoll?.parts && !this.R.touchdown && this.R.t > 0.3) {
+      try {
+        const tw = this.ragdoll.torso.angvel(); let sum = 0, n = 0;
+        for (const pp of this.ragdoll.parts) { if (!/Arm|Leg|head/.test(pp.name)) continue; const w = pp.body.angvel(); sum += Math.hypot(w.x - tw.x, w.y - tw.y, w.z - tw.z); n++; }
+        T.flS = (T.flS || 0) + sum / n; T.flN = (T.flN || 0) + 1;
+        const tws = Math.hypot(tw.x, tw.y, tw.z); T.twS = (T.twS || 0) + tws;
+        if (args().stuntKeyTest && this.attempt === 1 && this.R.t > 1.0 && !T.fshot && typeof args().stuntKeyTest === 'string') { T.fshot = true; const fp = args().stuntKeyTest.replace(/\.png$/, '_flight.png'); try { ipcSendSync('capture', fp); console.log(`[keytest] flight screenshot: ${fp}`); } catch {} }
+      } catch {}
+    } else if (this.phase === 'scored' && T.flN && !T.flLogged) { T.flLogged = true; console.log(`[keytest] attempt ${this.attempt} FLAIL: mean limb angvel rel. torso=${(T.flS / T.flN).toFixed(2)} rad/s, torso tumble=${(T.twS / T.flN).toFixed(2)} rad/s over ${T.flN} frames`); }
+  }
+
   _logFlight(R) {
     let m = 0, cz = 0, vz = 0;
     for (const pp of (this.ragdoll.parts || [])) { const t = pp.body.translation(), v = pp.body.linvel(); m += pp.mass; cz += t.z * pp.mass; vz += v.z * pp.mass; }
@@ -684,31 +867,27 @@ export class StuntMode extends Mode {
     super.update(dt, alpha);
     // out of event time: wrap up whatever we have so the result gets reported (never hold the session)
     if (this.started && this.localCar && this.phase !== 'done' && this.elapsed > EVENT_TIME_LIMIT - 3) this._enterDone();
-    if (this.ctx.game?.paused) { // offline pause: freeze real-time aim timer too
-      const realMs = dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1) * 1000; // update() gets time-scaled dt
-      if (this._aimStartReal) this._aimStartReal += realMs;
-      if (this._slowUntil) this._slowUntil += realMs;
+    const realDt = Math.min(0.1, dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1)); // update() gets time-scaled dt
+    if (this.ctx.game?.paused) { // offline pause: the aim timers run on accumulated real dt, so they freeze by themselves
+      if (this._slowUntil) this._slowUntil += realDt * 1000;
       return;
     }
     const inp = this.ctx.input;
     const en = this.inputEnabled;
     this._updateIntro();
-    if (this.phase === 'runup' && en && inp.pressed?.('eject') && this.started) {
-      this._ejectReq = true;
-      if (this.localCar && this.frameOf(this.localCar.position).s <= -90) this.flashSmall('TOO EARLY! Get closer to the ramp');
-    }
-    if (this.phase === 'aim') {
-      const realT = (performance.now() - this._aimStartReal) / 1000;
-      const realDt = Math.min(0.1, dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1));
-      const { min, max } = this.stunt.aim;
-      if (this.autoplay) {
-        this.aimAngle += (this._autoAngle - this.aimAngle) * Math.min(1, realDt * 6);
-        if (realT > 0.7) this._safeLaunch();
-      } else {
-        this.aimAngle = THREE.MathUtils.clamp(this.aimAngle + (this._aimInput || 0) * 55 * realDt, min, max);
-        if ((en && realT > 0.12 && inp.pressed?.('eject')) || realT > AIM_REAL_TIME) this._safeLaunch();
-      }
-    }
+    if (args().stuntKeyTest) this._keyTest(realDt);
+    // EJECT KEY = the NITRO key (Ctrl / N / pad A; nitro is automatic in stunts) or E / pad RB.
+    // KEY DOWN (in the eject zone) = slow-mo + ping-pong angle meter; KEY UP = launch at the angle shown.
+    const car = this.localCar;
+    let held = false;
+    if (car && this.started && en) held = this.autoplay ? !!this._autoKey : !!(inp.held?.('nitro') || inp.held?.('eject'));
+    const down = held && !this._holdPrev, up = !held && this._holdPrev;
+    this._holdPrev = held;
+    if (!held) this._needRelease = false;
+    if (this.phase === 'runup' && held && !this._needRelease && car) {
+      if (-this.frameOf(car.position).s < EJECT_ZONE) this._enterAim('hold');
+      else if (down) this.flashSmall(`TOO EARLY! HOLD ${this._keyName()} IN THE EJECT ZONE`);
+    } else if (this.phase === 'aim') this._aimStep(realDt, down, up);
     this._updateArc();
     this._updatePopups(dt);
     if (this.stunt.recordLine) this._updateRecordLine();
@@ -733,33 +912,36 @@ export class StuntMode extends Mode {
     const show = this.phase === 'aim' && !!car;
     if (!this._arc) {
       if (!show) return;
-      const N = 36;
-      const g = this.D.add(new THREE.BufferGeometry());
-      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
-      const m = this.D.add(new THREE.PointsMaterial({ color: 0xffe14a, size: 0.55, sizeAttenuation: true, transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
-      this._arc = new THREE.Points(g, m);
-      this._arc.frustumCulled = false; this._arc.renderOrder = 5;
+      // instanced little spheres (THREE.Points rendered as 1-px dots in this renderer: the arc was invisible)
+      const N = 30;
+      const g = this.D.add(new THREE.SphereGeometry(0.3, 8, 6));
+      const m = this.D.add(new THREE.MeshBasicMaterial({ color: 0xffe14a, fog: false, toneMapped: false }));
+      this._arc = new THREE.InstancedMesh(g, m, N);
+      this._arc.frustumCulled = false; this._arc.renderOrder = 5; this._arc.castShadow = false; this._arc.receiveShadow = false;
+      this._arcM = new THREE.Matrix4();
       this.ctx.scene.add(this._arc);
     }
     this._arc.visible = show;
     if (!show) return;
-    _v.copy(car.velocity); _v.y = 0;
-    const hs = _v.length();
-    if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
-    const speed = THREE.MathUtils.clamp(22 + Math.max(hs, car.velocity.length()) * 0.4, 22, 42);
+    // same heading/speed the launch will use if released now (incl. the PERFECT TIMING bonus) and the meter's angle
+    const P = this._launchParams(car, this._perfectNow()), speed = P.speed;
     const a = THREE.MathUtils.degToRad(this.aimAngle);
-    const vx = _v.x * Math.cos(a) * speed, vz = _v.z * Math.cos(a) * speed, vy = Math.sin(a) * speed;
+    const vx = P.dx * Math.cos(a) * speed, vz = P.dz * Math.cos(a) * speed, vy = Math.sin(a) * speed;
     const g = -(this.ctx.physics.gravityY || -12.26);
-    const so = this._lOffS ?? 0.6, x0 = car.position.x + _v.x * so, y0 = car.position.y + (this._lOffY ?? 1.3), z0 = car.position.z + _v.z * so;
+    const so = this._lOffS ?? 0.6, x0 = car.position.x + P.dx * so, y0 = car.position.y + (this._lOffY ?? 1.3), z0 = car.position.z + P.dz * so;
+    this._arc.material.color.setHex(this._perfectNow() ? 0x5dff3a : 0xffe14a);
     const gy = this.stadium.groundY ?? 0;
     const tLand = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * g * (y0 - gy)))) / g;
     const T = tLand * 0.45;
-    const arr = this._arc.geometry.attributes.position.array, N = arr.length / 3;
+    const A = this._arc, M = this._arcM, N = A.count;
     for (let i = 0; i < N; i++) {
       const t = (i + 1) / N * T;
-      arr[i * 3] = x0 + vx * t; arr[i * 3 + 1] = y0 + vy * t - 0.5 * g * t * t; arr[i * 3 + 2] = z0 + vz * t;
+      const sc = 1 + i / N * 0.8; // a bit bigger far away so the end of the hint still reads
+      M.makeScale(sc, sc, sc);
+      M.setPosition(x0 + vx * t, y0 + vy * t - 0.5 * g * t * t, z0 + vz * t);
+      A.setMatrixAt(i, M);
     }
-    this._arc.geometry.attributes.position.needsUpdate = true;
+    A.instanceMatrix.needsUpdate = true;
   }
 
   /** "TO BEAT" line across the field at the current leader's distance (distance events). */
@@ -899,8 +1081,18 @@ export class StuntMode extends Mode {
     s.lastScore = this.lastResult ? this.lastResult.score : null; s.lastText = this.lastResult ? this.lastResult.text : null;
     s.best = row ? row.best : null; s.unit = this.stunt.unit; s.hint = this.stunt.hint;
     s.attemptTimeLeft = this.phase === 'runup' && this.started ? Math.max(0, ATTEMPT_TIME - this.attemptT) : null;
-    s.distanceToRamp = this.localCar && this.phase === 'runup' ? Math.max(0, -this.frameOf(this.localCar.position).s) : null;
-    s.canEject = this.phase === 'runup' && s.distanceToRamp !== null && s.distanceToRamp < 90;
+    s.distanceToRamp = this.localCar && (this.phase === 'runup' || this.phase === 'aim') ? Math.max(0, -this.frameOf(this.localCar.position).s) : null;
+    s.canEject = this.phase === 'runup' && this.started && s.distanceToRamp !== null && s.distanceToRamp < EJECT_ZONE;
+    // hold-to-aim / release-to-launch prompt data
+    s.ejectKey = this._keyName();               // 'CTRL' (keyboard) | 'A' (pad) — the nitro key; E / RB also work
+    s.ejectZone = EJECT_ZONE; s.perfectWindow = PERFECT_EJECT;
+    s.aimHeld = this.phase === 'aim' && !!this._aimHeld;   // true: RELEASE launches
+    s.aimAuto = this.phase === 'aim' && this._aimReason !== 'hold'; // automatic aim (never pressed): TAP launches
+    s.aimAutoLeft = s.aimAuto && !this._aimHeld ? Math.max(0, AIM_AUTO_TIME - this._aimRealT) : null;
+    s.perfectNow = this._perfectNow();
+    s.holdingEarly = this.phase === 'runup' && this._holdPrev && !this._needRelease && !s.canEject;
+    s.nitroInfinite = true;
+    this._hudShownAngle = this.aimAngle; // (launch log: the angle the HUD showed vs the angle launched)
     let lab = null;
     if ((this.phase === 'flight' || this.phase === 'scored') && this.event?.liveLabel && this.ragdoll) { try { lab = this.event.liveLabel(this.R); } catch {} }
     if (!lab && this.event?.label) { try { lab = this.event.label(); } catch {} }
@@ -926,7 +1118,7 @@ export class StuntMode extends Mode {
     this._restoreCarGroups();
     this._disposeRagdoll();
     try { this._offAttempt?.(); } catch {}
-    if (this._arc) { this.ctx.scene.remove(this._arc); this._arc = null; }
+    if (this._arc) { this.ctx.scene.remove(this._arc); try { this._arc.dispose?.(); } catch {} this._arc = null; }
     if (this._record) { this.ctx.scene.remove(this._record.mesh); if (this._record.label) { this.ctx.scene.remove(this._record.label.sprite); this._record.label.dispose(); } this._record = null; }
     for (const m of this.markers) { this.ctx.scene.remove(m.grp); m.label.dispose(); }
     this.markers.length = 0;

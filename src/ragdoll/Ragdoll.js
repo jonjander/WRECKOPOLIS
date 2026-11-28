@@ -38,6 +38,20 @@ const PART_DEFS = [
 const KNEE_LIMITS = [0, 2.4];
 const ELBOW_LIMITS = [-2.5, 0];
 
+// In-flight muscles: a LOOSE TUMBLE most of the time (soft, well-damped tone), with an occasional lazy arm windmill and,
+// rarely, a short spread-eagle. (The old flail drove every limb at 7-12 rad/s with stiff motors: read as a spasm.)
+// Calm = SLOW targets with moderate tone (enough to hold a loose starfish-ish pose: arms out, legs apart, so limbs don't
+// sag into each other), not zero tone.
+const LIMB_ANG_DAMP = 2.2;         // limb angular damping (was 1.4)
+const FLY = {
+  armK: 14, armC: 2.6,             // arm tone while tumbling; windmill adds windK on top
+  windK: 10, windAmp: 1.5,         // windmill: AngX swing amplitude (rad) at full strength
+  legK: 14, legC: 2.6, headK: 14, torsoK: 26,
+  speed: [3.4, 4.6],               // rad/s for the windmill / slow limb drift (~0.6 Hz)
+  calm: [1.3, 3.2],                // s between windmill / eagle bursts
+  burst: [0.9, 1.6],               // s per burst
+  eagleChance: 0.22,
+};
 const IMPACT_THRESHOLD = 170;      // N·s summed over all bodies in one step
 const IMPACT_COOLDOWN = 0.15;
 const GRACE_GROUPS = groups(G.RAGDOLL, G.STATIC | G.PROP | G.RAGDOLL);
@@ -124,7 +138,7 @@ export class Ragdoll {
       const bd = RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
         .setLinvel(lvx, lvy, lvz)
-        .setLinearDamping(0.05).setAngularDamping(def.name === 'pelvis' || def.name === 'torso' ? 0.6 : 1.4)
+        .setLinearDamping(0.05).setAngularDamping(def.name === 'pelvis' || def.name === 'torso' ? 0.6 : LIMB_ANG_DAMP)
         .setCcdEnabled(!!def.ccd).setCanSleep(true);
       if (av) bd.setAngvel({ x: av.x, y: av.y, z: av.z });
       const body = world.createRigidBody(bd);
@@ -181,8 +195,10 @@ export class Ragdoll {
     this._graceOn = ignoreCarsFor > 0;
     this._muscle = null;          // current muscle mode: 'flail' | 'limp' | 'eagle' | 'rest'
     this._flailT = Math.random() * 10;
-    this._flailSpeed = 7 + Math.random() * 5;
-    this._eagleTimer = Math.random() * 0.8;
+    this._flailSpeed = FLY.speed[0] + Math.random() * (FLY.speed[1] - FLY.speed[0]);
+    this._burstWait = 0.35 + Math.random() * 0.9; // s until the next windmill / eagle burst
+    this._burstLeft = 0; this._burstEagle = false;
+    this._wind = 0;                                // smoothed windmill strength 0..1
     this._heightAbove = 0;
     this._rayEvery = 0;
     this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
@@ -208,19 +224,20 @@ export class Ragdoll {
     try {
       for (const { joint, kind, name, side } of this.joints) {
         if (mode === 'flail') {
-          const t = this._flailT, s = this._flailSpeed;
-          if (name.startsWith('upperArm')) this._motorSph(joint, 1.5 * Math.sin(t * s + (side > 0 ? 0 : Math.PI)), 0, side * (1.1 + 0.5 * Math.sin(t * s * 0.7 + side)), 30, 2.5);
-          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.6 - 0.6 * Math.sin(t * s * 1.3 + side), 25, 2);
-          else if (name.startsWith('upperLeg')) this._motorSph(joint, 0.7 * Math.sin(t * s * 0.8 + (side > 0 ? 0 : Math.PI)), 0, side * 0.25, 22, 2.5);
-          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.5 + 0.5 * Math.sin(t * s * 0.8 + side), 20, 2);
-          else if (name === 'head') this._motorSph(joint, 0.25 * Math.sin(t * 5), 0.3 * Math.sin(t * 3.3), 0.2 * Math.sin(t * 4.1), 18, 2);
-          else this._motorSph(joint, -0.15, 0, 0.12 * Math.sin(t * 2.3), 30, 3);
+          // loose tumble: soft, slow, well-damped targets; arms windmill (alternating big swings) only during a burst
+          const t = this._flailT, s = this._flailSpeed, w = this._wind;
+          if (name.startsWith('upperArm')) this._motorSph(joint, (0.25 + FLY.windAmp * w) * Math.sin(t * s + (side > 0 ? 0 : Math.PI)), 0, side * (1.2 + 0.12 * Math.sin(t * 1.3 + side)), FLY.armK + FLY.windK * w, FLY.armC);
+          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.45 - 0.25 * Math.sin(t * 1.1 + side), FLY.armK * 0.7, 2);
+          else if (name.startsWith('upperLeg')) this._motorSph(joint, -0.2 + 0.25 * Math.sin(t * 1.2 + (side > 0 ? 0 : Math.PI)), 0, side * 0.6, FLY.legK, FLY.legC); // legs apart: thighs rubbing = contact jitter
+          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.35 + 0.15 * Math.sin(t * 1.0 + side), FLY.legK * 0.7, 2);
+          else if (name === 'head') this._motorSph(joint, 0.1 * Math.sin(t * 1.7), 0.08 * Math.sin(t * 1.1), 0.08 * Math.sin(t * 1.3), FLY.headK, 2.5);
+          else this._motorSph(joint, -0.1, 0, 0.05 * Math.sin(t * 0.9), FLY.torsoK, 3);
         } else if (mode === 'eagle') {
-          if (name.startsWith('upperArm')) this._motorSph(joint, 0, 0, side * 1.45, 35, 3);
-          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.15, 25, 2);
-          else if (name.startsWith('upperLeg')) this._motorSph(joint, 0, 0, side * 0.6, 30, 3);
-          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.15, 25, 2);
-          else this._motorSph(joint, 0.25, 0, 0, 25, 3);
+          if (name.startsWith('upperArm')) this._motorSph(joint, 0, 0, side * 1.45, 16, 3);
+          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.15, 12, 2);
+          else if (name.startsWith('upperLeg')) this._motorSph(joint, 0, 0, side * 0.55, 14, 3);
+          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.15, 12, 2);
+          else this._motorSph(joint, 0.2, 0, 0, 14, 3);
         } else {
           // limp / rest: very weak tone so the pose stays human but floppy
           const k = mode === 'rest' ? 1.5 : 4, c = mode === 'rest' ? 1.2 : 0.8;
@@ -292,14 +309,23 @@ export class Ragdoll {
           else this._graceLeft = 0.1;
         }
       }
-      // muscles: flail while flying, spread-eagle now and then, limp after hits / on the ground
+      // muscles: loose tumble while flying, a lazy arm windmill / short spread-eagle now and then, limp after hits / on
+      // the ground
       const speed2 = this.velocity.lengthSq();
       const flying = this._heightAbove > 0.9 || (speed2 > 64 && this.sinceImpact > 0.3);
       if (flying && this.sinceImpact > 0.25) {
-        this._eagleTimer -= dt;
-        if (this._eagleTimer < -1.4) this._eagleTimer = 0.9 + Math.random() * 1.6;
-        if (this._eagleTimer < 0) this._setMuscles('eagle');
-        else { this._flailT += dt; this._setMuscles('flail'); }
+        this._flailT += dt;
+        if (this._burstLeft > 0) {
+          this._burstLeft -= dt;
+          if (this._burstLeft <= 0) this._burstWait = FLY.calm[0] + Math.random() * (FLY.calm[1] - FLY.calm[0]);
+        } else if ((this._burstWait -= dt) <= 0) {
+          this._burstLeft = FLY.burst[0] + Math.random() * (FLY.burst[1] - FLY.burst[0]);
+          this._burstEagle = Math.random() < FLY.eagleChance;
+        }
+        const windOn = this._burstLeft > 0 && !this._burstEagle ? 1 : 0;
+        this._wind += (windOn - this._wind) * Math.min(1, dt * 3.5); // ease in/out: no snapping limbs
+        if (this._burstLeft > 0 && this._burstEagle) this._setMuscles('eagle');
+        else this._setMuscles('flail');
       } else if (this.restTime > 0.6) this._setMuscles('rest');
       else this._setMuscles('limp');
     } catch (e) { console.error('[ragdoll] fixedUpdate', e); }
