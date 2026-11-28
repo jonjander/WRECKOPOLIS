@@ -840,6 +840,10 @@ export class SessionCore {
             if (info.sid === s.id && info.v > s.v && this.lnow() - this._lastSyncReq > 1000) { this._lastSyncReq = this.lnow(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
             // split-brain heal: someone runs a different session -> pull its players in
             if (info.sid && info.sid !== s.id && this.lnow() - (info.copyReqAt || -1e15) > 3000) { info.copyReqAt = this.lnow(); this.net.send(from, 'ses', { t: 'req', op: 'copy' }, { reliable: true }); }
+          } else if (from === s.leaderId && info.sid === s.id && info.v === (s.v | 0)) {
+            // the leader's summary confirms we have its current version: our state isn't missing, it just didn't change
+            // (before, a follower pulled a full snapshot every ~4 s of a quiet race: ~5 KB JSON per follower at 20 cars)
+            this._lastStateAt = this.lnow();
           } else if (from === s.leaderId && info.sid === s.id && info.v > s.v && this.lnow() - this._lastSyncReq > 2000) {
             this._lastSyncReq = this.lnow();
             this.net.send(from, 'ses', { t: 'req', op: 'sync' }, { reliable: true });

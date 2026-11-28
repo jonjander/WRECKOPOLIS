@@ -367,6 +367,30 @@ const tests = [
     console.log('       (20-peer mesh, session + heartbeats: ' + perPeerKbps.toFixed(0) + ' kbps upload per peer)');
   }],
 
+  ['quiet running event: no periodic full-state resends; follower clock jump does not silence heal/summaries', async () => {
+    // FIX-NETVIS: followers pulled a full snapshot every ~4 s of a quiet race (state unchanged != state missing), and a
+    // follower whose clock jumped back at its first sync stopped healing/summarizing for that long (net.time throttles).
+    const { w, peers } = await lobbyOf(3);
+    const [H, A, B] = peers;
+    H.session.startEvent({ kind: 'race', trackId: 'downtown', laps: 3 });
+    w.run(8000);
+    assert(peers.every((p) => p.s.phase === 'running'), 'running: ' + peers.map((p) => p.s.phase));
+    let fulls = 0;
+    const orig = H.node.core.send.bind(H.node.core);
+    H.node.core.send = (to, ch, d, o) => { if (ch === 'ses' && d && d.t === 'state') fulls++; return orig(to, ch, d, o); };
+    w.run(20000);
+    assert(fulls === 0, `leader sent ${fulls} full states during 20 s of a quiet race`);
+    // follower's net clock jumps back 30 s (first sync after a late load): it must keep re-asserting 'loaded'
+    A.session.reportLoaded();
+    const realTime = A.netApi.time;
+    let skew = 0; A.netApi.time = () => realTime() - skew;
+    skew = 30000;
+    H.s.players[A.id].loaded = false; H.session._applyOwnership(); H.session._changed(); // e.g. it dropped and came back
+    w.run(3000);
+    assert(H.s.players[A.id].loaded === true && H.s.players[A.id].ownerId === A.id, 'follower healed despite its clock jump: loaded=' + H.s.players[A.id].loaded + ' owner=' + H.s.players[A.id].ownerId);
+    void B;
+  }],
+
   ['offline path unchanged (single player, quick race)', async () => {
     const w = new World();
     const P = w.add('X', 'solo', 'Solo');
