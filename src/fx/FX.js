@@ -923,10 +923,20 @@ export class FX {
   _updateFocus(dt) {
     let car = this.focusCar;
     if (this._autoFocus && this.camera) {
-      car = null; let best = 18 * 18;
-      for (const c of this.cars.keys()) {
-        const d2 = c.position.distanceToSquared(this.camera.position);
-        if (d2 < best) { best = d2; car = c; }
+      // no explicit focus: follow the camera rig's target (cars carry the mode ctx), never in menu/attract mode
+      car = null;
+      let ctx = null;
+      for (const c of this.cars.keys()) { ctx = c.ctx; break; }
+      if (ctx && !ctx.game?.attract && !ctx.def?.attract) {
+        const t = ctx.cameraRig?.target;
+        if (t && this.cars.has(t)) car = t;
+        else {
+          let best = 18 * 18;
+          for (const c of this.cars.keys()) {
+            const d2 = c.position.distanceToSquared(this.camera.position);
+            if (d2 < best) { best = d2; car = c; }
+          }
+        }
       }
     }
     const target = car && car.nitroActive && !car.wrecked ? 1 : 0;

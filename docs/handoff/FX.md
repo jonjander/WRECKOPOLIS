@@ -30,7 +30,7 @@
 Post: `renderer.post.params.{boost, damageFlash, slowmo, saturation, vignette, exposure, contrast, grain, bloom, crt}`, `renderer.post.pulseShock(ndcX, ndcY, strength)`, `renderer.post.setHeat(i, ndcX, ndcY, radius, strength)`.
 
 ## Integration notes for the LEAD (please do these)
-1. **Call `ctx.fx.setFocusCar(mode.localCar)`** after the mode loads (and on spectator target changes, e.g. `fx.setFocusCar(cameraRig.target)`). FX drives `post.params.boost` (nitro blur/speed lines/heat shimmer) and `post.params.damageFlash` (hit pulse + low-health heartbeat) from that car. Fallback without the call: the attached car nearest the camera (< 18 m) is used.
+1. **Call `ctx.fx.setFocusCar(mode.localCar)`** after the mode loads (and on spectator target changes, e.g. `fx.setFocusCar(cameraRig.target)`). FX drives `post.params.boost` (nitro blur/speed lines/heat shimmer) and `post.params.damageFlash` (hit pulse + low-health heartbeat) from that car. Fallback without the call: the camera rig's target car (read via `car.ctx.cameraRig.target`), else the attached car nearest the camera (< 18 m); no screen effects at all while `game.attract` (menu background) is true.
 2. Optional: pass `physics` to `new FX({... physics})` in `Game._makeScene` (ctx.physics exists right before). Without it FX grabs `car.ctx.physics` on the first `attachCar`; ground raycasts (decals, spark floors) fall back to `y - 0.5` until then.
 3. `post.params.slowmo` is for whoever owns slow-mo (crash cams): set 0..1 while `loop.timeScale < 1`.
 4. Bloom threshold is 2.0 (linear HDR) so a sunny scene never washes out: WORLD/CARS neon, head/tail lights and signs should use `emissiveIntensity` >= 2.5 to glow.
