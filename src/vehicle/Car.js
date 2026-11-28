@@ -34,7 +34,7 @@ import { args as cliArgs } from '../core/env.js';
 import { createCarModel } from '../cars/CarModel.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { bus } from '../core/events.js';
-import { getTuning, torqueCurve, SURFACES, MATERIAL_HARDNESS } from './tuning.js';
+import { getTuning, torqueCurve, SURFACES, MATERIAL_HARDNESS, DERBY } from './tuning.js';
 
 export const PART_NAMES = ['bumperF', 'bumperR', 'hood', 'trunk', 'doorL', 'doorR', 'mirrorL', 'mirrorR', 'spoiler', 'wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'];
 const WHEEL_PART = { wheelFL: 0, wheelFR: 1, wheelRL: 2, wheelRR: 3 };
@@ -60,6 +60,10 @@ const LAT_GRIP_BOOST = 0.25;       // extra lateral grip (both axles) from ~30 k
 const BLAST_MAX_LIFT = 2.0;        // m: an explosion lifts a car at most this high above the ground (owner request)
 const BLAST_MAX_SHOVE = 4.5;       // m/s: max horizontal Δv from a blast
 const BLAST_DAMAGE_FRACTION = 0.02; // blast damage = 2 % of the old curve (owner request)
+// FIX-DERBY (all modes): reversing used to spin the leading (rear) wheels so the car could hardly turn (R ≈ 20 m), and FWD
+// cars spun out (front = trailing axle). Reverse now has traction control and a speed cap.
+const REV_VMAX = 26 / 3.6;          // m/s: drive torque fades out above this in reverse
+const REV_SLIP = 0.12;              // max driven-wheel slip ratio in reverse
 const BLAST_RAY_GROUPS = groups(G.WHEELRAY, G.STATIC);
 const SWEEP_GROUPS = groups(G.CAR, G.PROP);
 // wheels ride on static geometry AND on other cars (cars can climb/land on each other); our car colliders opt in to wheel rays
@@ -262,6 +266,10 @@ export class Car {
     this._preImpactVel = new THREE.Vector3();
     this._velHist = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     this._velHistI = 0;
+    // horizontal body speed at the start of the last 4 fixed steps, local AND remote cars (derby speed rule: both sides of a
+    // car-car hit compare the same pre-impact speeds)
+    this._spdHist = [0, 0, 0, 0]; this._spdHistI = 0;
+    this._pairK = { other: null, k: 0, t: -1 };
     this._steerAngle = 0; this._steerPull = 0; this._wobbleT = 0;
     this._wheelTorque = 0; this._driveInertia = 0; this._shiftT = 0; this._limiterT = 0; this._revHold = 0;
     this._sinceShift = 10; this._lastShiftUp = true;
@@ -277,6 +285,7 @@ export class Car {
     this._restH = 0.45;   // CoM height above the ground at rest (measured while all 4 wheels touch; blast lift cap)
     this._scrapeTarget = 0; this._scrapeEvtT = 0; this._impactEvtT = 0;
     this._lastAttackerT = 0;
+    this._dmgInfoObj = { dv: 0, v: 0, atk: 0, mat: '' }; this._dmgInfo = null; // car:damage `info` (impacts; read it synchronously)
     this._detachedMask = 0;
     this._detachedObjs = [];
     this._lastDamageLevel = -1;
@@ -336,6 +345,8 @@ export class Car {
     this._time += dt;
     const t0 = PERF.on ? performance.now() : 0;
     try {
+      const lv0 = this.body.linvel();
+      this._spdHist[this._spdHistI] = Math.sqrt(lv0.x * lv0.x + lv0.z * lv0.z); this._spdHistI = (this._spdHistI + 1) & 3;
       if (this.isLocal) this._simulate(dt);
       else this._remoteStep(dt);
     } catch (e) {
@@ -480,6 +491,7 @@ export class Car {
     this._updateDrivetrain(dt, driveIn, grounded, speedAbs);
 
     // ---------------- steering ----------------
+    const DZ = this.ctx.derby ? DERBY : null; // derby-only handling + damage (tuning.js DERBY)
     const vLatBody = vel.dot(right);
     const beta = speedAbs > 2 ? Math.atan2(vLatBody, Math.max(speedAbs, 0.5)) : 0;
     this.driftAngle = grounded && speed > 0 ? beta : 0;
@@ -487,7 +499,9 @@ export class Car {
     const vv2 = Math.max(speedAbs * speedAbs, 1);
     const latBoost = 1 + LAT_GRIP_BOOST * clamp((speedAbs - 8) / 20, 0, 1);
     const limK = Math.atan(spec.dims.wheelbase * T.grip * latBoost * g / vv2) + T.slipPeak * STEER_PEAK_MARGIN;
-    const lim = Math.min(T.maxSteer, limK, T.maxSteer / (1 + speedAbs / (T.steerSpeedRef * STEER_REF_K)));
+    // derby: extra lock at parking speeds (fades out by ~30 km/h) for tight manoeuvring in the bowl
+    const maxSteer = DZ ? T.maxSteer * (1 + (DZ.maxSteerMul - 1) * clamp(1 - speedAbs / 8, 0, 1)) : T.maxSteer;
+    const lim = Math.min(maxSteer, limK, maxSteer / (1 + speedAbs / (T.steerSpeedRef * STEER_REF_K)));
     let target = steerIn * Math.max(lim, 0.09);
     // countersteer assist only once the car is really sliding (inside the deadzone it just fought normal grip cornering)
     const betaEx = beta > CS_DEADZONE ? beta - CS_DEADZONE : beta < -CS_DEADZONE ? beta + CS_DEADZONE : 0;
@@ -496,7 +510,7 @@ export class Car {
       this._wobbleT += dt * (2 + speedAbs * 0.25);
       target += this._steerPull * (0.6 + 0.4 * Math.sin(this._wobbleT)) * Math.min(1, speedAbs / 15);
     }
-    target = clamp(target, -T.maxSteer, T.maxSteer);
+    target = clamp(target, -maxSteer, maxSteer);
     const sRate = STEER_RATE * dt;
     this._steerAngle += clamp(target - this._steerAngle, -sRate, sRate);
     const steerAngle = this._steerAngle;
@@ -534,14 +548,15 @@ export class Car {
       rw.addScaledVector(n, -rw.dot(n)).normalize();
       const vLong = wh.vp.dot(fw), vLat = wh.vp.dot(rw);
       const surf = SURFACES[wh.surface] || SURFACES.asphalt;
-      let mu = T.grip * surf.grip * (rear ? T.gripRear : 1) * gripMul;
+      const sGrip = DZ && DZ.surfaceGrip[wh.surface] !== undefined ? DZ.surfaceGrip[wh.surface] : surf.grip;
+      let mu = T.grip * sGrip * (rear ? T.gripRear : 1) * gripMul;
       let Fz = Math.min(wh.load, 3 * wh.staticLoad);
       // arcade lateral grip boost that grows with speed (tighter lines at 100-150 km/h), a bit more on the front axle
       let latMul = (wh.front ? FRONT_LAT : 1) * latBoost;
       // nitro (FIX-HANDLING): the car stays planted and steerable on boost — front bites a little harder, the rear is only a
       // touch looser for fun (was: front load ×0.85 / grip ×0.9 and rear grip ×0.72 = heavy understeer, then snap)
       if (nitroOn) { if (wh.front) latMul *= 1.06; else latMul *= 0.93; }
-      if (hand && rear) latMul *= 0.85;
+      if (hand && rear) latMul *= DZ ? DZ.handRearLat : 0.85;
       // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides; halved on nitro)
       if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
       // lift-off oversteer on FWD: off throttle while turning lightens the rear
@@ -573,6 +588,17 @@ export class Car {
       // and powerslides with steering/handbrake are untouched)
       if (tcs && wh.driven && vLong > 0) {
         const maxOm = (vLong + Math.max(1.5, vLong * 0.07)) / R;
+        if (om > maxOm) om = maxOm;
+      }
+      // reverse traction control (all modes): spinning the leading axle in reverse killed its lateral grip
+      if (this.gear < 0 && wh.driven && vLong < 0.5) {
+        // (front driven wheels trail in reverse: half the slip, or FWD cars pirouette)
+        const minOm = (vLong - Math.max(wh.front ? 0.2 : 0.35, -vLong * REV_SLIP * (wh.front ? 0.5 : 1))) / R;
+        if (om < minOm) om = minOm;
+      }
+      // derby: steering at low speed keeps front driven wheels near peak slip (FWD/AWD launch turns used to plough straight on)
+      if (DZ && wh.front && wh.driven && this.gear > 0 && Math.abs(steerIn) > 0.3 && speedAbs < 15 && vLong > -0.5) {
+        const maxOm = (Math.max(0, vLong) + Math.max(0.35, Math.max(0, vLong) * DZ.launchSlip)) / R;
         if (om > maxOm) om = maxOm;
       }
       om = clamp(om, -250, 250);
@@ -658,14 +684,17 @@ export class Car {
       const ba = Math.abs(beta);
       // (FIX-HANDLING) base damping is halved while the car is gripping (it resisted every turn-in = understeer) and comes
       // back in full as a slide develops
-      let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1) * (0.5 + 0.5 * clamp(ba / 0.18, 0, 1));
+      const dBase = DZ ? 0.5 * DZ.yawDampMul : 0.5;
+      let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1) * (dBase + (1 - dBase) * clamp(ba / 0.18, 0, 1));
       if (!hand && ba > 0.3 && yawRate * beta > 0) damp += (ba - 0.3) * 14;
       tq.addScaledVector(up, -I.y * damp * yawRate * dt);
       // rotation assist: steering at speed adds a yaw torque so the car rotates into slides (FlatOut-style)
-      if (speedAbs > 5 && this.gear > 0) {
+      // (derby: stronger and from walking pace — most derby turning happens at 20-50 km/h)
+      const rv0 = DZ ? DZ.rotAssistV0 : 5, rv1 = DZ ? DZ.rotAssistV1 : 20;
+      if (speedAbs > rv0 && this.gear > 0) {
         // fades out as the slide grows (and reverses into a catch when the car is already rotating past ~30°)
         const fade = hand ? 1 : clamp(1 - Math.abs(beta) / 0.45, -0.3, 1);
-        const rot = T.rotAssist * steerIn * clamp((speedAbs - 5) / 15, 0, 1) * (hand ? 1.8 : 1) * (0.6 + 0.4 * driveIn) * fade;
+        const rot = T.rotAssist * (DZ ? DZ.rotAssistMul : 1) * steerIn * clamp((speedAbs - rv0) / (rv1 - rv0), 0, 1) * (hand ? 1.8 : 1) * (0.6 + 0.4 * driveIn) * fade;
         tq.addScaledVector(up, -I.y * rot * dt);
       }
       // roll & pitch rate damping (keeps curbs and landings from flicking the car)
@@ -724,7 +753,7 @@ export class Car {
         });
         if (impactSpeed > 14) {
           const dmg = Math.pow((impactSpeed - 14) / 18, 1.5) * 0.22 / T.durability;
-          this._damage(dmg, this._fwd.y < -0.1 ? 'front' : 'rear', null, null, null);
+          this._damage(dmg, this._fwd.y < -0.1 ? 'front' : 'rear', null, null, null, 0, false, 'land');
         }
       }
       this.airborne = false;
@@ -830,6 +859,7 @@ export class Car {
         if (this._limiterT <= 0) {
           te = T.peakTorque * torqueCurve(rpm / T.redline) * driveIn;
           te *= (0.4 + 0.6 * this.engineHealth) * (this.nitroActive ? 1.2 : 1);
+          if (gear < 0 && speedAbs > REV_VMAX * 0.8) te *= clamp((REV_VMAX - speedAbs) / (REV_VMAX * 0.2), 0, 1); // reverse speed cap
         }
       }
     }
@@ -1018,10 +1048,33 @@ export class Car {
     // hits from below (ramp transitions, bottoming out on landings, curbs) are mostly forgiven — sparks, not damage
     const upness = dvDir.x * this._upNow.x + dvDir.y * this._upNow.y + dvDir.z * this._upNow.z;
     const fromBelow = !otherCar && upness > 0.6;
+    // pre-impact velocity: biggest sample in the short history (before the solver stopped us)
+    const pre = this._preImpactVel.copy(this._vPre);
+    for (const h of this._velHist) if (h.lengthSq() > pre.lengthSq()) pre.copy(h);
+    // derby (FIX-DERBY): car-car hits hurt more, with the owner's speed rule (faster car takes less, slower/parked car more)
+    // and reinforced noses; wall hits are rated by the approach speed into the wall (the solver's per-step Δv undercounts
+    // a car smacking the arena wall while pitched up on the bank)
+    const DZ = this.ctx.derby ? DERBY : null;
+    let sev = dvMag, dead = fromBelow ? 8 : 3, mul = 1, spdK = 0;
+    if (DZ && !fromBelow) {
+      if (otherCar) {
+        dead = DZ.carDeadZone;
+        spdK = this._speedK(otherCar);
+        mul = DZ.carDmgMul * (spdK >= 0 ? 1 - DZ.fastTakes * spdK : 1 + DZ.slowTakes * -spdK) * (DZ.zoneMul[zone] ?? 1);
+      } else if (kind === 'static' || ud.ref?.barrier) {
+        // only for wall-like pushes (not the nose touching a ramp foot or the bank): full below upness 0.25, none above 0.45
+        const wallish = clamp((0.45 - upness) / 0.2, 0, 1);
+        if (wallish > 0) {
+          const approach = -(pre.x * dvDir.x + pre.y * dvDir.y + pre.z * dvDir.z);
+          if (approach > sev) sev += (Math.min(approach, dvMag * DZ.wallApproachCap) - sev) * wallish;
+          mul = 1 + (DZ.wallDmgMul - 1) * wallish;
+        }
+      }
+    }
     // curve: ~6% at a 10 m/s smack, ~20% at 20 m/s, ~60% for a 150 km/h head-on into concrete (mid durability)
-    const e = Math.max(0, dvMag - (fromBelow ? 8 : 3)) / 30;
+    const e = Math.max(0, sev - dead) / 30;
     const scale = this.ctx.damageScale ?? 1;
-    const dmg = hard * Math.pow(e, 1.4) * 0.5 / T.durability * scale * (fromBelow ? 0.35 : 1);
+    const dmg = hard * Math.pow(e, 1.4) * 0.5 / T.durability * scale * (fromBelow ? 0.35 : 1) * mul;
     if (otherCar) {
       this.lastAttacker = otherCar; this._lastAttackerT = this._time;
       // nitro reward for damage dealt (estimated from the other car's Δv)
@@ -1029,15 +1082,15 @@ export class Car {
       const dmgO = 0.85 * Math.pow(Math.max(0, dvO - 3) / 30, 1.4) * 0.5 / (otherCar.tune?.durability || 1);
       if (dmgO > 0.002) this.addNitro(Math.min(0.25, dmgO * 1.1 + 0.02));
     }
-    // pre-impact velocity: oldest sample in the short history (before the solver stopped us)
-    const pre = this._preImpactVel.copy(this._vPre);
-    for (const h of this._velHist) if (h.lengthSq() > pre.lengthSq()) pre.copy(h);
     if (dvMag > 12 && !fromBelow) this._chaosT = Math.max(this._chaosT, Math.min(1.4, (dvMag - 12) / 10 + 0.5));
     // arcade crash exaggeration: car-on-car (and prop) hits spin the car about the contact point and pop it up a little,
     // so T-bones and PIT taps send cars twirling like in the 90s classics
     if (!fromBelow && (otherCar || kind === 'prop') && dvMag > 5) this._crashKick(pointW, dv, dvMag);
     if (dmg > 0.004) {
-      this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18));
+      const inf = this._dmgInfoObj; inf.dv = dvMag; inf.v = pre.length(); inf.atk = 0; inf.mat = material; inf.up = upness; inf.fb = fromBelow;
+      inf.sev = sev; inf.mul = mul; inf.k = spdK; inf.s = this._preSpeed(); inf.so = otherCar ? otherCar._preSpeed?.() ?? 0 : 0;
+      this._dmgInfo = inf;
+      this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18), false, kind);
       // signature move: brutal frontal stop -> driver through the windshield
       const fwdPre = pre.dot(this.forward);
       if (Car.debug && dmg > 0.03) console.log(`[veh] hit ${this.name} dv=${dvMag.toFixed(1)} zone=${zone} fwdPre=${fwdPre.toFixed(1)} dmg=${dmg.toFixed(3)} kind=${kind}`);
@@ -1045,6 +1098,24 @@ export class Car {
     } else if (dvMag > 2.5) {
       this._dent(lp, dvLocal, Math.min(0.3, dvMag / 30));
     }
+  }
+
+  /** Highest horizontal body speed at the start of the last 4 fixed steps (pre-impact speed; local and remote cars). */
+  _preSpeed() { const h = this._spdHist; return Math.max(h[0], h[1], h[2], h[3]); }
+
+  /**
+   * Derby speed rule: k in -1..1, + = we were faster than `other` before the impact (k = Δspeed / DERBY.speedDiffFull).
+   * Antisymmetric by construction: if the other car already rated this collision (same or previous step) we take -its k,
+   * so both sides of one hit always agree even when they register it one step apart.
+   */
+  _speedK(other) {
+    const now = this.ctx.physics.time ?? this._time;
+    const pk = other._pairK;
+    let k;
+    if (pk && pk.other === this && now - pk.t < 0.04) k = -pk.k;
+    else k = clamp((this._preSpeed() - (other._preSpeed ? other._preSpeed() : other.velocity.length())) / DERBY.speedDiffFull, -1, 1);
+    const mk = this._pairK; mk.other = other; mk.k = k; mk.t = now;
+    return k;
   }
 
   _crashKick(pointW, dv, dvMag) {
@@ -1066,8 +1137,12 @@ export class Car {
     const T = this.tune;
     const ud = c.ud;
     const material = ud.kind === 'car' ? 'metal' : (ud.material || 'concrete');
-    const hard = ud.kind === 'car' ? 0.6 : (MATERIAL_HARDNESS[material] ?? 0.8);
+    const DZ = this.ctx.derby ? DERBY : null;
+    const hOv = DZ ? (ud.hardness ?? ud.ref?.hardness) : undefined; // derby: arena tire barriers carry their own hardness
+    const hard = ud.kind === 'car' ? 0.6 : (typeof hOv === 'number' ? hOv : (MATERIAL_HARDNESS[material] ?? 0.8));
     if (hard < 0.3) return; // brushing plastic cones/foliage doesn't scrape
+    // derby: grinding along the wall (or another car) wears the car down noticeably
+    const sMul = DZ ? (ud.kind === 'car' ? 1 + (DZ.scrapeMul - 1) / 3 : DZ.scrapeMul) : 1;
     // which side is scraping
     const dvLocal = _v4.set(0, 0, 0);
     if (this._time - this._scrapeEvtT > 0.11 || this.scraping > 0.3) {
@@ -1076,7 +1151,7 @@ export class Car {
       const lp = this._contactPointLocal(c, dvLocal, pointW);
       const ax = Math.abs(lp.x) / (this.halfExtents.x || 1), az = Math.abs(lp.z) / (this.halfExtents.z || 1);
       const zone = az >= ax ? (lp.z > 0 ? 'front' : 'rear') : (lp.x > 0 ? 'left' : 'right');
-      const dmg = target * 0.014 * hard * (this.ctx.damageScale ?? 1) / T.durability * clamp(this._time - this._scrapeEvtT, dt, 0.2);
+      const dmg = target * 0.014 * hard * sMul * (this.ctx.damageScale ?? 1) / T.durability * clamp(this._time - this._scrapeEvtT, dt, 0.2);
       if (this._time - this._scrapeEvtT > 0.11) {
         this._scrapeEvtT = this._time;
         const nrm = new THREE.Vector3().copy(pointW).sub(this._curPos); nrm.y = 0;
@@ -1085,7 +1160,7 @@ export class Car {
           car: this, other: ud.ref ?? null, otherKind: ud.kind === 'debris' ? 'prop' : (ud.kind || 'static'),
           point: new THREE.Vector3().copy(pointW), normal: nrm, impulse: tang * 20, relSpeed: tang * 0.15, material, scrape: true,
         });
-        if (dmg > 0) this._damage(dmg, zone, null, null, ud.kind === 'car' ? ud.ref : null, 0, true);
+        if (dmg > 0) this._damage(dmg, zone, null, null, ud.kind === 'car' ? ud.ref : null, 0, true, 'scrape');
       }
     }
   }
@@ -1116,7 +1191,7 @@ export class Car {
   // DAMAGE
   // =====================================================================================================================
   /** Internal damage application. lp/dirLocal: car-local contact point & push direction (for dents). */
-  _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false) {
+  _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false, kind = 'other') {
     if (!(amount > 0) || !this.isLocal) return;
     amount *= this.damageTakenScale; // modes protect the local human player a little (race: ordinary contact never wrecks you)
     if (this.wrecked) {
@@ -1137,7 +1212,8 @@ export class Car {
       this._steerPull = (this._pullSign || 1) * Math.min(0.09, (z.front - 0.35) * 0.18);
     }
     if (lp && dirLocal && dentStrength > 0) this._dent(lp, dirLocal, dentStrength);
-    if (!silent || amount > 0.01) bus.emit('car:damage', { car: this, amount, zone, health: this.health, source: source || null });
+    if (!silent || amount > 0.01) bus.emit('car:damage', { car: this, amount, zone, health: this.health, source: source || null, kind, info: this._dmgInfo });
+    this._dmgInfo = null;
     this._checkParts(zone, amount);
     if (this.health <= 0) this._wreck();
   }
@@ -1307,7 +1383,7 @@ export class Car {
     const lp = _v6.set(dl.x * this.halfExtents.x, 0.2, dl.z * this.halfExtents.z);
     const push = _v7.copy(dl).negate();
     this._preImpactVel.set(0, 0, 0);
-    this._damage(dmg, zone, lp, push, src, Math.min(0.6, fall * 0.5));
+    this._damage(dmg, zone, lp, push, src, Math.min(0.6, fall * 0.5), false, 'blast');
     if (fall > 0.6) this._shatter(zone);
   }
 
@@ -1396,7 +1472,7 @@ export class Car {
       zone = az >= ax ? (lp.z > 0 ? 'front' : 'rear') : (lp.x > 0 ? 'left' : 'right');
       dl = dir ? new THREE.Vector3(dir.x, dir.y, dir.z).normalize().applyQuaternion(_q1) : lp.clone().negate().normalize();
     }
-    this._damage(amount, zone, lp, dl, source, lp ? Math.min(1.2, amount * 5) : 0);
+    this._damage(amount, zone, lp, dl, source, lp ? Math.min(1.2, amount * 5) : 0, false, 'ext');
   }
 
   /** Eject the driver through the windshield. Returns the Ragdoll (or null). launchVelocity (world, m/s) overrides the crash velocity. */
