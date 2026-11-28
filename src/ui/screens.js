@@ -594,12 +594,18 @@ export class LobbyScreen extends Screen {
     const st = this.state();
     const at = st?.autoStartAt ?? null;
     let txt = '';
-    if (at && this.game.net?.time) {
+    if (!this.fake && st && st.phase && st.phase !== 'lobby') {
+      const left = this.game.session.secondsLeft?.();
+      txt = `EVENT IN PROGRESS (${String(st.phase).toUpperCase()}) — YOU'RE IN FROM THE NEXT ONE${left ? ` · ${Math.ceil(left)}S` : ''}`;
+    } else if (at && this.game.net?.time) {
       const s = Math.ceil((at - this.game.net.time()) / 1000);
       if (s > 0) txt = st.autoStartKind === 'others' ? (this.game.session.isLeader ? `EVERYONE ELSE IS READY — AUTO-START IN ${s}… (OR HIT START)` : `WAITING FOR THE LEADER — AUTO-START IN ${s}…`) : `EVERYONE IS READY! AUTO-START IN ${s}…`;
     }
-    else if (this.fake) txt = 'WAITING FOR THE LEADER TO START…';
-    else if (!this.game.session.isLeader) txt = 'WAITING FOR THE LEADER TO START…';
+    else if (this.fake || this.game.session.isLeader) {
+      const hum = Object.values(st?.players || {}).filter((p) => !p.isAI && p.connected !== false);
+      const rdy = hum.filter((p) => p.ready).length;
+      txt = hum.length > 1 ? `${rdy}/${hum.length} READY · YOU'RE THE LEADER: START WHENEVER YOU LIKE` : 'SHARE THE ROOM CODE — OR START RIGHT AWAY WITH CPU DRIVERS';
+    } else txt = 'WAITING FOR THE LEADER TO START… (READY UP TO SPEED THINGS UP)';
     setText(this.auto, txt);
     // periodic ping refresh
     this._pingAcc = (this._pingAcc || 0) + dt; if (this._pingAcc > 2) { this._pingAcc = 0; this._dirty = true; }
