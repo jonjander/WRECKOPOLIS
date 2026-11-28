@@ -13,7 +13,8 @@
 // EXTRA PUBLIC STATE (added by VEHICLE):
 //   angularVelocity, driftAngle (rad, body slip angle), drifting (bool), shifting (bool), revLimiter (bool), exploded (bool),
 //   needsRespawn (bool: flipped/stuck >2.5 s — MODES should respawn and then call reset()), ragdoll (Ragdoll|null while ejected),
-//   detachedParts (Set of part names), lastAttacker (Car|null, the car that last damaged us; cleared after 6 s), tune (physics tuning)
+//   detachedParts (Set of part names), lastAttacker (Car|null, the car that last damaged us; cleared after 6 s), tune (physics tuning),
+//   airSpin {pitch, roll, yaw} (rad rotated since takeoff: + = nose down / right side down / yaw left)
 // METHODS:
 //   setAuthority(local), fixedUpdate(dt), postPhysics(dt), update(dt, alpha),
 //   reset(pos, quat, {repair=false, keepRagdoll=false})   respawn/teleport; repair restores health, parts, dents (model.repair?.())
@@ -22,8 +23,9 @@
 // RAGDOLL LIFETIME: an ejected ragdoll is owned by the car: the car calls ragdoll.fixedUpdate(dt) in postPhysics and ragdoll.update(dt)
 //   in update. Modes may read/steer car.ragdoll (and the return value of ejectDriver) but must not dispose it — call car.restoreDriver()
 //   (or car.reset(), which restores the driver unless {keepRagdoll:true}).
-// EVENTS EMITTED: car:impact, car:damage, car:part, car:wrecked {car, by}, car:explode, explosion, car:nitro, car:land, car:shift
-//   {car, gear, up}, driver:ejected.  LISTENS: 'explosion' (radial blast on LOCAL cars), 'prop:broken' (nitro reward).
+// EVENTS EMITTED: car:impact {…, scrape?}, car:damage {…, source}, car:part, car:wrecked {car, by}, car:explode, explosion, car:nitro,
+//   car:land {car, airTime, impactSpeed, pitch, roll, yaw, flips, rolls, spins, clean}, car:shift {car, gear, up}, driver:ejected.
+//   LISTENS: 'explosion' (radial blast on LOCAL cars), 'prop:broken' (nitro reward).
 // EXPLOSION CONVENTION: payload.force = velocity change (m/s) at the epicentre (same unit as PhysicsWorld.explode strength);
 //   values > 120 are treated as an impulse in N·s for a 1500 kg car. Car explosions use force 24, radius 10.
 import * as THREE from 'three';
