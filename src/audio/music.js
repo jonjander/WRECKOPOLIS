@@ -2,7 +2,7 @@
 // and falls back to "Wreckopolis Radio": a procedural 90s skate-punk generator, so the game is never silent.
 import { getEnv, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
-import { noiseBuf, shaper } from './synth.js';
+import { noiseBuf, shaper, formantVoice } from './synth.js';
 
 const EXTS = new Set(['.mp3', '.ogg', '.wav', '.m4a', '.flac', '.aac', '.opus', '.webm']);
 const XFADE = 2.0;
@@ -227,7 +227,26 @@ class Radio {
     const ll = ctx.createBiquadFilter(); ll.type = 'lowpass'; ll.frequency.value = 3000;
     const ld = ctx.createDelay(1); ld.delayTime.value = 0.3; const lfb = ctx.createGain(); lfb.gain.value = 0.25;
     this.lead.connect(ll); ll.connect(this.comp); ll.connect(ld); ld.connect(lfb); lfb.connect(ld); lfb.connect(this.comp);
+    // gang vocals ("whoa-oh!") with a little slap delay
+    this.vox = ctx.createGain(); this.vox.gain.value = 0.55;
+    const vd = ctx.createDelay(0.5); vd.delayTime.value = 0.11; const vg = ctx.createGain(); vg.gain.value = 0.3;
+    this.vox.connect(this.comp); this.vox.connect(vd); vd.connect(vg); vg.connect(this.comp);
     this.timer = null; this.song = null; this.nextTime = 0; this.step = 0;
+  }
+
+  whoa(t, root, sd) {
+    // "WHOA - OH - OH": 3 syllables, 3 detuned singers spread across the stereo field
+    const syl = [[7, 2.5, 'o'], [12, 1.5, 'o'], [7, 3.5, 'u']];
+    for (let v = 0; v < 3; v++) {
+      const R = Math.random;
+      const pan = this.ctx.createStereoPanner(); pan.pan.value = (v - 1) * 0.6; pan.connect(this.vox);
+      let tt = t + v * 0.012;
+      for (const [iv, len, vow] of syl) {
+        const f = mtof(root + 12 + iv) * (1 + (v - 1) * 0.004), d = len * sd;
+        formantVoice(this.ctx, pan, tt, R, { dur: d, f0: [[0, f * 0.97], [0.05, f], [d, f]], vowels: [[0, 'o'], [d * 0.7, vow]], amp: [[0, 0], [0.04, 0.32], [d * 0.8, 0.28], [d, 0]], vib: 5 + v, vibDepth: 0.012, breath: 0.25, rasp: 2.2 });
+        tt += d;
+      }
+    }
   }
 
   /** Build a song description. R: random fn. */
@@ -247,7 +266,7 @@ class Radio {
     const pent = [0, 3, 5, 7, 10, 12, 15];
     const hook = []; for (let i = 0; i < 16; i++) hook.push(R() < 0.6 ? pent[Math.floor(R() * pent.length)] : null);
     const title = pick(BANDS) + ' - ' + pick(SONGS);
-    return { bpm, key, bars, hook, title, stepDur: 60 / bpm / 2 };
+    return { bpm, key, bars, hook, title, stepDur: 60 / bpm / 2, whoa: R() < 0.75 };
   }
 
   startSong(seedSong) {
@@ -332,6 +351,8 @@ class Radio {
     } else {
       this.chord(t, f, sd * 0.95, 0.85, 4200); // open downstroke 8ths
     }
+    // ---- gang vocals on every other chorus bar
+    if (S.whoa && sec === 'chorus' && i === 0 && (Math.floor(step / 8) % 2) === 0) this.whoa(t, root, sd);
     // ---- square lead hook in second half of choruses
     if (sec === 'chorus' && (Math.floor(step / 8) % 8) >= 4) {
       const h = S.hook[(step % 16)];

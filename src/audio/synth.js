@@ -112,7 +112,7 @@ const VOWELS = {
 /**
  * f0: [[time, hz], ...] (relative seconds), vowels: [[time, 'a'], ...], amp: [[time, gain], ...]
  */
-function formantVoice(ctx, out, t, R, { f0, vowels, amp, dur, vib = 6, vibDepth = 0.03, breath = 0.15, rasp = 2, shift = 1, type = 'sawtooth' }) {
+export function formantVoice(ctx, out, t, R, { f0, vowels, amp, dur, vib = 6, vibDepth = 0.03, breath = 0.15, rasp = 2, shift = 1, type = 'sawtooth' }) {
   const src = ctx.createGain(); src.gain.value = 1;
   const o1 = osc(ctx, type, f0[0][1], t, dur), o2 = osc(ctx, type, f0[0][1] * 1.006, t, dur);
   for (const [tt, f] of f0) { o1.frequency.linearRampToValueAtTime(f, t + tt); o2.frequency.linearRampToValueAtTime(f * 1.006, t + tt); }

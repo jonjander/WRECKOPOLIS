@@ -440,6 +440,7 @@ async function runOfflineTest(args) {
     const radio = new Radio(oc, oc.destination, () => {});
     radio.out.gain.value = 1;
     const song = radio.makeSong();
+    song.whoa = true;
     const startBar = Math.max(0, song.bars.findIndex((b) => b.sec === 'verse') + 6);
     const sub = { ...song, bars: song.bars.slice(startBar) };
     radio.scheduleAll(sub, 0.05, Math.floor(13 / song.stepDur));
