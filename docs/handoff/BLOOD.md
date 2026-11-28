@@ -4,6 +4,12 @@ Branch `polish/blood`. Product-owner order: people and dogs on the tracks that w
 hitting them breaks arms/legs, the next hit rips limbs off; bloody tyre tracks. **ON by default** (`settings.bloodMode`).
 Tone: 90s arcade cartoon gore (big red blobs, cartoon stars, flying heads, goofy dogs with tongues out), never realistic.
 
+> **Update (FIX-NORESPAWN, see `FIX-NORESPAWN.md`)**: the crowd is now a persistent roster (stable ids; crossings have a
+> fixed seeded population that shuttles back and forth instead of an endless stream), killed people/dogs never come back,
+> corpses never fade (soft cap 120/80/48, evicting only far + out-of-view ones), blood splats persist (`decals.js`) and
+> kills are synced to every peer. Where the text below says otherwise (crossing schedule, 80 s corpse sink, 16 corpses),
+> FIX-NORESPAWN.md wins.
+
 ## What was built
 | File | What |
 |---|---|
