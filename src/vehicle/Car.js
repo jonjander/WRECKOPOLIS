@@ -56,6 +56,7 @@ const STEER_REF_K = 3.0;           // lock halves at steerSpeedRef × this (was 
 const STEER_RATE = 7.0;            // rad/s steering rack speed (was 4.5)
 const CS_DEADZONE = 0.07;          // rad of slide before the countersteer assist kicks in (was 0: it fought normal grip cornering)
 const FRONT_LAT = 1.1;             // front lateral grip multiplier (turn-in)
+const LAT_GRIP_BOOST = 0.25;       // extra lateral grip (both axles) from ~30 km/h, full at ~100 km/h
 const BLAST_MAX_LIFT = 2.0;        // m: an explosion lifts a car at most this high above the ground (owner request)
 const BLAST_MAX_SHOVE = 4.5;       // m/s: max horizontal Δv from a blast
 const BLAST_DAMAGE_FRACTION = 0.02; // blast damage = 2 % of the old curve (owner request)
@@ -466,7 +467,8 @@ export class Car {
     this.driftAngle = grounded && speed > 0 ? beta : 0;
     // speed-sensitive lock: kinematic angle for the grip-limited radius + about the tire's peak slip (never far past the peak)
     const vv2 = Math.max(speedAbs * speedAbs, 1);
-    const limK = Math.atan(spec.dims.wheelbase * T.grip * g / vv2) + T.slipPeak * STEER_PEAK_MARGIN;
+    const latBoost = 1 + LAT_GRIP_BOOST * clamp((speedAbs - 8) / 20, 0, 1);
+    const limK = Math.atan(spec.dims.wheelbase * T.grip * latBoost * g / vv2) + T.slipPeak * STEER_PEAK_MARGIN;
     const lim = Math.min(T.maxSteer, limK, T.maxSteer / (1 + speedAbs / (T.steerSpeedRef * STEER_REF_K)));
     let target = steerIn * Math.max(lim, 0.09);
     // countersteer assist only once the car is really sliding (inside the deadzone it just fought normal grip cornering)
@@ -516,7 +518,8 @@ export class Car {
       const surf = SURFACES[wh.surface] || SURFACES.asphalt;
       let mu = T.grip * surf.grip * (rear ? T.gripRear : 1) * gripMul;
       let Fz = Math.min(wh.load, 3 * wh.staticLoad);
-      let latMul = wh.front ? FRONT_LAT : 1;
+      // arcade lateral grip boost that grows with speed (tighter lines at 100-150 km/h), a bit more on the front axle
+      let latMul = (wh.front ? FRONT_LAT : 1) * latBoost;
       // nitro (FIX-HANDLING): the car stays planted and steerable on boost — front bites a little harder, the rear is only a
       // touch looser for fun (was: front load ×0.85 / grip ×0.9 and rear grip ×0.72 = heavy understeer, then snap)
       if (nitroOn) { if (wh.front) latMul *= 1.06; else latMul *= 0.93; }
