@@ -18,9 +18,16 @@
 // Remote cars: snapshot interpolation with an adaptive jitter buffer (~70-300 ms), cubic Hermite position
 // interpolation using the sent velocities, quaternion nlerp, bounded extrapolation (250 ms) when snapshots are late.
 // Timelines are built from arrival times (per sender), so interpolation works even before clocks are synchronized.
+// All replication timing (snapshot stamps, arrival times, playout) runs on each machine's MONOTONIC local clock
+// (net.localTime()), never on the synchronized net.time(): that one jumps by the PCs' clock difference at the first
+// sync / big corrections, which used to drop or freeze every remote car for seconds (FIX-NETVIS root cause #1).
+//
+// Diagnostics: --netStats (or --stats) logs every 2 s
+//   [net] peers= cars= remoteCars= visible= stale= frozen= never= hidden= off= missing= dropped= kbps in/out= rep in/out= ...
+//         humans: <name>=ok(...)|BAD:<why>(...)   (why: never | stale<ms> | frozen(lag,acc) | hidden | off<m> | MISSING)
 import { bus } from '../core/events.js';
 import { args } from '../core/env.js';
-import { encodeSnapshots, decodeSnapshots, extrasOf } from './snapcodec.js';
+import { encodeSnapshots, decodeSnapshots, extrasOf, slowKey, KNOWN2 } from './snapcodec.js';
 
 const MAX_BUF = 32;
 const CARS_PER_MSG = 12;
@@ -35,6 +42,9 @@ export class Replicator {
     this.hz = 25;
     this._acc = 0;
     this._senders = new Map();     // peerId -> {minOff, jit, interval, lastT, lastArr}
+    this._gen = (Math.random() * 256) | 0; // snapcodec v2: handles below are only valid for this generation
+    this._handles = new Map();     // carId -> u8 handle (v2 sender side)
+    this._idMaps = new Map();      // peerId -> {gen, ids: handle -> carId} (v2 receiver side)
     this._offs = [];
     this._rx = 0; this._tx = 0; this._kbps = 0;
     this._logAt = 0;
@@ -42,6 +52,9 @@ export class Replicator {
     try { a = args() || {}; } catch {}
     this._log = !!(a.netlog || a.host || a.join);
     this._follow = a.netFollow ? { at: parseFloat(a.netFollow) || 6, t0: 0, done: false } : null; // debug: chase cam on a remote car
+    // --netStats / --stats: periodic '[net] ...' visibility + bandwidth + CPU line (automated multiplayer tests grep it)
+    this._statsOn = !!(a.netStats || a.stats);
+    this._st = { t0: 0, steps: 0, cpu: 0, rxMsgs: 0, rxBytes: 0, txBytes: 0, dropped: 0, exBytes: 0, vis: new Map() };
     try {
       this._offs.push(net.on('rep', (data, from) => this._onSnap(data, from)));
       this._offs.push(net.on('rev', (m, from) => this._onEvent(m, from)));
@@ -54,7 +67,7 @@ export class Replicator {
   addCar(car, ownerId) {
     if (!car) return;
     const e = {
-      car, ownerId: ownerId || this.localId, buf: [], lastFrom: null, lastRecvAt: 0,
+      car, ownerId: ownerId || this.localId, buf: [], lastFrom: null, lastRecvAt: 0, ownerSince: this._now(),
       target: { p: [0, 0, 0], q: [0, 0, 0, 1], v: [0, 0, 0], w: [0, 0, 0], c: [0, 0, 0, 0, 0], h: 1, n: 0, rpm: 0, wr: 0, dm: 0 },
       extras: null, lastExtras: '', lastExtrasAt: -1e9,
     };
@@ -70,7 +83,7 @@ export class Replicator {
     const e = this.cars.get(carId);
     if (!e || !ownerId || e.ownerId === ownerId) return;
     const wasLocal = e.ownerId === this.localId;
-    e.ownerId = ownerId;
+    e.ownerId = ownerId; e.ownerSince = this._now();
     const isLocal = ownerId === this.localId;
     if (wasLocal !== isLocal) {
       e.buf.length = 0;
@@ -115,21 +128,24 @@ export class Replicator {
     } catch (e) { console.error('[rep] owner sync failed', e); }
   }
 
-  _now() { try { return this.net.time(); } catch { return performance.now(); } }
+  /** Monotonic local ms clock for all replication timing (never the synchronized net.time(), which can jump). */
+  _now() {
+    try { return this.net.localTime ? this.net.localTime() : this.net.time(); } catch { return performance.now(); }
+  }
 
   // ------------------------------------------------------------------ per fixed step
   fixedUpdate(dt) {
+    const c0 = this._statsOn ? performance.now() : 0;
     try {
       const now = this._now();
       const online = this.net.inRoom && this.session && this.session.isOnline !== false; // attract/demo sessions never send
-      if (online) {
-        this._acc += dt;
-        if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(now); }
-      }
-      // Playout clock for remote cars: advances one fixed step per call (catch-up steps of one render frame sample
-      // consecutive times instead of the same wall-clock instant: no heading/position judder at low fps or after a
-      // hitch), never ahead of the wall clock, never more than 5 steps behind it; lag beyond 2 steps (left by slow-mo or
-      // by the loop dropping time after a long stall) is slewed away gently.
+      // Step clock: advances one fixed step per call (catch-up steps of one render frame get consecutive times instead of
+      // the same wall-clock instant), never ahead of the wall clock, never more than 5 steps behind it; lag beyond 2 steps
+      // (left by slow-mo or by the loop dropping time after a long stall) is slewed away gently.
+      // Used as the playout clock for remote cars (no heading/position judder at low fps or after a hitch) AND as the
+      // stamp of the snapshots we send: after a hitch on OUR side the loop runs several steps at once, and stamping
+      // those snapshots with the wall clock made them look simultaneous to every peer (positions 40 ms apart with ~0 ms
+      // between them -> stutter on their screens).
       const dms = dt * 1000;
       let pt = this._playT;
       if (!(pt > now - 250 && pt <= now + 250)) pt = now;
@@ -139,6 +155,19 @@ export class Replicator {
         if (pt > now) pt = now; else if (pt < now - 5 * dms) pt = now - 5 * dms;
       }
       this._playT = pt;
+      if (online) {
+        // snapshot stamp clock: same idea with a wider window (catch-up after hitches up to 250 ms keeps exact step spacing)
+        let st = this._stampT;
+        if (!(st > now - 400 && st <= now)) st = now;
+        else {
+          st += dms;
+          if (st < now - 2 * dms) st += (now - 2 * dms - st) * 0.02;
+          if (st > now) st = now; else if (st < now - 250) st = now - 250;
+        }
+        this._stampT = st;
+        this._acc += dt;
+        if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(st); }
+      }
       for (const e of this.cars.values()) {
         if (e.ownerId === this.localId || !e.buf.length) continue;
         // jitter-buffer changes are time-stretched instead of jumping the sample time: the buffer grows at half playback
@@ -150,34 +179,52 @@ export class Replicator {
         e.delay = delay;
         const t = this._sample(e, pt - delay);
         if (t) { if (this._log) this._headingCheck(e, t); e.car.applyNetTarget(t); }
+        if (this._statsOn && e.buf.length) { const lag = e.buf[e.buf.length - 1].tl - (pt - delay); if (Math.abs(lag) > Math.abs(e.maxLag || 0)) e.maxLag = lag; }
       }
       if (this._follow) this._followRemote(now);
       if (this._log && online && now - this._logAt > 3000) { this._logAt = now; this._debugLog(now); }
       if (now - (this._aiCheckAt || 0) > 1000) { this._aiCheckAt = now; this._fallbackAI(); }
+      if (this._statsOn && online) this._statsStep(now, c0);
     } catch (e) { console.error('[rep] fixedUpdate failed', e); }
   }
 
   _send(now) {
-    const peers = this.net.connectedPeerIds ? this.net.connectedPeerIds().length : 1;
+    const ids = this.net.connectedPeerIds ? this.net.connectedPeerIds() : null;
+    const peers = ids ? ids.length : 1;
     if (!peers) return;
-    const list = [];
+    // compact v2 snapshots only when EVERY connected peer decodes them (a peer on an older build would drop the cars)
+    let v2 = !!(ids && this.net.peerCaps);
+    if (v2) for (const id of ids) { const c = this.net.peerCaps(id); if (!c || !(c.sv >= 2)) { v2 = false; break; } }
+    const list = this._list || (this._list = []);
+    list.length = 0;
     for (const [id, e] of this.cars) {
       if (e.ownerId !== this.localId) continue;
       let s;
       try { s = e.car.getNetState(); } catch { continue; }
       if (!s) continue;
-      let ex = extrasOf(s);
-      if (ex && (ex !== e.lastExtras || now - e.lastExtrasAt > 1000)) { e.lastExtras = ex; e.lastExtrasAt = now; } else ex = '';
-      list.push({ id, s, extras: ex });
+      let ex = extrasOf(s, v2 ? KNOWN2 : undefined);
+      if (ex && (ex !== e.lastExtras || now - e.lastExtrasAt > 1000)) { e.lastExtras = ex; e.lastExtrasAt = now; this._st.exBytes += (ex.length + 2) * peers; } else ex = '';
+      const item = { id, s, extras: ex, handle: 0, sendId: false, slow: false };
+      if (v2) {
+        let h = this._handles.get(id);
+        if (h === undefined) { h = this._handles.size & 255; this._handles.set(id, h); }
+        item.handle = h;
+        // id string + slow block: on change and as 0.5 s keyframes (peers that join late / lost packets catch up)
+        if (!(now - (e.idAt ?? -1e9) < 500)) { item.sendId = true; e.idAt = now; }
+        const sk = slowKey(s);
+        if (sk !== e.slowK || !(now - (e.slowAt ?? -1e9) < 500)) { item.slow = true; e.slowK = sk; e.slowAt = now; }
+      }
+      list.push(item);
     }
     if (!list.length) return;
     let bytes = 0;
     for (let i = 0; i < list.length; i += CARS_PER_MSG) {
-      const msg = encodeSnapshots(now, list.slice(i, i + CARS_PER_MSG));
+      const msg = encodeSnapshots(now, list.length <= CARS_PER_MSG ? list : list.slice(i, i + CARS_PER_MSG), v2 ? { v: 2, gen: this._gen } : undefined);
       bytes += msg.length + 40; // + packet header estimate
       this.net.broadcast('rep', msg, { reliable: false });
     }
     this._tx += bytes * peers;
+    this._st.txBytes += bytes * peers;
     // adapt rate to stay within a home upload budget
     const kbps = bytes * peers * this.hz * 8 / 1000;
     this._kbps = kbps;
@@ -189,26 +236,40 @@ export class Replicator {
     try {
       if (!(data instanceof Uint8Array) || (this.session && this.session.isOnline === false)) return;
       const arr = this._now();
-      const { t, cars } = decodeSnapshots(data);
+      const { t, v, gen, cars } = decodeSnapshots(data);
+      let idm = null;
+      if (v === 2) {
+        idm = this._idMaps.get(from);
+        if (!idm || idm.gen !== gen) { idm = { gen, ids: [] }; this._idMaps.set(from, idm); if (this._idMaps.size > 64) this._idMaps.delete(this._idMaps.keys().next().value); }
+      }
       this._rx++;
+      this._st.rxMsgs++; this._st.rxBytes += data.length + 40;
       // per-sender timeline: tl = t + minOff (minOff ~ one-way latency + clock offset), jitter from the spread
       let sd = this._senders.get(from);
       if (!sd) { sd = { minOff: arr - t, jit: 10, interval: 40, lastT: t }; this._senders.set(from, sd); if (this._senders.size > 64) this._senders.delete(this._senders.keys().next().value); }
       const off = arr - t;
+      // the sender's clock went backwards by > 1 s (restarted process with the same id / older build stamping
+      // net.time()): no reordering is that large -> rebase this sender's timeline on the arrival time
+      if (t < sd.lastT - 1000) { sd.minOff = off; sd.lastT = t; }
       if (off < sd.minOff) sd.minOff = off; else sd.minOff += (off - sd.minOff) * 0.01;
       sd.jit += (Math.abs(off - sd.minOff) - sd.jit) * 0.1;
       if (t > sd.lastT) { const iv = t - sd.lastT; if (iv < 1000) sd.interval += (iv - sd.interval) * 0.1; sd.lastT = t; }
       const tl = t + sd.minOff;
       for (const c of cars) {
-        const e = this.cars.get(c.id);
+        let cid = c.id;
+        if (idm) { if (cid) idm.ids[c.handle] = cid; else cid = idm.ids[c.handle]; } // v2: id only in keyframes
+        const e = cid ? this.cars.get(cid) : null;
         if (!e || e.ownerId === this.localId) continue;
         // only the current owner drives a car; tolerate a lagging ownership view for 0.5 s
         if (from !== e.ownerId && e.lastFrom === e.ownerId && arr - e.lastRecvAt < 500) continue;
         if (c.extras) e.extras = c.extras;
         if (e.extras) Object.assign(c.s, e.extras);
+        // v2 slow block (gear, damage, detached parts, exploded/ejected) is sent on change: keep the last one per car
+        if (v === 2) { if (c.slow) e.slow = c.slow; if (e.slow) Object.assign(c.s, e.slow); } else e.slow = null;
         if (e.lastFrom !== from) e.buf.length = 0; // new simulator -> new timeline
         e.lastFrom = from; e.lastRecvAt = arr;
-        this._push(e, { tl, s: c.s, t });
+        if (!e.firstRecvAt) e.firstRecvAt = arr;
+        if (this._push(e, { tl, s: c.s, t })) e.lastAcceptAt = arr; else this._st.dropped++;
       }
     } catch (e) { /* malformed snapshot: ignore */ }
   }
@@ -216,14 +277,20 @@ export class Replicator {
   _push(e, snap) {
     const b = e.buf;
     if (b.length && snap.tl <= b[b.length - 1].tl) {
-      if (snap.tl < b[b.length - 1].tl - 1000) return;
+      if (snap.tl < b[b.length - 1].tl - 1000) return false;
       // late/reordered: insert in order (dupes dropped)
       let i = b.length - 1;
       while (i >= 0 && b[i].tl > snap.tl) i--;
-      if (i >= 0 && b[i].tl === snap.tl) return;
+      if (i >= 0 && b[i].tl === snap.tl) {
+        // same timeline slot: a backlog burst processed after a stall (all arrive "now"). Keep the NEWEST data, not the
+        // oldest (the car used to show a ~1.5 s old position first, then cut).
+        if (snap.t > b[i].t) { b[i] = snap; return true; }
+        return false;
+      }
       b.splice(i + 1, 0, snap);
     } else b.push(snap);
     if (b.length > MAX_BUF) b.splice(0, b.length - MAX_BUF);
+    return true;
   }
 
   _delayFor(peerId) {
@@ -296,6 +363,93 @@ export class Replicator {
     for (const e of this.cars.values()) (e.ownerId === this.localId ? local++ : remote++);
     let d = 0, n = 0; for (const id of this._senders.keys()) { d += this._delayFor(id); n++; }
     return { cars: this.cars.size, local, remote, hz: this.hz, delayMs: n ? Math.round(d / n) : 0, kbps: Math.round(this._kbps) };
+  }
+
+  /** --netStats: per-step visibility sampling of remote cars (+ CPU time of fixedUpdate), logged every 2 s. */
+  _statsStep(now, c0) {
+    const st = this._st;
+    if (!st.t0) st.t0 = now;
+    st.steps++;
+    for (const [id, e] of this.cars) {
+      if (e.ownerId === this.localId) continue;
+      let v = st.vis.get(id);
+      if (!v) { v = { n: 0, drawn: 0, off: 0, maxErr: 0 }; st.vis.set(id, v); }
+      v.n++;
+      if (isDrawn(e.car.object)) v.drawn++;
+      const p = e.car.position;
+      if (p && e.buf.length && now - e.firstRecvAt > 1000) { // (1 s to converge from the spawn grid after the first snapshot)
+        const T = e.target.p, d = Math.hypot(p.x - T[0], p.y - T[1], p.z - T[2]);
+        if (!(d < 6)) v.off++;
+        if (d > v.maxErr || !(d === d)) v.maxErr = d === d ? d : 1e9;
+      }
+    }
+    st.cpu += performance.now() - c0;
+    if (now - st.t0 >= 2000) { try { this._statsLog(now); } catch (err) { console.error('[net] stats failed', err); } }
+  }
+
+  _statsLog(now) {
+    const st = this._st, secs = Math.max(0.001, (now - st.t0) / 1000);
+    const s = this.session?.state;
+    const players = s?.players || {};
+    const parts = s?.event?.participants || Object.keys(players);
+    let remote = 0, ok = 0, stale = 0, never = 0, hidden = 0, off = 0, frozen = 0;
+    const bad = [], humans = [];
+    const verdict = (e, v) => {
+      // stale: nothing arrives; frozen: packets arrive but are dropped / played back far in the past (timeline broken);
+      // hidden: not drawn; off: proxy far from the replicated target (physics fights it)
+      const age = e.lastRecvAt ? now - e.lastRecvAt : Infinity, acc = e.lastAcceptAt ? now - e.lastAcceptAt : Infinity;
+      const fresh = now - (e.ownerSince || 0) < 2000; // just handed over: the new owner's first snapshots are on their way
+      if (!e.lastRecvAt) return fresh ? '' : 'never';
+      if (age > 1000) return fresh ? '' : 'stale' + Math.round(age);
+      if (acc > 1000 || Math.abs(e.maxLag || 0) > 1500) return 'frozen(lag' + Math.round(e.maxLag || 0) + ',acc' + Math.round(Math.min(acc, 99999)) + ')';
+      if (v.n && v.drawn < v.n * 0.4) return 'hidden';
+      if (v.n && v.off > v.n * 0.2) return 'off' + v.maxErr.toFixed(1) + 'm';
+      return '';
+    };
+    for (const [id, e] of this.cars) {
+      if (e.ownerId === this.localId) continue;
+      remote++;
+      const v = st.vis.get(id) || { n: 0, drawn: 0, off: 0, maxErr: 0 };
+      const why = verdict(e, v);
+      e.why = why;
+      if (!why) ok++;
+      else if (why === 'never') never++;
+      else if (why.startsWith('stale')) stale++;
+      else if (why.startsWith('frozen')) frozen++;
+      else if (why === 'hidden') hidden++;
+      else off++;
+      if (why) bad.push(`${id.slice(0, 12)}:${why}`);
+    }
+    // every human taking part in the event must have a car here, and remote ones must be replicated + drawn
+    // (stunt events are played in parallel: by design every peer only has its own car)
+    let missing = 0;
+    const parallel = s?.event?.def?.kind === 'stunt';
+    if (parallel) humans.push('parallel-event');
+    else for (const pid of parts) {
+      const p = players[pid];
+      if (!p || p.isAI || p.spectator || pid === this.localId) continue;
+      const e = this.cars.get(pid);
+      let tag;
+      if (!e) { missing++; tag = 'MISSING'; }
+      else if (e.ownerId === this.localId) tag = 'local-ai';
+      else {
+        const age = e.lastRecvAt ? Math.round(now - e.lastRecvAt) : -1;
+        const v = st.vis.get(pid) || { n: 0, drawn: 0, off: 0, maxErr: 0 };
+        tag = `${e.why ? 'BAD:' + e.why : 'ok'}(age${age},lag${Math.round(e.maxLag || 0)},err${v.maxErr.toFixed(1)}m,drawn${v.n ? Math.round(100 * v.drawn / v.n) : 0}%${inView(e.car) ? ',inView' : ''})`;
+      }
+      humans.push(`${String(p.name || pid).replace(/\s+/g, '_').slice(0, 16)}=${tag}`);
+    }
+    let ns = {};
+    try { ns = this.net.stats() || {}; } catch {}
+    const cpu = this.net.cpuStats ? this.net.cpuStats() : null;
+    const ch = this.net.channelStats ? this.net.channelStats() : null;
+    const chs = ch ? ` wire up/down=${ch.upKbps}/${ch.downKbps}kbps pkt/s=${ch.pktUp} tx[${Object.entries(ch.tx).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => k + '=' + v).join(' ')}]` : '';
+    for (const e of this.cars.values()) e.maxLag = 0;
+    console.log(`[net] peers=${ns.peers ?? '?'} cars=${this.cars.size} remoteCars=${remote} visible=${ok} stale=${stale} frozen=${frozen} never=${never} hidden=${hidden} off=${off} missing=${missing} dropped=${st.dropped}` +
+      ` kbps in/out=${ns.downKbps ?? '?'}/${ns.upKbps ?? '?'} rep in/out=${(st.rxBytes * 8 / 1000 / secs).toFixed(1)}/${(st.txBytes * 8 / 1000 / secs).toFixed(1)}` +
+      ` snapHz=${this.hz} rx=${(st.rxMsgs / secs).toFixed(1)}/s delay=${this.stats().delayMs}ms${jitInfo(this._senders)} cpu rep=${(st.cpu / Math.max(1, st.steps)).toFixed(3)}ms/step` +
+      (cpu ? ` net=${cpu.pct.toFixed(2)}%` : '') + chs + ` extras=${(st.exBytes * 8 / 1000 / secs).toFixed(1)}kbps` + clockInfo(this.net) + ` phase=${s?.phase || '-'} humans: ${humans.join(' ') || '-'}${bad.length ? ' bad: ' + bad.slice(0, 8).join(' ') : ''}`);
+    st.t0 = now; st.steps = 0; st.cpu = 0; st.rxMsgs = 0; st.rxBytes = 0; st.txBytes = 0; st.dropped = 0; st.exBytes = 0; st.vis.clear();
   }
 
   _debugLog(now) {
@@ -377,7 +531,7 @@ export class Replicator {
   dispose() {
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs = [];
-    this.cars.clear(); this.handlers.clear(); this.ownerFns.clear(); this._senders.clear();
+    this.cars.clear(); this.handlers.clear(); this.ownerFns.clear(); this._senders.clear(); this._idMaps.clear(); this._handles.clear();
   }
 }
 
@@ -418,6 +572,36 @@ function rotateByAngVel(q, w, dt) {
   q[3] = dw * qw - dx * x - dy * y - dz * z;
   const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
   q[0] /= l; q[1] /= l; q[2] /= l; q[3] /= l;
+}
+
+function jitInfo(senders) {
+  let s = '';
+  for (const sd of senders.values()) s += `(iv${Math.round(sd.interval)},jit${Math.round(sd.jit)})`;
+  return s;
+}
+
+function clockInfo(net) {
+  const c = net && net.core && net.core.clock;
+  return c ? ` clock=${c.isMaster ? 'master' : c.synced ? 'synced' : 'unsynced'}(${Math.round(c.offset)}ms)` : '';
+}
+
+/** Object is in a scene and it and all its ancestors are visible (what the renderer would draw, before frustum culling). */
+function isDrawn(o) {
+  if (!o) return false;
+  let n = o, top = o;
+  while (n) { if (!n.visible) return false; top = n; n = n.parent; }
+  return !!top.isScene;
+}
+
+/** Car position inside the camera frustum (diagnostics only). */
+function inView(car) {
+  const cam = car && car.ctx && car.ctx.camera, p = car && car.position;
+  if (!cam || !p || !cam.projectionMatrix || !cam.matrixWorldInverse) return false;
+  const v = cam.matrixWorldInverse.elements, m = cam.projectionMatrix.elements;
+  const x = v[0] * p.x + v[4] * p.y + v[8] * p.z + v[12], y = v[1] * p.x + v[5] * p.y + v[9] * p.z + v[13], z = v[2] * p.x + v[6] * p.y + v[10] * p.z + v[14];
+  const cx = m[0] * x + m[4] * y + m[8] * z + m[12], cy = m[1] * x + m[5] * y + m[9] * z + m[13];
+  const cz = m[2] * x + m[6] * y + m[10] * z + m[14], cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+  return cw > 0 && Math.abs(cx) <= cw * 1.05 && Math.abs(cy) <= cw * 1.05 && cz <= cw;
 }
 
 const RAD2DEG = 180 / Math.PI;

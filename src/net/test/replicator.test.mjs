@@ -1,6 +1,6 @@
 // Snapshot codec + Replicator interpolation tests (no three/rapier: fake cars). Run: node src/net/test/replicator.test.mjs
 import { SimNet, assert, runTests } from './sim.mjs';
-import { encodeSnapshots, decodeSnapshots, extrasOf } from '../snapcodec.js';
+import { encodeSnapshots, decodeSnapshots, extrasOf, KNOWN2, SNAP_VERSION } from '../snapcodec.js';
 import { Replicator } from '../Replicator.js';
 
 class FakeCar {
@@ -14,9 +14,36 @@ class FakeCar {
 function netApi(node) {
   const core = node.core;
   return {
-    localId: node.id, inRoom: true, time: () => core.time(), broadcast: (c, d, o) => core.broadcast(c, d, o), send: (p, c, d, o) => core.send(p, c, d, o),
+    localId: node.id, inRoom: true, time: () => core.time(), localTime: () => core.localNow(), broadcast: (c, d, o) => core.broadcast(c, d, o), send: (p, c, d, o) => core.send(p, c, d, o),
     on: (c, f) => core.on(c, f), connectedPeerIds: () => core.connectedPeerIds(), isConnected: (x) => core.isConnected(x),
+    peerCaps: (x) => core.peerCaps(x),
   };
+}
+
+const quatAngle = (a, b) => { const la = Math.hypot(...a), lb = Math.hypot(...b); const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (la * lb); return 2 * Math.acos(Math.min(1, d)); };
+
+/** Two replicators over a lossy SimNet; caps per node ({sv:2} = new build, null = older build). Returns the remote-follow quality. */
+function replicate({ capsA, capsB, seconds = 5 }) {
+  const net = new SimNet({ seed: 7, loss: 0.05, latency: 30, jitter: 30 });
+  const A = net.addNode('A', 'alice'), B = net.addNode('B', 'bob');
+  A.core.caps = capsA; B.core.caps = capsB;
+  for (const n of [A, B]) n.core.setRoom('ROOMV');
+  B.core.addProbe(B.transport, 'A', 'lan');
+  net.run(2000);
+  const sess = { state: { players: { car1: { ownerId: 'alice' } } } };
+  const ra = new Replicator(netApi(A), sess), rb = new Replicator(netApi(B), sess);
+  const ca = new FakeCar('player-with-a-long-id-1'), cb = new FakeCar('player-with-a-long-id-1');
+  ra.addCar(ca, 'alice'); rb.addCar(cb, 'alice');
+  let maxErr = 0, steps = 0, bytes = 0, v2msgs = 0, msgs = 0;
+  A.core.on('rep', () => {}); // (alice only sends)
+  const origBroadcast = A.core.broadcast.bind(A.core);
+  A.core.broadcast = (ch, d, o) => { if (ch === 'rep') { bytes += d.length; msgs++; if (d[0] === 2) v2msgs++; } return origBroadcast(ch, d, o); };
+  net.run(seconds * 1000, 1000 / 60, () => {
+    ca.step(1 / 60); ra.fixedUpdate(1 / 60); rb.fixedUpdate(1 / 60); cb.step(1 / 60);
+    if (++steps > 120 && cb.target) maxErr = Math.max(maxErr, Math.abs(ca.position.x - cb.position.x));
+  });
+  ra.dispose(); rb.dispose();
+  return { maxErr, bytesPerMsg: bytes / Math.max(1, msgs), v2share: v2msgs / Math.max(1, msgs), target: cb.target };
 }
 
 const tests = [
@@ -103,6 +130,104 @@ const tests = [
     // owner silent > 250 ms (crash / disconnect before the AI takeover): the target is held still, without velocities
     const H = rep._sample(e, 59 * 40 + 1500);
     assert(H.w[1] === 0 && H.v[0] === 0 && H.v[1] === 0 && H.v[2] === 0, 'held target has zero velocities');
+  }],
+
+  ['snapshot codec v2: precision, slow block, id keyframes, size, far-position fallback', () => {
+    let seed = 99; const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+    let maxQ = 0, maxP = 0;
+    for (let i = 0; i < 3000; i++) {
+      const u1 = rnd(), u2 = rnd() * 2 * Math.PI, u3 = rnd() * 2 * Math.PI;
+      const q = [Math.sqrt(1 - u1) * Math.sin(u2), Math.sqrt(1 - u1) * Math.cos(u2), Math.sqrt(u1) * Math.sin(u3), Math.sqrt(u1) * Math.cos(u3)].map((x) => (rnd() < 0.5 ? -x : x));
+      const p = [(rnd() - 0.5) * 30000, rnd() * 300 - 50, (rnd() - 0.5) * 30000];
+      const s = { p, q, v: [1, 2, 3], w: [0, 1, 0], c: [0.5, 0, 0.2, 0, 1], h: 0.5, n: 0.5, rpm: 3000, wr: 0, sc: 0.4 };
+      const d = decodeSnapshots(encodeSnapshots(0, [{ id: 'x', s, extras: '', handle: 3, sendId: false, slow: false }], { v: 2, gen: 9 }));
+      const o = d.cars[0].s;
+      maxQ = Math.max(maxQ, quatAngle(q, o.q));
+      maxP = Math.max(maxP, Math.abs(o.p[0] - p[0]), Math.abs(o.p[1] - p[1]), Math.abs(o.p[2] - p[2]));
+      assert(d.v === 2 && d.gen === 9 && d.cars[0].handle === 3 && d.cars[0].id === null, 'v2 header/handle');
+      assert(Math.abs(Math.hypot(...o.q) - 1) < 1e-4, 'unit quaternion');
+    }
+    console.log(`       v2: max rotation error ${(maxQ * 180 / Math.PI).toFixed(4)} deg, max position error ${(maxP * 1000).toFixed(2)} mm (incl. f32 fallback beyond 16 km)`);
+    assert(maxQ * 180 / Math.PI < 0.01, 'v2 quaternion precision');
+    assert(maxP < 0.002, 'v2 position precision ' + maxP);
+    // slow block + id keyframe + unknown extras
+    const s = { p: [10, 1, -20], q: [0, 0.7071, 0, 0.7071], v: [5, 0, 0], w: [0, 0, 0], c: [1, 0, 0, 1, 0], h: 0.9, n: 0.1, rpm: 6000, wr: 1, sc: 1, g: -1, ex: 1, de: 1, dm: 0x1abc, eh: 0.35, dz: [0.1, 0.9, 0, 1], future: [1, 2] };
+    const ex = extrasOf(s, KNOWN2);
+    assert(ex === '{"future":[1,2]}', 'only unknown fields as JSON: ' + ex);
+    const d = decodeSnapshots(encodeSnapshots(5, [{ id: 'player-abc-1', s, extras: ex, handle: 7, sendId: true, slow: true }], { v: 2, gen: 1 }));
+    const c = d.cars[0];
+    assert(c.id === 'player-abc-1' && c.handle === 7 && c.s.wr === 1 && Math.abs(c.s.sc - 1) < 0.01, 'id + flags');
+    assert(c.slow.g === -1 && c.slow.ex === 1 && c.slow.de === 1 && c.slow.dm === 0x1abc && Math.abs(c.slow.eh - 0.35) < 0.01 && Math.abs(c.slow.dz[1] - 0.9) < 0.01, 'slow block ' + JSON.stringify(c.slow));
+    assert(c.extras.future[1] === 2, 'extras');
+    // size: steady-state per car (no id, no slow block) vs v1
+    const base = { p: [123.4, 7.8, -1000.5], q: [0.1, 0.7, -0.1, 0.7], v: [33, -1, 5], w: [0.5, -2, 1], c: [0.75, 0, -0.3, 1, 0], h: 0.66, n: 0.25, rpm: 5123, wr: 0, sc: 0 };
+    const cars = Array.from({ length: 12 }, (_, i) => ({ id: 'ai' + i, s: base, extras: '', handle: i, sendId: false, slow: false }));
+    const v2 = encodeSnapshots(1, cars, { v: 2, gen: 0 }).length, v1 = encodeSnapshots(1, cars).length;
+    console.log(`       12 cars: v1 ${v1} B (${(v1 / 12).toFixed(1)}/car), v2 ${v2} B (${(v2 / 12).toFixed(1)}/car)`);
+    assert(v2 / 12 < 40, 'v2 per car ' + (v2 / 12).toFixed(1));
+    assert(SNAP_VERSION === 2, 'version');
+  }],
+
+  ['replication over v2 (all peers new) and v1 fallback (a peer on an older build)', () => {
+    const both = replicate({ capsA: { sv: 2 }, capsB: { sv: 2 } });
+    const mixed = replicate({ capsA: { sv: 2 }, capsB: null });
+    console.log(`       v2: ${both.bytesPerMsg.toFixed(1)} B/msg (v2 share ${(both.v2share * 100).toFixed(0)}%), follow err ${both.maxErr.toFixed(2)} m; mixed room: v1 share ${((1 - mixed.v2share) * 100).toFixed(0)}%, ${mixed.bytesPerMsg.toFixed(1)} B/msg, err ${mixed.maxErr.toFixed(2)} m`);
+    assert(both.v2share > 0.9 && both.maxErr < 4 && both.target && both.target.dm === 0, 'v2 replication');
+    assert(mixed.v2share === 0 && mixed.maxErr < 4, 'older peer present -> v1 only');
+    assert(both.bytesPerMsg < mixed.bytesPerMsg * 0.8, 'v2 smaller');
+  }],
+
+  ['sender hitches: catch-up steps are stamped with step time, the remote car stays smooth', () => {
+    const net = new SimNet({ seed: 3, loss: 0, latency: 30, jitter: 5 });
+    const A = net.addNode('A', 'alice'), B = net.addNode('B', 'bob');
+    A.core.caps = { sv: 2 }; B.core.caps = { sv: 2 };
+    for (const n of [A, B]) n.core.setRoom('ROOMH');
+    B.core.addProbe(B.transport, 'A', 'lan');
+    net.run(2000);
+    const sess = { state: { players: { c: { ownerId: 'alice' } } } };
+    const ra = new Replicator(netApi(A), sess), rb = new Replicator(netApi(B), sess);
+    const ca = new FakeCar('c'), cb = new FakeCar('c');
+    ra.addCar(ca, 'alice'); rb.addCar(cb, 'alice');
+    let step = 0, owed = 0, maxJump = 0, last = null;
+    net.run(9000, 1000 / 60, () => {
+      step++;
+      // owner: a 120 ms hitch every 1.5 s, then the loop catches up (7 steps in one frame)
+      if (step % 90 < 7) owed++;
+      else { for (let i = 0; i <= owed; i++) { ca.step(1 / 60); ra.fixedUpdate(1 / 60); } owed = 0; }
+      rb.fixedUpdate(1 / 60); cb.step(1 / 60);
+      if (step > 240 && cb.target) { if (last !== null) maxJump = Math.max(maxJump, Math.abs(cb.position.x - last)); last = cb.position.x; }
+    });
+    ra.dispose(); rb.dispose();
+    console.log(`       owner hitches 120 ms every 1.5 s: remote max per-step move ${maxJump.toFixed(3)} m (smooth = ${(10 / 60).toFixed(3)} m)`);
+    assert(maxJump < 10 / 60 * 2.5, 'remote judders after owner hitches: ' + maxJump.toFixed(3) + ' m/step');
+  }],
+
+  ['timelines survive clock jumps (first sync after a late load / big correction / sender restart)', () => {
+    // FIX-NETVIS root cause #1: the timeline used net.time(), which jumps by the PCs' clock difference at the first sync.
+    // A receiver whose clock jumped back 20 s dropped every snapshot and froze all remote cars for ~19 s.
+    const probe = ({ rxJumpAt = -1, rxJump = 0, txJumpAt = -1, txJump = 0 }) => {
+      let wall = 1e6, rxOff = 0, txOff = 0, h = null;
+      const net = { localId: 'rx', inRoom: true, time: () => wall + rxOff, localTime: () => wall, broadcast() {}, on(c, f) { if (c === 'rep') h = f; return () => {}; }, connectedPeerIds: () => ['tx'] };
+      const rep = new Replicator(net, { isOnline: true, state: null });
+      const car = { id: 'c', isLocal: false, position: { x: 0, y: 0, z: 0 }, setAuthority() {}, applyNetTarget(t) { this.t = t; }, getNetState() {} };
+      rep.addCar(car, 'tx');
+      let x = 0, worst = 0;
+      for (let step = 0; step < 60 * 30; step++) {
+        wall += 1000 / 60; x += 20 / 60;
+        if (step === rxJumpAt) rxOff += rxJump;
+        if (step === txJumpAt) txOff += txJump; // sender stamping a jumping clock (old build / restart)
+        if (step % 2 === 0) h(encodeSnapshots(wall + txOff, [{ id: 'c', s: { p: [x, 0, 0], q: [0, 0, 0, 1], v: [20, 0, 0], w: [0, 0, 0], c: [] }, extras: '' }]), 'tx');
+        rep.fixedUpdate(1 / 60);
+        if (step > 120) worst = Math.max(worst, x - (car.t ? car.t.p[0] : 0));
+      }
+      rep.dispose();
+      return worst;
+    };
+    const cases = [['none', {}], ['receiver -20 s', { rxJumpAt: 600, rxJump: -20000 }], ['receiver +20 s', { rxJumpAt: 600, rxJump: 20000 }],
+      ['receiver -3 s', { rxJumpAt: 600, rxJump: -3000 }], ['sender -20 s', { txJumpAt: 600, txJump: -20000 }], ['sender +20 s', { txJumpAt: 600, txJump: 20000 }]];
+    const out = [];
+    for (const [name, c] of cases) { const w = probe(c); out.push(`${name}: ${w.toFixed(1)} m`); assert(w < 8, `${name}: remote car fell ${w.toFixed(1)} m behind (frozen timeline)`); }
+    console.log('       worst lag behind the owner: ' + out.join(', '));
   }],
 
   ['replication: remote car follows smoothly under loss/jitter; ownership hand-over', () => {

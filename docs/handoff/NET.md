@@ -15,7 +15,7 @@ Owner: NET. Files: `src/net/*` (all public names/signatures from the original st
 | `Net.js` | Public API (stub contract) composing NetCore + UDP + RTC; LAN room browser; join by code / `lan` / `ip[:port]`; status events. |
 | `SessionCore.js` | The whole session state machine, pure JS with injected deps (unit tested). |
 | `Session.js` | Wires real deps (bus, settings, `TRACKS`, `EVENT_TYPES` read defensively, car specs). Self-ticks every 100 ms (never depends on rendering). |
-| `snapcodec.js` | Compact binary car snapshots (~50 B/car vs ~350 B JSON). Unknown future `getNetState()` fields travel as JSON "extras" only when they change (+1 s keyframe). |
+| `snapcodec.js` | Compact binary car snapshots. v2 (~39 B/car: u8 handles, smallest-three quaternion, 2 mm positions, binary slow block) when every peer advertises `caps.sv>=2`, else v1 (~50 B/car). Unknown future `getNetState()` fields travel as JSON "extras" only when they change (+1 s keyframe). See `FIX-NETVIS.md`. |
 | `Replicator.js` | Owner-authoritative cars; 25 Hz send (adaptive down to 12 Hz to stay under ~2.4 Mbps upload); adaptive jitter buffer (70–300 ms) from arrival-time timelines (works before clock sync); cubic Hermite interpolation with sent velocities; quaternion nlerp; hard cut on teleports (respawns); 250 ms bounded extrapolation (position by velocity, rotation by angular velocity); playout clock that advances one fixed step per step (no judder when several steps run per frame) + time-stretched jitter-buffer changes; auto ownership from `session:changed`; reliable gameplay events. See `FIX-NET-HEADING.md`. |
 | `devscene.js` | `--dev=net` live diagnostics (peers, routes, RTT, kbps, LAN rooms, session players/phase/deadlines). |
 | `test/*.mjs`, `test/multi.ps1` | Node unit/sim tests + real multi-process Electron test. |
@@ -90,6 +90,9 @@ Logs: `[net] ROOM <code>`, `[net] status …`, `[net] internet: …`, `[session]
 and every 3 s `[rep] … owner=<leader> id:L(x,z)` (L = simulated here, R = replicated, with packet age) when `--host/--join/--netlog`,
 followed by `[rep] hdg id:<max>/<mean> >3:<n>/<steps> rot.. vis.. [snapYaw,targetYaw,proxyYaw]`: the remote proxies' heading error vs
 the replicated target in degrees (see `FIX-NET-HEADING.md`). `--netFollow=<s>` points the chase cam at a remote car (for screenshots).
+`--netStats` (or `--stats`): every 2 s a `[net] peers= cars= remoteCars= visible= stale= frozen= ... humans: <name>=ok|BAD:<why>` visibility/bandwidth/CPU line, plus
+test-only impairment flags `--netClockSkew --netLoss --netLag --netJitter --netBlackout --netCompat` (see `FIX-NETVIS.md`). Replication and session
+throttles run on `net.localTime()` (monotonic); `net.time()` is only for shared deadlines (it can jump at a peer's first sync).
 `node src/net/test/carnet.test.mjs`: real `Car.js` + Rapier proxy tracking through the codec/Replicator (heading, drift, jumps, respawn, low fps).
 Internet-only (WebRTC through trystero, LAN disabled): host `--host --netNoLan`, join `--join=<CODE> --netNoLan`. Verified working.
 LAN/direct only: `--netNoRtc`. Diagnostics: `--dev=net [--netHost | --netJoin=lan|CODE|ip]` (keys H/J/L/R/T/C).

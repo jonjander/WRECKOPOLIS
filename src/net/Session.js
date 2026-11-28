@@ -43,7 +43,7 @@
 import { bus } from '../core/events.js';
 import { settings } from '../core/settings.js';
 import { makeRng } from '../core/rng.js';
-import { PROTOCOL_VERSION, GAME_VERSION } from '../core/env.js';
+import { PROTOCOL_VERSION, GAME_VERSION, args } from '../core/env.js';
 import { CAR_SPECS, CAR_COLORS } from '../vehicle/specs.js';
 import { TRACKS } from '../world/tracks.js';
 import * as MODES from '../modes/index.js';
@@ -65,11 +65,18 @@ export function eventCatalog() {
   return { circuits, arenas, derbies, stunts };
 }
 
+/** Test runs: --host --ai=N sets the room's CPU driver count (default 7). */
+function testAiCount() {
+  try { const a = args() || {}; if (a.host && a.ai !== undefined && Number.isFinite(parseInt(a.ai, 10))) return parseInt(a.ai, 10); } catch {}
+  return undefined;
+}
+
 export class Session extends SessionCore {
   constructor(net) {
     super(net, {
       bus, settings, makeRng, carSpecs: CAR_SPECS, carColors: CAR_COLORS, aiNames: AI_NAMES,
       catalog: eventCatalog, protocol: PROTOCOL_VERSION, version: GAME_VERSION,
+      defaultAiCount: testAiCount(),
     });
     // Drive timeouts independently of rendering (minimized windows, long loads, rAF stalls).
     this._interval = setInterval(() => this.tick(), 100);
