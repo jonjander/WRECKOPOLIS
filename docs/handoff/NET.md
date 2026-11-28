@@ -68,9 +68,10 @@ node src/net/test/mesh.test.mjs        # reliability (20% loss, 150 ms jitter, r
 node src/net/test/session.test.mjs     # election, leader kill mid-race/countdown, drop+rejoin, spectators, never-stuck timeouts, split-brain heal, room full, 20 players, offline path
 node src/net/test/replicator.test.mjs  # snapshot codec/size, interpolation smoothness under loss, ownership hand-over, reliable events
 ```
-Real multi-process (4 local Electron instances, LAN discovery, kills the leader at 32 s and the last instance at 48 s, prints a summary):
+Real multi-process (4 local Electron instances, LAN discovery; kills the leader hard at 32 s, kills the last instance at 48 s,
+restarts it at 58 s with the same playerId; prints per-instance summaries and an automated PASS/FAIL verdict):
 ```
-powershell -ExecutionPolicy Bypass -File src\net\test\multi.ps1                 # -Count 4 -KillLeaderAt 32 -KillPeerAt 48 -Duration 70
+powershell -ExecutionPolicy Bypass -File src\net\test\multi.ps1      # -Count 4 -KillLeaderAt 32 -KillPeerAt 48 -RestartPeerAt 58 -Duration 70  (0 disables a step)
 ```
 Manual equivalents:
 ```
@@ -85,7 +86,9 @@ LAN/direct only: `--netNoRtc`. Diagnostics: `--dev=net [--netHost | --netJoin=la
 
 Verified on this machine: 3- and 4-instance LAN races (all load the same event, everyone sees everyone's cars move,
 positions agree within a few metres); leader killed mid-race → new leader within ~5 s, AI cars + the old leader's car
-keep driving; non-leader killed → its car is taken over by AI; internet-only join by room code; offline `--quick=race --autodrive`.
+keep driving; non-leader killed → its car is taken over by AI; killed peer restarted → rejoins the running race and
+gets its own car back; full single-event flow (race → results → 12 s → lobby on both peers); internet-only join by
+room code (WebRTC/nostr); direct join `--join=127.0.0.1`; offline `--quick=race --autodrive`.
 
 ## Failure scenarios covered
 

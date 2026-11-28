@@ -195,6 +195,7 @@ export class SessionCore {
   }
 
   _leaveNet() {
+    this.isOnline = false; // first: peer-left events fired by leaveRoom() must not trigger migrations/notices
     try { if (this.net.inRoom) this.net.leaveRoom(); } catch {}
     this.peerInfo.clear();
     this.joinedAt = Infinity;

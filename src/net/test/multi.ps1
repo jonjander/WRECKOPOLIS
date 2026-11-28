@@ -10,15 +10,18 @@ param(
   [int]$AutoStart = 10,
   [int]$KillLeaderAt = 32,     # seconds after launch (0 = never)
   [int]$KillPeerAt = 48,       # seconds after launch (0 = never); kills the LAST instance
+  [int]$RestartPeerAt = 58,    # seconds after launch (0 = never); restarts the killed instance (same playerId -> reclaims its slot)
   [int]$Duration = 70,
   [string]$Event = 'race:downtown',
-  [int]$Laps = 3
+  [int]$Laps = 3,
+  [switch]$AnalyzeOnly         # only re-run the log analysis/verdict on the last run
 )
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..\..')
 Set-Location $root
 $exe = Join-Path $root 'node_modules\electron\dist\electron.exe'
 New-Item -ItemType Directory -Force (Join-Path $root 'scratch') | Out-Null
+if (-not $AnalyzeOnly) {
 node build.mjs | Out-Null
 
 $procs = @()
@@ -34,7 +37,7 @@ for ($i = 1; $i -le $Count; $i++) {
 }
 Write-Host "launched $Count instances: $($procs.Id -join ', ')"
 $t0 = Get-Date
-$killedLeader = $false; $killedPeer = $false
+$killedLeader = $false; $killedPeer = $false; $restarted = $false
 while (((Get-Date) - $t0).TotalSeconds -lt $Duration) {
   Start-Sleep -Milliseconds 500
   $t = ((Get-Date) - $t0).TotalSeconds
@@ -46,12 +49,21 @@ while (((Get-Date) - $t0).TotalSeconds -lt $Duration) {
     Write-Host "[$([int]$t)s] killing non-leader (instance $Count, pid $($procs[$Count-1].Id))"
     Stop-Process -Id $procs[$Count - 1].Id -Force -ErrorAction SilentlyContinue; $killedPeer = $true
   }
+  if ($RestartPeerAt -gt 0 -and $killedPeer -and -not $restarted -and $t -ge $RestartPeerAt) {
+    $i = $Count; $x = (($i - 1) % 3) * 650; $y = [math]::Floor(($i - 1) / 3) * 400
+    $a = @('.', "--instance=$i", "--name=P$i", '--autodrive', '--width=640', '--height=360', "--x=$x", "--y=$y", "--timeout=$($Duration - [int]$t + 10)", '--noAttract', '--join=lan')
+    Write-Host "[$([int]$t)s] restarting instance $i (same playerId)"
+    $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru -RedirectStandardOutput (Join-Path $root "scratch\multi_$($i)b.txt") -RedirectStandardError (Join-Path $root "scratch\multi_$($i)b.err.txt")
+    $procs += $p; $restarted = $true
+  }
 }
 foreach ($p in $procs) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
+} else { $restarted = Test-Path (Join-Path $root "scratch\multi_$($Count)b.txt"); $KillLeaderAt = 1 }
 
 # ---- analysis
-for ($i = 1; $i -le $Count; $i++) {
+$names = @(1..$Count | ForEach-Object { "$_" }); if ($restarted) { $names += "$($Count)b" }
+foreach ($i in $names) {
   $f = Join-Path $root "scratch\multi_$i.txt"
   $lines = Get-Content $f -ErrorAction SilentlyContinue
   $room = ($lines | Select-String '\[net\] (ROOM|join result)' | Select-Object -First 1).Line
@@ -63,3 +75,26 @@ for ($i = 1; $i -le $Count; $i++) {
   Write-Host "    last [rep]: $(($reps | Select-Object -Last 1).Line)"
   foreach ($m in $msgs) { Write-Host "    $($m.Line)" }
 }
+
+# ---- verdict
+function Get-LastRep($name) { (Get-Content (Join-Path $root "scratch\multi_$name.txt") -ErrorAction SilentlyContinue | Select-String '\[rep\]' | Select-Object -Last 1).Line }
+function Get-Seeds($name) { Get-Content (Join-Path $root "scratch\multi_$name.txt") -ErrorAction SilentlyContinue | Select-String 'load-event #0 \S+ seed=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1 }
+$ok = $true
+function Check($cond, $msg) { if ($cond) { Write-Host "PASS $msg" } else { Write-Host "FAIL $msg"; $script:ok = $false } }
+$seeds = @(1..$Count | ForEach-Object { Get-Seeds "$_" }) | Select-Object -Unique
+Check ($seeds.Count -eq 1 -and $seeds[0]) "all $Count instances loaded the same event (seed $($seeds -join ','))"
+$first = Get-LastRep '2'
+Check ($first -match ':R\(' -and $first -match ':L\(') 'instance 2 simulates its own car and sees remote cars'
+if ($KillLeaderAt -gt 0) {
+  $survivors = @(2..($Count - 1))
+  $leaders = $survivors | ForEach-Object { if ((Get-LastRep "$_") -match 'owner=(\S+)') { $Matches[1] } } | Select-Object -Unique
+  Check ($leaders.Count -eq 1 -and -not ((Get-LastRep '1') -match "owner=$($leaders[0])")) "survivors agree on one new leader ($($leaders -join ','))"
+  $newLeaderLine = $survivors | ForEach-Object { Get-LastRep "$_" } | Where-Object { $_ -match "owner=(\S+)" -and $_ -match "$($Matches[1]):L\(" } | Select-Object -First 1
+  Check ($newLeaderLine -and $newLeaderLine -match 'ai0:L\(') 'new leader simulates the AI cars'
+  if ((Get-LastRep '1') -match 'owner=(\S+)') { $old = $Matches[1]; Check ($newLeaderLine -match "${old}:L\(") 'new leader took over the old leader''s car' }
+}
+if ($restarted) {
+  $rb = Get-LastRep "$($Count)b"
+  Check ($rb -match '\[rep\]' -and ($rb -split ' ' | Where-Object { $_ -match ':L\(' }).Count -eq 1) "restarted instance $Count rejoined the running race and drives its own car again"
+}
+if ($ok) { Write-Host 'MULTI TEST: ALL PASS' } else { Write-Host 'MULTI TEST: FAILURES (see above)' }
