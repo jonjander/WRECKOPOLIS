@@ -112,15 +112,36 @@ export async function buildArena(track, rng) {
   // center spine (table top with ramps both sides)
   ramp(0, 0, Math.PI / 2 + 0.0, 10, 9, 2.2, 3);
   ramp(-6, 0, -Math.PI / 2, 10, 9, 2.2, 0.01);
+  // ---- spawn safety: no explosives near the spawn ring or in the lane in front of each slot (they used to chain-react
+  // in the first seconds and flip half the field); no props at all on top of a spawn slot
+  const spawnXZ = [];
+  for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2, u = i % 2 ? 0.84 : 0.74; spawnXZ.push([Math.cos(a) * A * u, Math.sin(a) * B * u]); }
+  const EXPLOSIVE = new Set(['boom', 'propane']);
+  const unsafeForBoom = (x, z, laneLen = 32) => {
+    for (const [sx, sz] of spawnXZ) {
+      const dx = x - sx, dz = z - sz;
+      if (dx * dx + dz * dz < 14 * 14) return true;
+      const L = Math.hypot(sx, sz) || 1, fx = -sx / L, fz = -sz / L;
+      const along = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
+      if (along > 0 && along < laneLen && lat < 3.4) return true;
+    }
+    return false;
+  };
+  const onSpawn = (x, z) => spawnXZ.some(([sx, sz]) => (x - sx) ** 2 + (z - sz) ** 2 < 4.5 * 4.5);
+  const addProp = (kind, x, y, z, yaw) => {
+    if (onSpawn(x, z)) return null;
+    if (EXPLOSIVE.has(kind) && unsafeForBoom(x, z)) kind = kind === 'propane' ? 'barrel' : 'barrel_y';
+    return track.props.add(kind, x, y, z, yaw);
+  };
   // junk piles (props!) around the bowl
   const piles = [[-50, -28], [50, 28], [-48, 30], [48, -30], [0, -44], [0, 44], [-62, 0], [62, 0]];
   for (const [px, pz] of piles) {
     for (let k = 0; k < 30; k++) {
       const a = rng.next() * Math.PI * 2, r = rng.range(0.5, 7.5);
       const kind = rng.pick(['tires', 'tires', 'barrel', 'barrel_y', 'boom', 'boom', 'crate', 'tirewall', 'pallets', 'propane', 'cone']);
-      track.props.add(kind, px + Math.cos(a) * r, 0, pz + Math.sin(a) * r, rng.next() * 6.28);
+      addProp(kind, px + Math.cos(a) * r, 0, pz + Math.sin(a) * r, rng.next() * 6.28);
     }
-    track.props.add(rng.pick(['wreck', 'junkcar', 'junkcar2', 'junkcar3']), px + rng.range(-3, 3), 0, pz + rng.range(-3, 3), rng.next() * 6.28);
+    addProp(rng.pick(['wreck', 'junkcar', 'junkcar2', 'junkcar3']), px + rng.range(-3, 3), 0, pz + rng.range(-3, 3), rng.next() * 6.28);
   }
   // tire walls lining the bank foot
   for (let i = 0; i < 64; i++) {
@@ -134,11 +155,35 @@ export async function buildArena(track, rng) {
   // explosive barrel rows guarding the kicker ramps + crate walls
   for (const [cx, cz, yaw] of [[-30, 0, Math.PI / 2], [30, 0, -Math.PI / 2], [0, -26, 0], [0, 26, Math.PI]]) {
     const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    for (let k = -3; k <= 3; k++) track.props.add(k % 2 ? 'boom' : 'barrel_y', cx - fx * 9 + rx * k * 0.9, 0, cz - fz * 9 + rz * k * 0.9, 0);
+    for (let k = -3; k <= 3; k++) addProp(k % 2 ? 'boom' : 'barrel_y', cx - fx * 9 + rx * k * 0.9, 0, cz - fz * 9 + rz * k * 0.9, 0);
     for (let k = -2; k <= 2; k++) { track.props.add('crate', cx + fx * 9 + rx * k * 1.15, 0, cz + fz * 9 + rz * k * 1.15, yaw); }
   }
   // hay bale chicane + potties + stands near the walls for comedy
-  for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2 + 0.13; track.props.add(rng.pick(['hay', 'potty', 'stand', 'pallets', 'propane', 'trash', 'gnome']), Math.cos(a) * A * 0.9, 0, Math.sin(a) * B * 0.9, -a); }
+  for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2 + 0.13; addProp(rng.pick(['hay', 'potty', 'stand', 'pallets', 'propane', 'trash', 'gnome']), Math.cos(a) * A * 0.9, 0, Math.sin(a) * B * 0.9, -a); }
+  // chain-reaction spots further in (mid-fight territory around the centre ramps): red-barrel pyramids with a propane core,
+  // only where no spawn lane reaches (deterministic, no rng)
+  {
+    const chosen = [];
+    for (let ring = 12; ring <= 36 && chosen.length < 5; ring += 3) {
+      for (let k = 0; k < 36 && chosen.length < 5; k++) {
+        const a = (k / 36) * Math.PI * 2 + ring * 0.37;
+        const x = Math.cos(a) * ring * (A / B), z = Math.sin(a) * ring;
+        if (Math.abs(x) < 9 && Math.abs(z) < 8) continue; // keep the centre spine clear
+        if ([[-30, 0], [30, 0], [0, -26], [0, 26]].some(([rx, rz]) => (x - rx) ** 2 + (z - rz) ** 2 < 10 * 10)) continue; // and the kickers
+        let ok = true;
+        for (let dx = -2; dx <= 2 && ok; dx += 2) for (let dz = -2; dz <= 2 && ok; dz += 2) if (unsafeForBoom(x + dx, z + dz, 24)) ok = false;
+        if (!ok || chosen.some(([cx, cz]) => (cx - x) ** 2 + (cz - z) ** 2 < 18 * 18)) continue;
+        chosen.push([x, z]);
+      }
+    }
+    for (const [x, z] of chosen) {
+      for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; track.props.add('boom', x + Math.cos(a) * 1.0, 0, z + Math.sin(a) * 1.0, a); }
+      track.props.add('propane', x, 0, z, 0);
+      for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2 + 0.4; track.props.add(k % 2 ? 'barrel_y' : 'boom', x + Math.cos(a) * 2.1, 0, z + Math.sin(a) * 2.1, a); }
+    }
+    track.boomSpots = chosen.map(([x, z]) => new THREE.Vector3(x, 0, z));
+    if (track.ctx?.game?.debug?.a?.stats || !chosen.length) console.log('[world] scrapbowl inner chain-reaction spots: ' + chosen.map(([x, z]) => x.toFixed(0) + ',' + z.toFixed(0)).join(' '));
+  }
   // grandstands outside the wall
   const crowd = sets.get('crowd');
   const standSeg = 24;
