@@ -20,6 +20,8 @@
 - Only the local player's car exists (`ctx.allowEjection = false` while loaded). Spectators (no car) get an orbit cam.
 - Per attempt (3 attempts): **runup** (drive, nitro allowed, 25 s limit) → press **EJECT** (E / pad RB) within 90 m of the lip, or auto-eject at the lip/time limit → **aim** (`game.loop.timeScale = 0.25`, up/down = `aimUp` changes the angle on a meter, EJECT again or 1.8 s real time launches) → `car.ejectDriver(velocity)`; if that returns nothing a `Ragdoll` is created by the mode (fallback path, works with the stub Car) → **flight** (steer = `ragdoll.steer(dir, dt)` body english; chase cam; slow-mo + orbit on touchdown) → **scored** (`ui:message`, crowd, confetti on great scores, colored flag with name+score at the landing spot) → next attempt → **done** (`localFinished`, orbit cam over the field).
 - Launch speed = clamp(22 + 0.4·carSpeed, 22, 42) m/s, direction = car's horizontal velocity rotated up by the aim angle.
+- Extras: cinematic fly-in from the target to the car during the first countdown; dotted yellow launch-arc preview while aiming (first ~45% of the flight only — a hint, not a solution); "EJECT ZONE!" prompt; AIR MAIL shows a pink "TO BEAT" line at the leader's distance; SKY SCRAPER's bar is a real dynamic body on pegs (knock it off!) and rises after every clear; STRIKE KING pins are dynamic (strike = +100); end-of-event orbit cam over all players' landing flags.
+- Pause-safe: the real-time aim window and slow-mo timers freeze while the offline pause menu is up; `timeScale` is always restored (also in `dispose`).
 - Other players: `replicator.sendEvent('stunt:attempt', {playerId, name, color, attempt, score, landing:[x,z]})` → flags + live leaderboard on every peer.
 - CPU players: deterministic seeded attempts per `(def.seed, stuntId, playerId)` revealed over time (same on all peers). The peer that owns them (leader) reports their results (`detail.kind:'stunt'`) when the local player is done / at isOver.
 - `isOver()`: every connected human has a result in `session.state.results` (+4 s grace so players see the final board) or 190 s passed.
@@ -56,7 +58,8 @@ node_modules\electron\dist\electron.exe . --quick=derby --track=scrapbowl --auto
 node_modules\electron\dist\electron.exe . --quick=stunt --stunt=<longjump|highjump|bowling|darts|hoops|skipping> --autodrive --ai=5 --exitAfter=80 --timeout=100
 node_modules\electron\dist\electron.exe . --menuShot=main --shot=scratch/attract.png --shotAt=10 --exitAfter=12 --timeout=40       # attract
 ```
-Extra flags (MODES): `--hudDump=<sec>` logs `getHudState()` JSON once; `--modeTest=wreck|eject` wrecks the local car / ejects its driver 6 s after GO (tests WRECKED→repaired respawn, derby knock-out → spectate, ejection chase cam → respawn).
+Extra flags (MODES): `--hudDump=<sec>` logs `getHudState()` JSON once; `--modeTest=wreck|eject|takeover` 6 s after GO wrecks the local car / ejects its driver / hands an AI car to a fake peer and back after 3 s (tests WRECKED→repaired respawn, derby knock-out → spectate, ejection chase cam → respawn, ownership migration → AI removed/re-created).
+Scoring unit test (node, no electron): `node scratch/scoretest.mjs` style harness — see git history of this doc; the ScoreKeeper only needs `{cars: Map, localCar, isAttract}` and car-shaped objects.
 Stunt autoplay (`--autodrive`): drives the runway straight with nitro, ejects at the lip and solves the launch angle for the event's target (±1.25° error), so every scoring path gets exercised (verified: strikes, dunks, trebles, skips, bar clears).
 Key transitions are logged with `[mode] ...`.
 
@@ -67,7 +70,7 @@ Key transitions are logged with `[mode] ...`.
 - **CARS (Ragdoll)**: used: `ragdoll.pelvis` (Rapier body; translation/linvel read every step), `ragdoll.bodies` (all bodies — skipping sets linvel on all of them), `steer(dir, dt)`, `getPosition()`, `velocity`, `fixedUpdate/update/dispose` (fallback ragdoll only).
 - **AI**: `ai.behavior = 'derby'` in derby; race passes `world.raceState = {progress: Map<carId, laps>, leaderProgress, laps, attract?}` for rubber banding (attract sets `attract:true` — please keep the pack tight there). Optional `ai.onRespawn()` is called after a respawn.
 - **UI**: HUD shape above. Stunt aim meter = `stunt.aimAngle` within `[aimMin, aimMax]` during `phase === 'aim'`; show `stunt.canEject`/`distanceToRamp` during runup ("PRESS E TO EJECT"); leaderboard = `stunt.leaderboard`. Combo panel = `combo` (live while drifting too).
-- **NET/Session**: results for AI and disconnected players are reported by the peer that owns their car (`session.reportResult` with their `playerId`). Stunt results need re-ranking by score.
+- **NET/Session**: results for AI and disconnected players are reported by the peer that owns their car (`session.reportResult` with their `playerId`). **Re-rank stunt and derby results by `score` desc** at the end (players report as soon as they are done/out, with the rank they had at that moment; derby: a `detail.survived` last-car-standing winner first). Late joiners must be marked `spectator: true` in `state.players` (modes give them no car and a spectator cam).
 - **AUDIO**: please add a `splash` one-shot (skipping / water).
 
 ## Known issues / limits

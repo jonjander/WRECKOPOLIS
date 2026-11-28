@@ -149,6 +149,8 @@ export class Mode {
         try { this.ctx.replicator.setOwner(car.id, p.ownerId); } catch (e) { console.error('[mode] setOwner', e); }
         if (car.isLocal !== (p.ownerId === this.localId)) car.setAuthority?.(p.ownerId === this.localId);
         console.log(`[mode] owner of ${car.name} -> ${p.ownerId === this.localId ? 'me' : p.ownerId}`);
+        // inherited a wreck from the previous owner: we are responsible for getting it back on track now
+        if (car.isLocal && car.wrecked && !cs.out && !cs.wreckRespawnAt && !cs.ejectRespawnAt) cs.wreckRespawnAt = this.time + 1.5;
       }
       this._syncAI(car, p);
     }
@@ -445,7 +447,19 @@ export class Mode {
     if (a.modeTest && car && car.isLocal && this.started && !this._testDone && this.elapsed > 6) {
       this._testDone = true;
       if (a.modeTest === 'wreck') { console.log('[mode] test: wrecking local car'); car.applyDamage?.(5); }
-      else if (a.modeTest === 'eject') {
+      else if (a.modeTest === 'takeover') {
+        // simulate another peer taking over an AI car, then handing it back (ownership migration path)
+        const st = this.ctx.session?.state; const ai = st && Object.values(st.players).find((p) => p.isAI);
+        if (ai) {
+          console.log(`[mode] test: ${ai.name} -> peerX`); ai.ownerId = 'peerX'; bus.emit('session:changed', { state: st });
+          console.log(`[mode] test: ais=${this.ais.size} isLocal=${this.cars.get(ai.id)?.isLocal}`);
+          setTimeout(() => {
+            if (this._disposed) return;
+            ai.ownerId = this.localId; ai.connected = true; bus.emit('session:changed', { state: st });
+            console.log(`[mode] test: ${ai.name} back -> ais=${this.ais.size} isLocal=${this.cars.get(ai.id)?.isLocal}`);
+          }, 3000);
+        }
+      } else if (a.modeTest === 'eject') {
         console.log('[mode] test: ejecting local driver');
         const vel = car.velocity.clone().add({ x: 0, y: 8, z: 0 });
         let rag = null; try { rag = car.ejectDriver?.(vel) || null; } catch {}
