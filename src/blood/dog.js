@@ -21,6 +21,9 @@ export const BREEDS = [
   { name: 'lab', coat: '#2c2622', belly: '#3c342e', ear: '#1a1614', collar: '#ff3fa0', spots: null, leg: 0.36 },
 ];
 export const DOG_BREEDS = BREEDS.length;
+/** Big cartoon dogs: everything (meshes, joints, colliders) is authored at 1.0 and scaled by this, so they read at chase distance. */
+export const DOG_SCALE = 1.3;
+const S = DOG_SCALE;
 
 const _dims = [];
 /** Cached per breed (do not mutate). */
@@ -28,7 +31,7 @@ export function dogDims(breed) {
   const b = ((breed | 0) % BREEDS.length + BREEDS.length) % BREEDS.length;
   if (_dims[b]) return _dims[b];
   const leg = BREEDS[b].leg;
-  return (_dims[b] = { leg, bodyY: leg + 0.13, hipX: 0.1, hipZ: 0.21, hipY: -0.07, neck: { y: 0.1, z: 0.29 }, tail: { y: 0.09, z: -0.3 } });
+  return (_dims[b] = { leg: leg * S, bodyY: (leg + 0.13) * S, hipX: 0.1 * S, hipZ: 0.21 * S, hipY: -0.07 * S, neck: { y: 0.1 * S, z: 0.29 * S }, tail: { y: 0.09 * S, z: -0.3 * S } });
 }
 
 const _geo = new Map();
@@ -101,16 +104,17 @@ export function dogGeometries(breed) {
   const b = ((breed | 0) % BREEDS.length + BREEDS.length) % BREEDS.length;
   let e = _geo.get(b);
   if (e) return e;
-  const B = BREEDS[b], D = dogDims(b);
+  const B = BREEDS[b];
   const t = [], h = [], l = [], tl = [];
   buildTorso(B, t); buildHead(B, h); buildLeg(B, l); buildTail(B, tl);
   const torso = merge(t.map((g) => g.clone()));
   const head = merge(h.map((g) => g.clone()));
   // full = torso + head at rest (neck offset)
-  const hf = h.map((g) => { const c = g.clone(); c.translate(0, D.neck.y, D.neck.z); return c; });
+  const hf = h.map((g) => { const c = g.clone(); c.translate(0, 0.1, 0.29); return c; }); // unscaled neck offset
   const full = merge([...t, ...hf]);
   for (const g of h) g.dispose();
   e = { torso, head, full, leg: merge(l), tail: merge(tl) };
+  for (const k in e) { e[k].scale(S, S, S); e[k].computeBoundingSphere(); }
   _geo.set(b, e);
   return e;
 }
@@ -135,13 +139,13 @@ export class DogRagdoll {
     this.parts = []; this.byName = {}; this.bodies = []; this.colliders = []; this.joints = []; this.mass = 0;
     // name, parent, local offset of the joint in the parent frame, collider, mass, geometry, rest rotation
     const defs = [
-      { name: 'torso', parent: null, off: [0, 0, 0], col: ['box', 0.15, 0.13, 0.3, 0, 0, 0], mass: 14, geo: Gm.torso },
-      { name: 'head', parent: 'torso', off: [0, D.neck.y, D.neck.z], col: ['ball', 0.13, 0, 0.11, 0.12], mass: 3, geo: Gm.head },
-      { name: 'legFL', parent: 'torso', off: [D.hipX, D.hipY, D.hipZ], col: ['cap', L / 2 - 0.04, 0.045, 0, -L / 2, 0], mass: 1.4, geo: Gm.leg },
-      { name: 'legFR', parent: 'torso', off: [-D.hipX, D.hipY, D.hipZ], col: ['cap', L / 2 - 0.04, 0.045, 0, -L / 2, 0], mass: 1.4, geo: Gm.leg },
-      { name: 'legRL', parent: 'torso', off: [D.hipX, D.hipY, -D.hipZ], col: ['cap', L / 2 - 0.04, 0.045, 0, -L / 2, 0], mass: 1.4, geo: Gm.leg },
-      { name: 'legRR', parent: 'torso', off: [-D.hipX, D.hipY, -D.hipZ], col: ['cap', L / 2 - 0.04, 0.045, 0, -L / 2, 0], mass: 1.4, geo: Gm.leg },
-      { name: 'tail', parent: 'torso', off: [0, D.tail.y, D.tail.z], col: ['cap', 0.09, 0.03, 0, 0.11, 0], mass: 0.4, geo: Gm.tail, rest: _tailQ },
+      { name: 'torso', parent: null, off: [0, 0, 0], col: ['box', 0.15 * S, 0.13 * S, 0.3 * S, 0, 0, 0], mass: 18, geo: Gm.torso },
+      { name: 'head', parent: 'torso', off: [0, D.neck.y, D.neck.z], col: ['ball', 0.13 * S, 0, 0.11 * S, 0.12 * S], mass: 4, geo: Gm.head },
+      { name: 'legFL', parent: 'torso', off: [D.hipX, D.hipY, D.hipZ], col: ['cap', Math.max(0.02, L / 2 - 0.05 * S), 0.045 * S, 0, -L / 2, 0], mass: 1.8, geo: Gm.leg },
+      { name: 'legFR', parent: 'torso', off: [-D.hipX, D.hipY, D.hipZ], col: ['cap', Math.max(0.02, L / 2 - 0.05 * S), 0.045 * S, 0, -L / 2, 0], mass: 1.8, geo: Gm.leg },
+      { name: 'legRL', parent: 'torso', off: [D.hipX, D.hipY, -D.hipZ], col: ['cap', Math.max(0.02, L / 2 - 0.05 * S), 0.045 * S, 0, -L / 2, 0], mass: 1.8, geo: Gm.leg },
+      { name: 'legRR', parent: 'torso', off: [-D.hipX, D.hipY, -D.hipZ], col: ['cap', Math.max(0.02, L / 2 - 0.05 * S), 0.045 * S, 0, -L / 2, 0], mass: 1.8, geo: Gm.leg },
+      { name: 'tail', parent: 'torso', off: [0, D.tail.y, D.tail.z], col: ['cap', 0.09 * S, 0.03 * S, 0, 0.11 * S, 0], mass: 0.5, geo: Gm.tail, rest: _tailQ },
     ];
     const startGroups = ignoreCarsFor > 0 ? GRACE_GROUPS : DEFAULT_GROUPS.ragdoll;
     const av = angularVelocity;
