@@ -69,6 +69,7 @@ function createHighJump(mode) {
   const B = baseEvent(mode);
   const S_BAR = 62, HALF_W = 15, TOWER_H = 60, BAR_MAX = 55;
   const st = { barH: 12, crossed: null, cleared: false };
+  const fa = { s: 0, lat: 0 }, fb = { s: 0, lat: 0 };
   const towerTex = canvasTexture(128, 768, (g, w, h) => {
     const floors = TOWER_H / 5;
     for (let i = 0; i < floors; i++) {
@@ -125,7 +126,7 @@ function createHighJump(mode) {
     onLaunch() {},
     step(dt, R) {
       if (st.crossed) return;
-      const a = mode.frameOf(R.prev), b = mode.frameOf(R.pos);
+      const a = mode.frameOf(R.prev, fa), b = mode.frameOf(R.pos, fb);
       if (a.s < S_BAR && b.s >= S_BAR) {
         const f = (S_BAR - a.s) / Math.max(1e-4, b.s - a.s);
         const y = R.prev.y + (R.pos.y - R.prev.y) * f, lat = a.lat + (b.lat - a.lat) * f;
@@ -150,10 +151,11 @@ function createHighJump(mode) {
     },
     aiAttempt(rng, skill) {
       if (rng.next() > 0.45 + skill * 0.35) return { score: 0, s: S_BAR - rng.range(5, 25), lat: rng.gauss() * 6 };
-      const h = clamp(14 + skill * 22 + rng.gauss() * 7, 12.5, 52);
+      const h = clamp(18 + skill * 28 + rng.gauss() * 6, 12.5, 52);
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
+    aimTarget() { return { s: S_BAR, y: st.barH + 2.5 }; },
     update() {
       const t = barBody.translation(), r = barBody.rotation();
       barMesh.position.set(t.x, t.y, t.z); barMesh.quaternion.set(r.x, r.y, r.z, r.w);
@@ -253,6 +255,7 @@ function createBowling(mode) {
       const n = clamp(Math.round(skill * 9 + rng.gauss() * 3.5), 0, 10);
       return { score: n * 10 + (n === 10 ? 100 : 0), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
     },
+    aimTarget() { return { s: S_PINS - 1.5, y: 2.2 }; },
     update() {
       for (const p of pins) {
         if (p.body.isSleeping()) continue;
@@ -335,6 +338,7 @@ function createDarts(mode) {
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
+    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.6 }; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
   };
@@ -363,7 +367,7 @@ function createHoops(mode) {
     g.lineWidth = 12; g.strokeRect(w / 2 - 80, h - 150, 160, 110);
     drawSignText(g, 'SLAM DUNK', w / 2, 70, 64, { fill: '#ffcc00', stroke: '#16163a', shadow: '#ff3b30' });
   }, { disposer: B.D });
-  const grey = B.D.add(new THREE.MeshStandardMaterial({ color: 0xdddddd })), face = B.D.add(new THREE.MeshStandardMaterial({ map: bbTex, roughness: 0.3 }));
+  const grey = B.D.add(new THREE.MeshStandardMaterial({ color: 0xdddddd })), face = B.D.add(new THREE.MeshStandardMaterial({ map: bbTex, roughness: 0.3, emissive: 0xffffff, emissiveMap: bbTex, emissiveIntensity: 0.45 }));
   const bb = new THREE.Mesh(B.D.add(new THREE.BoxGeometry(14, 8.5, 0.5)), [grey, grey, grey, grey, face, face]);
   bb.castShadow = true;
   B.place(bb, S_H + RIM_R + 0.9, 0, RIM_Y + 3.2, Math.PI);
@@ -414,6 +418,7 @@ function createHoops(mode) {
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
+    aimTarget() { return { s: S_H - 0.5, y: RIM_Y + 0.8 }; },
     update() {},
     dispose() { B.disposeBase(); },
   };
@@ -452,10 +457,10 @@ function createSkipping(mode) {
       if (!inLake(R.pos)) return;
       const h = Math.hypot(R.vel.x, R.vel.z);
       const ang = Math.atan2(-R.vel.y, Math.max(0.01, h)) * 180 / Math.PI;
-      if (h > 9 && ang < 32) {
+      if (h > 11 && ang < 30) {
         st.skips++; st.lastSkipT = R.t;
-        const k = 0.86;
-        setAllVel(R.vel.x * k, Math.max(2.6, -R.vel.y * 0.6), R.vel.z * k);
+        const k = 0.8;
+        setAllVel(R.vel.x * k, Math.max(2.2, -R.vel.y * 0.55), R.vel.z * k);
         mode.ctx.fx?.splash?.(R.pos.clone(), 0.5);
         try { mode.ctx.audio.play('splash', { position: R.pos, volume: 0.7 }); } catch {}
         mode.flashSmall(st.skips === 1 ? 'SKIP!' : `SKIP x${st.skips}!`);
@@ -475,8 +480,8 @@ function createSkipping(mode) {
       return { score, text, sub, landing: { x: p.x, z: p.z }, great: st.skips >= 5 };
     },
     aiAttempt(rng, skill) {
-      const skips = clamp(Math.round(skill * 6 + rng.gauss() * 2.2), 0, 9);
-      const d = clamp(70 + skips * 12 + rng.gauss() * 15, 20, 240);
+      const skips = clamp(Math.round(2 + skill * 8 + rng.gauss() * 2), 0, 12);
+      const d = clamp(110 + skips * 9 + rng.gauss() * 15, 20, 240);
       return { score: Math.round(skips * d), s: d, lat: rng.gauss() * 10 };
     },
     update() {},

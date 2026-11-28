@@ -59,9 +59,10 @@ export class StuntMode extends Mode {
     const L = this.L;
     return out.set(L.origin.x + L.dir.x * s + L.right.x * lat, y, L.origin.z + L.dir.z * s + L.right.z * lat);
   }
-  frameOf(p) {
+  /** Landing-frame coords of a world point. Returns a shared object unless `out` is given. */
+  frameOf(p, out = null) {
     const L = this.L, dx = p.x - L.origin.x, dz = p.z - L.origin.z;
-    const f = this._frame || (this._frame = { s: 0, lat: 0 });
+    const f = out || this._frame || (this._frame = { s: 0, lat: 0 });
     f.s = dx * L.dir.x + dz * L.dir.z; f.lat = dx * L.right.x + dz * L.right.z;
     return f;
   }
@@ -168,13 +169,22 @@ export class StuntMode extends Mode {
   _launch() {
     if (this.phase !== 'aim') return;
     const car = this.localCar;
-    const a = THREE.MathUtils.degToRad(this.aimAngle);
     // horizontal heading from the car's velocity (or runway direction when slow)
     _v.copy(car.velocity); _v.y = 0;
     const hs = _v.length();
     if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
     const carSpeed = Math.max(hs, car.velocity.length());
-    const speed = THREE.MathUtils.clamp(14 + carSpeed * 0.55, 18, 44);
+    const speed = THREE.MathUtils.clamp(22 + carSpeed * 0.4, 22, 42);
+    if (this.autoplay) {
+      // autoplay aims at the event's target (with a little human error) so tests exercise the scoring paths
+      let tgt = null; try { tgt = this.event.aimTarget?.() || null; } catch {}
+      if (tgt) {
+        const f = this.frameOf(car.position);
+        const ang = this._solveAngle(f.s + 0.6, car.position.y + 2.1, speed, tgt.s, tgt.y);
+        if (ang !== null) this.aimAngle = THREE.MathUtils.clamp(ang + (Math.random() - 0.5) * 2.5, this.stunt.aim.min, this.stunt.aim.max);
+      }
+    }
+    const a = THREE.MathUtils.degToRad(this.aimAngle);
     const vel = new THREE.Vector3(_v.x * Math.cos(a) * speed, Math.sin(a) * speed, _v.z * Math.cos(a) * speed);
     let rag = null;
     try { rag = car.ejectDriver?.(vel.clone()) || null; } catch (e) { console.error('[stunt] ejectDriver', e); rag = null; }
@@ -196,6 +206,7 @@ export class StuntMode extends Mode {
     this._setSlowmo(1);
     const R = this.R;
     this._readRag(R.pos, R.vel);
+    { const lf = this.frameOf(R.pos); console.log(`[mode] stunt: launch at s=${lf.s.toFixed(1)} y=${R.pos.y.toFixed(1)} vel=${R.vel.x.toFixed(1)},${R.vel.y.toFixed(1)},${R.vel.z.toFixed(1)}`); }
     R.prev.copy(R.pos); R.t = 0; R.touchdown = null; R.touchdownT = 0; R.restT = 0;
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
     this.phase = 'flight'; this.phaseT = 0;
@@ -204,6 +215,15 @@ export class StuntMode extends Mode {
     this.ctx.cameraRig.setOverride(this._flightCam);
     try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); } catch {}
     console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) fallbackRagdoll=${this.ragOwned}`);
+  }
+
+  /** Low launch angle (deg) that passes through (s1, y1) from (s0, y0) at speed v, or null. */
+  _solveAngle(s0, y0, v, s1, y1) {
+    const g = -(this.ctx.physics.gravityY || -12.26), x = s1 - s0, y = y1 - y0;
+    if (x <= 1) return null;
+    const a = g * x * x / (2 * v * v), disc = x * x - 4 * a * (y + a);
+    if (disc < 0) return null;
+    return THREE.MathUtils.radToDeg(Math.atan((x - Math.sqrt(disc)) / (2 * a)));
   }
 
   _setCarGroups(car) {
@@ -390,6 +410,8 @@ export class StuntMode extends Mode {
       const gy = this._groundY(R.pos);
       if (R.pos.y - gy < 0.95 && R.vel.y < 1) {
         R.touchdown = this._touch.copy(R.pos); R.touchdownT = R.t;
+        const tf = this.frameOf(R.pos);
+        console.log(`[mode] stunt: touchdown s=${tf.s.toFixed(1)} lat=${tf.lat.toFixed(1)} t=${R.t.toFixed(2)} v=${R.vel.length().toFixed(1)}`);
         this._setSlowmo(0.3, 0.8);
         if (this._flightCam) { this._flightCam.state.orbitSpeed = 0.7; this._flightCam.state.lerp = 2; }
         try { this.ctx.audio.play('ragdoll_thud', { position: R.pos, volume: 1 }); } catch {}
