@@ -72,6 +72,7 @@ export class ScoreKeeper {
       e = {
         car, score: 0, damageDealt: 0, takedowns: 0, wrecks: 0, bestCombo: 0, tricks: 0,
         comboActive: false, pending: 0, kinds: new Set(), count: 0, multiplier: 1, lastTrickAt: -99, lastName: '', lastPoints: 0,
+        trickList: [], trickN: 0, comboName: '', comboNameDirty: false, // collapsed trick names of the running combo ("DEMOLITION x6 + BIG AIR")
         props: 0, spreeLevel: 0, propEmitAt: -99, propAccum: 0,
         airT: 0, groundT: 0, rot: new THREE.Vector3(),
         driftT: 0, driftCool: 0, driftAngleAcc: 0,
@@ -88,20 +89,49 @@ export class ScoreKeeper {
   award(car, name, points, kind) {
     const e = this.get(car);
     points = Math.max(1, Math.round(points));
-    if (!e.comboActive) { e.comboActive = true; e.pending = 0; e.kinds.clear(); e.count = 0; e.props = 0; e.spreeLevel = 0; }
+    if (!e.comboActive) { e.comboActive = true; e.pending = 0; e.kinds.clear(); e.count = 0; e.props = 0; e.spreeLevel = 0; e.trickN = 0; }
     e.pending += points; e.kinds.add(kind); e.tricks++;
+    // collapse repeats: "DEMOLITION + DEMOLITION + ..." -> "DEMOLITION x6"
+    let rep = null;
+    for (let i = 0; i < e.trickN; i++) if (e.trickList[i].name === name) { rep = e.trickList[i]; break; }
+    if (rep) rep.n++;
+    else {
+      if (e.trickN >= e.trickList.length) e.trickList.push({ name: '', n: 0 });
+      rep = e.trickList[e.trickN++]; rep.name = name; rep.n = 1;
+    }
+    e.comboNameDirty = true;
     e.count += kind === 'demolition' ? 0.25 : 1; // smashing 30 fence planks shouldn't max the multiplier
     e.multiplier = Math.min(12, e.kinds.size + Math.max(0, Math.floor((e.count - e.kinds.size) / 2)));
     e.lastTrickAt = this.time; e.lastName = name; e.lastPoints = points;
     if (car.isLocal) car.addNitro?.(Math.min(0.06, 0.01 + points / 8000));
-    if (this._reports(car)) bus.emit('score:trick', { car, name, points, combo: Math.round(e.pending * e.multiplier), multiplier: e.multiplier });
+    // repeats of a trick already in this combo are reported with an empty `name` (+ `trick`/`count`) so the HUD's
+    // event list stays "DEMOLITION + BIG AIR" (it ignores nameless tricks) while audio still dings; the live HUD panel
+    // shows getCombo().name = "DEMOLITION x6 + BIG AIR".
+    if (this._reports(car)) bus.emit('score:trick', { car, name: rep.n > 1 ? '' : name, trick: name, count: rep.n, points, combo: Math.round(e.pending * e.multiplier), multiplier: e.multiplier, comboName: this._comboName(e) });
+  }
+
+  /** "DEMOLITION x6 + BIG AIR + DRIFT" (cached; rebuilt only when the combo changes). Shows the last 5 distinct tricks. */
+  _comboName(e) {
+    if (!e.comboNameDirty) return e.comboName;
+    e.comboNameDirty = false;
+    let s = '';
+    const first = Math.max(0, e.trickN - 5);
+    for (let i = first; i < e.trickN; i++) {
+      const t = e.trickList[i];
+      if (s) s += ' + ';
+      s += t.n > 1 ? `${t.name} x${t.n}` : t.name;
+    }
+    e.comboName = s;
+    return s;
   }
 
   _bank(e) {
     const total = Math.round(e.pending * e.multiplier);
+    const comboName = this._comboName(e);
     e.score += total; e.bestCombo = Math.max(e.bestCombo, total);
     e.comboActive = false; e.pending = 0; e.count = 0; e.kinds.clear(); e.multiplier = 1; e.props = 0; e.spreeLevel = 0;
-    if (this._reports(e.car)) bus.emit('score:combo-end', { car: e.car, total });
+    e.trickN = 0; e.comboNameDirty = true;
+    if (this._reports(e.car)) bus.emit('score:combo-end', { car: e.car, total, name: comboName });
   }
 
   /** Lose the pending combo (crash, wreck, respawn, ejection, bad landing). */
@@ -111,6 +141,7 @@ export class ScoreKeeper {
     if (!e.comboActive) return;
     const lost = Math.round(e.pending * e.multiplier);
     e.comboActive = false; e.pending = 0; e.count = 0; e.kinds.clear(); e.multiplier = 1; e.props = 0; e.spreeLevel = 0;
+    e.trickN = 0; e.comboNameDirty = true;
     if (this._reports(car)) {
       bus.emit('score:combo-end', { car, total: 0, bailed: true, lost });
       if (lost > 0 && text) bus.emit('ui:message', { text, sub: `-${lost} combo`, style: 'warn', ms: 1400 });
@@ -355,7 +386,12 @@ export class ScoreKeeper {
       c.name = driftName(e.driftT); c.points = Math.round(e.driftT * 110); c.multiplier = 1; c.total = c.points; c.timeLeft = null; return c;
     }
     if (!e.comboActive) return null;
-    c.name = e.driftT > 0.8 ? driftName(e.driftT) : e.lastName;
+    const cn = this._comboName(e);
+    if (e.driftT > 0.8) {
+      const dn = driftName(e.driftT);
+      if (e._dLblSrc !== cn || e._dLblName !== dn) { e._dLblSrc = cn; e._dLblName = dn; e._dLbl = cn ? cn + ' + ' + dn : dn; }
+      c.name = e._dLbl;
+    } else c.name = cn || e.lastName;
     c.points = e.pending; c.multiplier = e.multiplier; c.total = Math.round(e.pending * e.multiplier);
     c.timeLeft = Math.max(0, COMBO_TIMEOUT - (this.time - e.lastTrickAt));
     return c;

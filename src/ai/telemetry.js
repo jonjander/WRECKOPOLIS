@@ -42,7 +42,7 @@ class AITelemetry {
   stat(ai) {
     let s = this.cars.get(ai.car.id);
     if (!s) {
-      s = { name: ai.car.name, pers: ai.personality.name, spec: ai.car.spec?.id ?? '?', laps: [], best: Infinity, stuck: 0, resets: 0, resetReasons: {}, collisions: 0, wallHits: 0, rams: 0, passes: 0, maxKmh: 0, overshoots: 0 };
+      s = { name: ai.car.name, pers: ai.personality.name, spec: ai.car.spec?.id ?? '?', laps: [], best: Infinity, stuck: 0, resets: 0, resetReasons: {}, collisions: 0, wallHits: 0, rams: 0, passes: 0, shortcuts: 0, maxKmh: 0, overshoots: 0 };
       this.cars.set(ai.car.id, s);
     }
     return s;
@@ -56,6 +56,7 @@ class AITelemetry {
     else if (kind === 'wall') s.wallHits++;
     else if (kind === 'ram') s.rams++;
     else if (kind === 'pass') s.passes++;
+    else if (kind === 'shortcut') s.shortcuts++;
     else if (kind === 'overshoot') s.overshoots++;
     if (this.verbose && kind !== 'collision' && kind !== 'overshoot' && kind !== 'pass') console.log(`[ai] ${kind} ${s.name} (${s.pers}/${s.spec}) ${detail}`);
   }
@@ -77,13 +78,13 @@ class AITelemetry {
   }
   summary(final = false) {
     if (!this.enabled || !this.cars.size) return;
-    let laps = 0, best = Infinity, sum = 0, stuck = 0, resets = 0, col = 0, wall = 0, rams = 0, passes = 0;
+    let laps = 0, best = Infinity, sum = 0, stuck = 0, resets = 0, col = 0, wall = 0, rams = 0, passes = 0, cuts = 0;
     for (const s of this.cars.values()) {
       laps += s.laps.length; for (const l of s.laps) { sum += l; if (l < best) best = l; }
-      stuck += s.stuck; resets += s.resets; col += s.collisions; wall += s.wallHits; rams += s.rams; passes += s.passes;
+      stuck += s.stuck; resets += s.resets; col += s.collisions; wall += s.wallHits; rams += s.rams; passes += s.passes; cuts += s.shortcuts || 0;
     }
     const avgStep = this.steps ? this.stepMs / this.steps : 0;
-    console.log(`[ai] t=${this.simTime.toFixed(0)}s cars=${this.cars.size} laps=${laps} best=${best < Infinity ? best.toFixed(2) : '-'}s avg=${laps ? (sum / laps).toFixed(2) : '-'}s stuck=${stuck} resets=${resets} carHits=${col} wallHits=${wall} rams=${rams} passes=${passes} aiCost=${avgStep.toFixed(3)}ms/step (max ${this.maxStepMs.toFixed(2)})`);
+    console.log(`[ai] t=${this.simTime.toFixed(0)}s cars=${this.cars.size} laps=${laps} best=${best < Infinity ? best.toFixed(2) : '-'}s avg=${laps ? (sum / laps).toFixed(2) : '-'}s stuck=${stuck} resets=${resets} carHits=${col} wallHits=${wall} rams=${rams} passes=${passes} shortcuts=${cuts} aiCost=${avgStep.toFixed(3)}ms/step (max ${this.maxStepMs.toFixed(2)})`);
     if (final || this.verbose || Math.round(this.simTime) % 30 === 0) {
       for (const s of this.cars.values()) {
         const rr = Object.entries(s.resetReasons).map(([k, v]) => `${k}:${v}`).join(',');

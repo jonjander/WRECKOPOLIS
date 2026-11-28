@@ -30,8 +30,9 @@ import {
 } from './camUtil.js';
 
 export const CAM_MODES = [
-  { name: 'CHASE NEAR', kind: 'chase', dist: 6.2, height: 2.3, lookH: 1.05, fov: 66, speedDist: 1.6, speedFov: 13, yawK: 16, posK: 70, vK: 30 },
-  { name: 'CHASE FAR', kind: 'chase', dist: 9.2, height: 3.3, lookH: 1.2, fov: 64, speedDist: 3.0, speedFov: 11, yawK: 13, posK: 60, vK: 26 },
+  // speed sensation comes from FOV widening + a slight drop/close-in + road rumble (pulling the camera back at speed kills it)
+  { name: 'CHASE NEAR', kind: 'chase', dist: 6.2, height: 2.3, lookH: 1.05, fov: 64, speedDist: 0.7, speedH: -0.3, speedFov: 19, rumble: 1, yawK: 16, posK: 70, vK: 30 },
+  { name: 'CHASE FAR', kind: 'chase', dist: 9.2, height: 3.3, lookH: 1.2, fov: 62, speedDist: 1.6, speedH: -0.2, speedFov: 16, rumble: 0.8, yawK: 13, posK: 60, vK: 26 },
   { name: 'HOOD', kind: 'mount', mount: 'hood', fov: 74, speedFov: 10 },
   { name: 'BUMPER', kind: 'mount', mount: 'bumper', fov: 78, speedFov: 12 },
 ];
@@ -74,6 +75,8 @@ export class CameraRig {
     this.director = new Director(this);
     this._offs = [
       bus.on('camera:shake', (p) => { const o = p || {}; this.shake(o.intensity ?? 0.5, o.duration ?? 0.4); }),
+      bus.on('car:impact', (p) => { try { this._onTargetImpact(p); } catch {} }),
+      bus.on('car:land', (p) => { try { this._onTargetLand(p); } catch {} }),
       bus.on('settings:changed', (p) => {
         if (p && p.key === 'cameraMode') { const m = clamp((p.value | 0) || 0, 0, CAM_MODES.length - 1); if (m !== this.mode) { this.mode = m; this._chase.reset(); this._mountState.reset(); } }
       }),
@@ -299,7 +302,7 @@ export class CameraRig {
 
     // --- desired position ---
     const dist = P.dist * scale + (P.speedDist || 0) * sp + 2.2 * S.air;
-    const height = P.height * hscale + 0.25 * sp + 1.3 * S.air;
+    const height = P.height * hscale + (P.speedH ?? 0.25) * sp + 1.3 * S.air;
     _d.set(Math.sin(S.yaw), 0, Math.cos(S.yaw));
     _desired.copy(cp).addScaledVector(_d, -dist);
     _desired.y += height;
@@ -345,6 +348,33 @@ export class CameraRig {
     S.roll += (clamp(S.yawVel * 0.025, -0.05, 0.05) * sp - S.roll) * expK(4, dt);
     out.roll = S.roll;
     out.shakeScale = 1;
+    // road rumble: tiny high-frequency jitter that grows with speed (rougher off the asphalt), none in the air
+    if (P.rumble && !airborne && !this.spectator && sp > 0.3) {
+      const w = car.wheels && car.wheels[2];
+      const rough = w && w.surface && w.surface !== 'asphalt' ? 2.2 : 1;
+      const a = P.rumble * (sp - 0.3) * 0.022 * rough;
+      const t = this._time * 31;
+      out.pos.x += noise1(t, 2.1) * a; out.pos.y += noise1(t, 4.3) * a; out.pos.z += noise1(t, 6.7) * a;
+    }
+  }
+
+  /** Crash / landing shake for the followed car (player cams only; the director handles its own targets). */
+  _onTargetImpact(p) {
+    const car = this.target;
+    if (!p || !car || this.spectator || p.scrape) return;
+    if (p.car !== car && p.other !== car) return;
+    const m = car.spec?.mass || 1400;
+    const dv = (p.car === car ? (+p.impulse || 0) / m : (+p.relSpeed || 0) * 0.5);
+    if (!(dv > 3.5)) return;
+    const k = clamp((dv - 3.5) / 15, 0, 1);
+    this.shake(0.12 + 0.75 * k, 0.22 + 0.4 * k);
+  }
+
+  _onTargetLand(p) {
+    if (!p || p.car !== this.target || this.spectator) return;
+    const v = +p.impactSpeed || 0;
+    if (v < 4.5 || (p.airTime || 0) < 0.25) return;
+    this.shake(clamp((v - 4.5) / 12, 0.08, 0.6), 0.3);
   }
 
   /** Hood / bumper camera rigidly mounted (slightly smoothed) to the car. Writes this.out. */
