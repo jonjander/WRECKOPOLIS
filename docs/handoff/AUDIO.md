@@ -20,7 +20,11 @@ Everything is synthesized in real time with the Web Audio API — no sample file
 - Backfire pops/crackles on lift-off from high rpm (budget decays ~1 s), rev limiter ignition cut (~13 Hz bounce), shift cut (`cut` param, driven by `car:shift` or detected gear change; upshifts at high rpm sometimes "brap" pop), nitro (`nitro`: more drive/intake/brightness) + separate nitro roar loop.
 - Soft saturation with load-dependent drive → brightness LP (throttle/rpm) → DC blocker. Off-throttle ≈ -8 dB.
 - Characters: `v8 i4 v6 i6 v12 boxer diesel` (spec.engine.character; cylinders from spec).
-- Main thread adds per-character body EQ (low shelf + 2 peaks) and an air-absorption low-pass by distance.
+- Per-cylinder exhaust-runner timbre (each cylinder's pulse is split between a sharp and a soft shaper) → cycle-rate grumble.
+- Pulse width is capped (≤ 0.6–1.4 ms) so idle keeps crisp individual "putts".
+- Main thread adds per-character body EQ (low shelf + 2 peaks), a straight-cut gearbox whine that follows road speed, and an
+  air-absorption low-pass by distance.
+- Uses the vehicle's own `car.shifting` / `car.revLimiter` flags when present (internal limiter is then disabled).
 
 ## Spatial / voices
 - Listener = camera (`setListener`), position/orientation each frame from `matrixWorld`, smoothed velocity for doppler.
@@ -60,6 +64,10 @@ Bus events handled automatically:
 | `audio:play` `{name, opts}` | generic decoupled play request |
 Explicit `play('countdown'|'go'|...)` calls from UI/modes are deduped (0.35 s) against the automatic ones, so double triggering is harmless.
 
+## Ambience
+During events (not in the menu attract race) a quiet city bed plays: distant traffic hum plus the occasional bird, dog bark or far-away
+car horn, positioned around the listener. In the menu attract race the whole world mix sits at 35 % so the music leads.
+
 ## Car state read
 `position, velocity, forward, speed, rpm, maxRpm, gear, controls.throttle, nitroActive, health, engineHealth, wrecked, airborne, scraping, wheels[i].{contact, slipLat, slipLong, spinSpeed, surface}, spec.{engine, dims.wheelRadius, mass}`, optional `onFire`/`burning`.
 - **slipLat / slipLong are interpreted as slip velocities in m/s** (stub semantics). Squeal starts ≈ 2.2 m/s lateral, wheelspin also derived from `|spinSpeed·r| - |speed|`.
@@ -79,6 +87,9 @@ node_modules\electron\dist\electron.exe . --dev=audio --car=wedge               
 node_modules\electron\dist\electron.exe . --dev=audio --audioDebug                 # logs per-bus RMS/peak meters every 2 s
 node_modules\electron\dist\electron.exe . --dev=audio --audioTest --timeout=160    # offline render test -> scratch/audio/*.wav, *.png, report.json
    (optional --audioOnly=engines,sweeps,sfx,radio)
+node_modules\electron\dist\electron.exe . --quick=race --autodrive --noMusic --audioRecord=scratch/rec.wav --audioRecordSecs=30 --exitAfter=32
+                                                                                   # capture the final in-game mix to WAV
+node_modules\electron\dist\electron.exe . --dev=audio --audioAnalyze=scratch/rec.wav --seg=10   # spectrogram PNGs + peak/RMS per segment
 node_modules\electron\dist\electron.exe . --dev=audio --musicDir=some/folder       # music folder playback
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --exitAfter=20
 ```
@@ -87,6 +98,9 @@ The offline test checks every engine character at 4 rpm × 2 throttle points (pe
 ## Known issues / notes
 - Cars beyond the 6 nearest are silent (no cheap distant drone).
 - The stub `Car` has no gearbox (gear always 1), so shift dips are only audible with the real vehicle (or via `car:shift`).
+  Integration with the VEHICLE branch (`mod/vehicle`) was tested in a scratch merge: gears/shift cuts/limiter/slip units all line up,
+  20-car race at 60 FPS, no console errors. `car:impact` events flagged `scrape:true` are ignored (the grind loop covers scrapes);
+  impacts with `otherKind:'ragdoll'` play a thud + grunt instead of metal.
 - `setSlowmo(v)` takes the *amount* (0..1), not a time scale.
 - Spatialization uses `equalpower` panning (cheap, speaker friendly), not HRTF.
 

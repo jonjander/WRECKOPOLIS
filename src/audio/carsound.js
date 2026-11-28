@@ -242,12 +242,13 @@ export class CarSound {
     const slipAmt = Math.max(smooth(2.2, 8, latMax) * smooth(1.5, 5, sp + lonMax), smooth(3, 10, lonMax));
     this.squealS += (slipAmt - this.squealS) * Math.min(1, dt * 12);
     const sq = this.squealS * (1 - looseF) * cf;
-    setP(vo.squeal.g.gain, sq * 0.55, now, tc);
+    const fxF = isFocus ? 1 : 0.65; // other cars' tyres sit further back in the mix
+    setP(vo.squeal.g.gain, sq * 0.5 * fxF, now, tc);
     vo.squeal.src.playbackRate.setTargetAtTime((0.82 + 0.3 * this.squealS + 0.05 * Math.sin(now * 13 + this.sys.carSeed(car))) * this.doppler * slowRate, now, 0.05);
     vo.squeal.f.frequency.setTargetAtTime(900 + 600 * this.squealS, now, 0.05);
     const scrub = (1 - looseF) * cf * smooth(1.0, 4.5, latMax) * Math.min(1, sp / 8) * 0.25; // tyre scrub texture on asphalt
     const crunch = looseF * cf * Math.min(1, sp / 22 * 0.7 + slipAmt * 0.8) + scrub;
-    setP(vo.gravel.g.gain, crunch * 0.55, now, tc);
+    setP(vo.gravel.g.gain, crunch * 0.32 * fxF, now, tc);
     vo.gravel.src.playbackRate.setTargetAtTime((0.7 + Math.min(0.6, sp / 40)) * slowRate, now, 0.1);
     const roadAmt = cf * Math.min(1, sp / 35);
     setP(vo.road.g.gain, roadAmt * (looseF > 0.5 ? 0.25 : 0.5) * (isFocus ? 1 : 0.6), now, tc);
