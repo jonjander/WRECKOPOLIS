@@ -960,6 +960,9 @@ export class Car {
     const pre = this._preImpactVel.copy(this._vPre);
     for (const h of this._velHist) if (h.lengthSq() > pre.lengthSq()) pre.copy(h);
     if (dvMag > 12 && !fromBelow) this._chaosT = Math.max(this._chaosT, Math.min(1.4, (dvMag - 12) / 10 + 0.5));
+    // arcade crash exaggeration: car-on-car (and prop) hits spin the car about the contact point and pop it up a little,
+    // so T-bones and PIT taps send cars twirling like in the 90s classics
+    if (!fromBelow && (otherCar || kind === 'prop') && dvMag > 5) this._crashKick(pointW, dv, dvMag);
     if (dmg > 0.004) {
       this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18));
       // signature move: brutal frontal stop -> driver through the windshield
@@ -969,6 +972,21 @@ export class Car {
     } else if (dvMag > 2.5) {
       this._dent(lp, dvLocal, Math.min(0.3, dvMag / 30));
     }
+  }
+
+  _crashKick(pointW, dv, dvMag) {
+    try {
+      const b = this.body, T = this.tune, I = T.inertiaVec, m = T.mass;
+      const cm = b.worldCom();
+      const rx = pointW.x - cm.x, rz = pointW.z - cm.z;
+      const k = Math.min(dvMag, 25);
+      // yaw impulse from the horizontal lever arm (r × Δv) = +45 % of the natural spin, capped to ~2.5 rad/s extra
+      const tauY = (rz * dv.x - rx * dv.z) * m * 0.45;
+      const maxTau = I.y * 2.5;
+      b.applyTorqueImpulse({ x: 0, y: clamp(tauY, -maxTau, maxTau), z: 0 }, true);
+      b.applyImpulse({ x: 0, y: m * k * 0.09, z: 0 }, true);
+      this._ignoreDv = Math.max(this._ignoreDv, 1);
+    } catch {}
   }
 
   _scrape(c, dt, target, tang) {

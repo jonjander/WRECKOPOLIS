@@ -21,7 +21,8 @@ races on downtown/suburbs with 20 cars and a derby run at ~58-60 FPS, no console
 - **Feel**: speed-sensitive lock that never goes far past the tire peak, countersteer assist, rotation assist that fades with slide angle,
   RWD power-oversteer, FWD lift-off oversteer, yaw damping only against slide growth, roll/pitch rate damping + anti-flip correction,
   downforce. Measured: full lock at ~85 km/h = sustained 10–25° drift depending on car (no spin, no rollover even for van/pickup);
-  handbrake = proper handbrake turn; curbs at 100+ km/h stay flat.
+  handbrake = proper handbrake turn; curbs at 100+ km/h stay flat. Straight-line traction control above ~45 km/h (no smoky wheelspin
+  cruising; launch burnouts and powerslides with steering/handbrake untouched).
 - **Dyno** (`--dev=vehicle --dyno`): 0-100 km/h 4.4 s (wedge) … 7.2 s (boxer), ~1 s quicker with nitro; top speeds 155–225+ km/h by car;
   100→0 braking 28–35 m.
 - **Air**: auto-level toward the ground below; throttle/brake = gentle nose down/up; **handbrake + W/S = flips, handbrake + A/D =
@@ -38,6 +39,8 @@ races on downtown/suburbs with 20 cars and a derby run at ~58-60 FPS, no console
   Visuals via CarModel: `applyDeformation` on every impact (returned shattered panes → `fx.glass`), zone-threshold `detachPart` →
   `debris.spawn` with car velocity + spin, polling `takePendingDetach()` (parts the model decides are hanging off), `shatterGlass`
   ('windshield'|'rear'|'left'|'right'), `setDamageLevel(1-health)`, `update(dt, car)` each frame.
+- **Crash drama**: car-on-car/prop hits add +45 % of the natural yaw spin and a small upward pop; for ~1–2 s after a big hit or blast the
+  roll/pitch stabilizers and air auto-level mostly switch off so crashes can roll and tumble the car.
 - **Wreck/explode**: health 0 → `car:wrecked {car, by}` → 1.5 s → `car:explode` + `explosion {position, radius 10, force 24, source}`;
   remaining parts and two wheels blow off the husk (lost wheels drop that corner).
 - **Explosions**: every LOCAL car reacts to bus `explosion`: radial impulse + upward kick below/blast-side of the CoM (tumbles away),
