@@ -19,6 +19,7 @@ const CAMS = {
   boom: { pos: [10, 6, 12], look: [10, 2, -9] },
   wreck: { pos: [-2, 3.5, -1], look: [-2, 1, -11] },
   props: { pos: [-8, 5, 22], look: [-8, 1, 8] },
+  nitro: { pos: [-26.5, 1.4, 25.5], look: [-25.5, 0.4, 20] },
 };
 
 export async function run(ctx, args) {
@@ -92,15 +93,24 @@ export async function run(ctx, args) {
   wreck.health = 0.02; wreck.wrecked = true;
   const smoker = mk('smoker', 'stallion', '#28c050', -30, -14, 1.2);
   smoker.health = 0.32;
-  fx.setFocusCar?.(null);
+  const nitroCar = mk('nitro', 'wedge', '#ff4fa3', -22, 20, Math.PI / 2);
+  fx.setFocusCar?.(donut);
 
   // ---------------------------------------------------------------- camera (own override + shake)
-  const camKey = typeof args.fxcam === 'string' && CAMS[args.fxcam] ? args.fxcam : 'wide';
-  const cam = CAMS[camKey];
+  const camKey = typeof args.fxcam === 'string' && (CAMS[args.fxcam] || args.fxcam === 'chase' || args.fxcam === 'side') ? args.fxcam : 'wide';
+  const cam = CAMS[camKey] || CAMS.wide;
   const camPos = new THREE.Vector3(...cam.pos), camLook = new THREE.Vector3(...cam.look);
   let shake = 0, t = 0;
   const offShake = bus.on('camera:shake', ({ intensity = 0.5 } = {}) => { shake = Math.max(shake, intensity); });
   ctx.cameraRig.setOverride((c, dt) => {
+    if (camKey === 'chase' || camKey === 'side') { // follow the donut car
+      const f = donut.forward;
+      const side = camKey === 'side';
+      c.position.set(donut.position.x - f.x * (side ? 1.5 : 6.5) + (side ? f.z * 6 : 0), donut.position.y + (side ? 1.6 : 2.4), donut.position.z - f.z * (side ? 1.5 : 6.5) - (side ? f.x * 6 : 0));
+      c.lookAt(donut.position.x, donut.position.y + 0.5, donut.position.z);
+      c.fov = 65; c.updateProjectionMatrix();
+      return true;
+    }
     const sway = Math.sin(t * 0.25) * (camKey === 'wide' ? 3 : 1);
     c.position.copy(camPos); c.position.x += sway;
     if (shake > 0) { c.position.x += (Math.random() - 0.5) * shake * 0.8; c.position.y += (Math.random() - 0.5) * shake * 0.8; shake = Math.max(0, shake - dt * 1.6); }
@@ -140,6 +150,7 @@ export async function run(ctx, args) {
       dirt.controls.throttle = 1; dirt.controls.steer = -1; dirt.controls.handbrake = (t % 4) < 2.8; dirt.controls.brake = 0;
       wreck.controls.throttle = 0; wreck.controls.brake = 1; wreck.controls.handbrake = true;
       smoker.controls.throttle = 0; smoker.controls.brake = 1; smoker.controls.handbrake = true;
+      nitroCar.controls.throttle = 0; nitroCar.controls.brake = 1; nitroCar.controls.handbrake = true; nitroCar.controls.nitro = (t % 3) < 2.2; nitroCar.nitro = 1;
       for (const c of cars.values()) c.fixedUpdate(dt);
       // keep the donut cars inside the lot
       for (const [c, x, z] of [[donut, -8, 4], [dirt, 24, 4]]) {

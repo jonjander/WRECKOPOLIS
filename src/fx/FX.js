@@ -26,6 +26,7 @@
 import * as THREE from 'three';
 import { bus, Subscriptions } from '../core/events.js';
 import { settings } from '../core/settings.js';
+import { args } from '../core/env.js';
 import { G, groups } from '../physics/physics.js';
 import { createAtlasTexture, createSkidTexture, F } from './textures.js';
 import { ParticlePool, defineRamp } from './particles.js';
@@ -51,9 +52,8 @@ const R = {
   GLASS: defineRamp([[0, '#ffffff', 1.4, 1, 1], [0.8, '#e8f8ff', 1.2, 0.9, 1], [1, '#e8f8ff', 1, 0, 0.8]]),
   GLINT: defineRamp([[0, '#ffffff', 8, 0, 0.3], [0.3, '#ffffff', 8, 1, 1], [1, '#d0f0ff', 4, 0, 0.2]]),
   EMBER: defineRamp([[0, '#ffffff', 9, 1, 1], [0.4, '#ffb040', 6, 1, 0.85], [1, '#ff3000', 2, 0, 0.3]]),
-  NITRO_CORE: defineRamp([[0, '#ffffff', 14, 1, 0.7], [0.35, '#b8e0ff', 10, 0.95, 1], [1, '#3060ff', 4, 0, 0.8]]),
-  NITRO_OUTER: defineRamp([[0, '#ffffff', 8, 1, 0.5], [0.3, '#ffc050', 6, 0.95, 1], [0.7, '#ff6018', 3, 0.6, 1.2], [1, '#ff2000', 1, 0, 1.3]]),
-  NITRO_GLOW: defineRamp([[0, '#9fd0ff', 5, 0.9, 1], [1, '#5080ff', 3, 0, 1.1]]),
+  NITRO_OUTER: defineRamp([[0, '#d8ecff', 3, 0.8, 0.5], [0.3, '#ffb040', 3.5, 0.95, 1], [0.7, '#ff5010', 2, 0.6, 1.2], [1, '#ff2000', 0.8, 0, 1.3]]),
+  NITRO_GLOW: defineRamp([[0, '#9fd0ff', 2.2, 0.8, 1], [1, '#5080ff', 1.2, 0, 1.1]]),
   BACKFIRE: defineRamp([[0, '#ffffff', 9, 1, 0.5], [0.3, '#ffb040', 7, 1, 1], [1, '#ff3000', 1, 0, 1.2]]),
   WATER: defineRamp([[0, '#ffffff', 1.4, 0.95, 0.7], [0.6, '#ffffff', 1.3, 0.8, 1], [1, '#ffffff', 1.2, 0, 1.1]]),
   MIST: defineRamp([[0, '#ffffff', 1.3, 0, 0.4], [0.2, '#ffffff', 1.3, 0.45, 0.9], [1, '#ffffff', 1.2, 0, 2.2]]),
@@ -93,8 +93,7 @@ const P = {
   CONFETTI: { pool: 'a', frame: F.CONFETTI, life: [3.0, 5.0], size: [0.22, 0.32], ramp: R.CONFETTI, grav: 0.3, drag: 1.6, spin: 11, flutter: true },
   STAR: { pool: 'a', frame: F.STAR, life: [0.8, 1.2], size: [0.4, 0.6], ramp: R.STAR, grav: -0.05, drag: 2.6, spin: 5 },
   PLASTIC: { pool: 'a', frame: F.PLASTIC, life: [1.4, 2.4], size: [0.14, 0.3], ramp: R.SOLID, grav: 1, drag: 0.3, spin: 14, bounce: 0.35 },
-  NITRO_CORE: { pool: 'b', frame: F.FLAME, mode: 1, life: [0.05, 0.08], size: [0.16, 0.24], ramp: R.NITRO_CORE, rot: false },
-  NITRO_OUTER: { pool: 'b', frame: F.FLAME, mode: 1, life: [0.08, 0.14], size: [0.3, 0.42], ramp: R.NITRO_OUTER, rot: false },
+  NITRO_OUTER: { pool: 'b', frame: F.FLAME, mode: 1, life: [0.08, 0.14], size: [0.36, 0.5], ramp: R.NITRO_OUTER, rot: false },
   NITRO_GLOW: { pool: 'b', frame: F.GLOW, life: [0.035, 0.05], size: [0.9, 1.2], ramp: R.NITRO_GLOW, rot: false },
   BACKFIRE: { pool: 'b', frame: F.FIRE0, frames: 4, life: [0.1, 0.18], size: [0.35, 0.6], ramp: R.BACKFIRE, drag: 4, spin: 3, shade: -1 },
   SCORCH: { pool: 'd', frame: F.SCORCH, mode: 2, life: [28, 32], size: [5, 6], ramp: R.DECAL },
@@ -170,7 +169,9 @@ export class FX {
     this.trails = [];
     for (let i = 0; i < 64; i++) this.trails.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 0, floor: 0, acc: 0, kind: 0, scale: 1 });
 
+    this._createFlameResources();
     this._lightProbeT = 0;
+    this._stats = !!(args().fxstats); this._statT = 0; this._statMs = 0; this._statN = 0;
     this.subs = new Subscriptions();
     this._subscribe();
   }
@@ -190,24 +191,28 @@ export class FX {
       exhaustAcc: 0, dmgAcc: 0, fireAcc: 0, nitroAcc: 0, scrapeAcc: 0,
       prevThrottle: 0, backfireCd: 0, backfirePops: 0, backfireT: 0,
       impactLocal: new THREE.Vector3(0, 0, 0), impactNormal: new THREE.Vector3(0, 1, 0), impactT: -10,
-      lastImpactFx: -10, wreckBurst: false, lastHealth: car.health ?? 1,
+      lastImpactFx: -10, wreckBurst: false, lastHealth: car.health ?? 1, nitroLevel: 0, flames: null,
     };
     this.cars.set(car, st);
   }
 
   detachCar(car) {
+    const st = this.cars.get(car);
+    if (st?.flames) for (const fl of st.flames) { fl.inner.parent?.remove(fl.inner); fl.outer.parent?.remove(fl.outer); }
     this.cars.delete(car);
     if (this.focusCar === car) { this.focusCar = null; this._autoFocus = true; }
   }
 
   update(dt, camera) {
     if (this.disposed) return;
+    const t0 = this._stats ? performance.now() : 0;
     if (camera) this.camera = camera;
     dt = Math.min(dt, 0.1);
     if (!(dt > 0)) dt = 0;
     this.time += dt;
     try {
       this._updateLightLevel(dt);
+      if (this.flameMatInner) { this.flameMatInner.uniforms.uTime.value = this.time; this.flameMatOuter.uniforms.uTime.value = this.time + 3.7; }
       for (const st of this.cars.values()) this._updateCar(st, dt);
       this._updateEmitters(dt);
       this._updateTrails(dt);
@@ -220,6 +225,13 @@ export class FX {
       this.alpha.update(dt); this.add.update(dt); this.decals.update(dt);
       this.skids.update(dt, fog);
     } catch (e) { if (!this._errLogged2) { this._errLogged2 = true; console.error('[fx] particle update failed', e && e.stack || e); } }
+    if (this._stats) {
+      this._statMs += performance.now() - t0; this._statN++; this._statT += dt;
+      if (this._statT > 2) {
+        console.log(`[fx] update ${(this._statMs / this._statN).toFixed(3)}ms  alpha=${this.alpha.count} add=${this.add.count} decals=${this.decals.count} cars=${this.cars.size}`);
+        this._statT = 0; this._statMs = 0; this._statN = 0;
+      }
+    }
   }
 
   sparks(position, normal = null, intensity = 1) {
@@ -432,7 +444,9 @@ export class FX {
     if (this.disposed) return;
     this.disposed = true;
     this.subs.dispose();
+    for (const car of [...this.cars.keys()]) this.detachCar(car);
     this.cars.clear();
+    this.flameGeo?.dispose(); this.flameMatInner?.dispose(); this.flameMatOuter?.dispose();
     this.alpha.dispose(); this.add.dispose(); this.decals.dispose(); this.skids.dispose();
     for (const l of this.lights) { l.light.parent?.remove(l.light); l.light.dispose?.(); }
     this.lights.length = 0;
@@ -641,25 +655,36 @@ export class FX {
     }
     st.prevThrottle = throttle;
 
-    // ---- nitro flames
-    if (car.nitroActive && exhausts && exhausts.length && !car.wrecked) {
+    // ---- nitro flames: crisp mesh cones (blue-white core + orange outer) + glow sprite + flame licks
+    const nitroOn = !!(car.nitroActive && exhausts && exhausts.length && !car.wrecked);
+    st.nitroLevel += ((nitroOn ? 1 : 0) - st.nitroLevel) * Math.min(1, dt * (nitroOn ? 18 : 10));
+    if (st.nitroLevel > 0.02 && exhausts && exhausts.length) {
+      if (!st.flames) st.flames = this._makeFlames(exhausts.length);
       const fw = car.forward || _v3.set(0, 0, 1);
-      for (let e = 0; e < exhausts.length; e++) {
+      for (let e = 0; e < exhausts.length && e < st.flames.length; e++) {
+        const fl = st.flames[e];
         this._localToWorld(car, exhausts[e], _v);
-        const flick = 0.8 + Math.random() * 0.45;
-        // glow at the pipe (1-frame sprite with flicker)
-        this._emit(P.NITRO_GLOW, _v.x - fw.x * 0.1, _v.y, _v.z - fw.z * 0.1, vx, vy, vz, flick * 1.2);
-        const nCore = Math.max(1, Math.round(3 * Math.max(0.5, lod)));
-        for (let k2 = 0; k2 < nCore; k2++) {
-          const out = rnd(14, 22);
-          const i0 = this._emit(P.NITRO_CORE, _v.x, _v.y, _v.z, vx - fw.x * out * 0.15 + sym(0.3), vy + sym(0.3), vz - fw.z * out * 0.15 + sym(0.3), flick);
-          this.add.setStretch(i0, -fw.x * out * 0.045, -fw.y * out * 0.045, -fw.z * out * 0.045);
-          const i1 = this._emit(P.NITRO_OUTER, _v.x, _v.y, _v.z, vx - fw.x * out * 0.25 + sym(0.6), vy + sym(0.5), vz - fw.z * out * 0.25 + sym(0.6), flick);
-          this.add.setStretch(i1, -fw.x * out * 0.055 + sym(0.08), -fw.y * out * 0.055 + sym(0.08), -fw.z * out * 0.055 + sym(0.08));
+        const lvl = st.nitroLevel;
+        const flick = 0.82 + Math.random() * 0.36;
+        fl.inner.visible = fl.outer.visible = true;
+        fl.inner.position.copy(_v); fl.outer.position.copy(_v);
+        fl.inner.quaternion.copy(car.quaternion); fl.outer.quaternion.copy(car.quaternion);
+        const len = (0.9 + Math.min(1, speed / 40) * 0.5) * lvl;
+        fl.inner.scale.set(0.85 + Math.random() * 0.3, 0.85 + Math.random() * 0.3, 0.75 * len * flick);
+        fl.outer.scale.set(0.9 + Math.random() * 0.25, 0.9 + Math.random() * 0.25, 1.55 * len * (0.8 + Math.random() * 0.4));
+        if (nitroOn) {
+          this._emit(P.NITRO_GLOW, _v.x - fw.x * 0.12, _v.y - fw.y * 0.12, _v.z - fw.z * 0.12, vx, vy, vz, flick);
+          if (Math.random() < 0.6 * Math.max(0.4, lod)) {
+            const out = rnd(14, 22);
+            const i1 = this._emit(P.NITRO_OUTER, _v.x - fw.x * 0.3, _v.y, _v.z - fw.z * 0.3, vx - fw.x * out * 0.25 + sym(0.6), vy + sym(0.5), vz - fw.z * out * 0.25 + sym(0.6), flick * 0.8);
+            this.add.setStretch(i1, -fw.x * out * 0.06 + sym(0.12), -fw.y * out * 0.06 + sym(0.12), -fw.z * out * 0.06 + sym(0.12));
+          }
+          if (Math.random() < 0.25) this._emit(P.BACKFIRE, _v.x - fw.x * 1.1, _v.y, _v.z - fw.z * 1.1, vx - fw.x * 8 + sym(1), vy + sym(0.6), vz - fw.z * 8 + sym(1), 0.6, 0.8);
+          if (Math.random() < 0.3 * lod) this._emit(P.EXHAUST, _v.x - fw.x * 1.6, _v.y, _v.z - fw.z * 1.6, vx * 0.5 - fw.x * 3, vy * 0.5 + 0.5, vz * 0.5 - fw.z * 3, 1.4, 0.7, -1e9, 0, 0.9, 0.92, 1);
         }
-        // heat haze / thin smoke
-        if (Math.random() < 0.35 * lod) this._emit(P.EXHAUST, _v.x - fw.x * 1.2, _v.y, _v.z - fw.z * 1.2, vx * 0.5 - fw.x * 3, vy * 0.5 + 0.5, vz * 0.5 - fw.z * 3, 1.4, 0.7, -1e9, 0, 0.9, 0.92, 1);
       }
+    } else if (st.flames && st.flames[0].inner.visible) {
+      for (const fl of st.flames) { fl.inner.visible = false; fl.outer.visible = false; }
     }
 
     // ---- damage smoke / fire from the engine bay
@@ -718,6 +743,57 @@ export class FX {
     }
     for (let i = 0; i < 5; i++) this._emit(P.SPARK, _v.x, _v.y, _v.z, vx - fw.x * rnd(5, 10) + sym(3), vy + rnd(0, 3), vz - fw.z * rnd(5, 10) + sym(3), 0.7, 0.6, car.position.y - 0.5);
     this._emit(P.EXHAUST, _v.x - fw.x * 0.5, _v.y, _v.z - fw.z * 0.5, vx * 0.6 - fw.x * 2, vy + 0.6, vz * 0.6 - fw.z * 2, 2.2, 1.2, -1e9, 0.05, 0.35, 0.35, 0.35);
+  }
+
+  _createFlameResources() {
+    // unit cone: base (pipe) at origin, tip along -Z (car local backward), length 1
+    const g = new THREE.CylinderGeometry(0, 1, 1, 12, 4, true);
+    g.translate(0, -0.5, 0);      // base at y=0, tip at y=-1
+    g.rotateX(-Math.PI / 2);      // -Y -> -Z ... tip toward -Z
+    this.flameGeo = g;
+    const mk = (cA, cB, cC, inten, rad) => new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uA: { value: new THREE.Color(cA) }, uB: { value: new THREE.Color(cB) }, uC: { value: new THREE.Color(cC) }, uI: { value: inten }, uR: { value: rad } },
+      vertexShader: `
+        uniform float uR;
+        varying vec2 vUv; varying float vRim;
+        void main() {
+          vUv = uv;
+          vec3 p = position; p.xy *= uR;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vec3 n = normalize(normalMatrix * normal);
+          vRim = abs(dot(n, normalize(-mv.xyz)));
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        uniform float uTime, uI; uniform vec3 uA, uB, uC;
+        varying vec2 vUv; varying float vRim;
+        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+        void main() {
+          float v = 1.0 - vUv.y; // 0 at the pipe, 1 at the tip
+          float n = n2(vec2(vUv.x * 7.0, v * 4.0 - uTime * 16.0)) * 0.6 + n2(vec2(vUv.x * 13.0, v * 9.0 - uTime * 27.0)) * 0.4;
+          float a = pow(1.0 - v, 1.3) * smoothstep(0.0, 0.06, v + 0.02) * (0.55 + 0.75 * n) * pow(vRim, 1.4);
+          vec3 col = v < 0.45 ? mix(uA, uB, v / 0.45) : mix(uB, uC, (v - 0.45) / 0.55);
+          gl_FragColor = vec4(col * a * uI, 0.0);
+        }`,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      toneMapped: false, fog: false,
+    });
+    this.flameMatInner = mk('#f0f8ff', '#62b4ff', '#2a50ff', 3.2, 0.09);
+    this.flameMatOuter = mk('#8cc8ff', '#ff9a20', '#ff3008', 2.2, 0.18);
+  }
+
+  _makeFlames(n) {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const inner = new THREE.Mesh(this.flameGeo, this.flameMatInner);
+      const outer = new THREE.Mesh(this.flameGeo, this.flameMatOuter);
+      for (const m of [inner, outer]) { m.frustumCulled = false; m.visible = false; m.renderOrder = 22; m.name = 'fx:nitro'; this.scene?.add(m); }
+      out.push({ inner, outer });
+    }
+    return out;
   }
 
   _localToWorld(car, local, out) {
