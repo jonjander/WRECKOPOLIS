@@ -131,6 +131,7 @@ export class Net {
   async hostRoom() {
     try {
       await this.start();
+      this._joinToken = (this._joinToken || 0) + 1; // cancels a pending join
       if (this.inRoom) this.leaveRoom();
       const code = makeRoomCode();
       this.core.setRoom(code);
@@ -169,6 +170,7 @@ export class Net {
         return { ok: false, error: 'That is not a room code (5 letters, e.g. KM7QX) or an IP address (e.g. 192.168.1.20:47810)' };
       }
       if (this.inRoom) this.leaveRoom();
+      const token = this._joinToken = (this._joinToken || 0) + 1;
       this._mismatch = null;
       this.inRoom = true;
       if (code) {
@@ -188,7 +190,7 @@ export class Net {
       const t0 = Date.now();
       while (Date.now() - t0 < JOIN_TIMEOUT_MS) {
         await new Promise((r) => setTimeout(r, 100));
-        if (!this.inRoom) return { ok: false, error: 'Join cancelled' };
+        if (!this.inRoom || token !== this._joinToken) return { ok: false, error: 'Join cancelled' };
         if (this.core.connectedPeerIds().length > 0 && this.roomCode !== '*') {
           this._setStatus('connected', `Connected to room ${this.roomCode}`);
           return { ok: true, roomCode: this.roomCode };
@@ -200,8 +202,7 @@ export class Net {
         : code
           ? `Room ${code} not found. Check the code — the host may be offline, or behind a strict firewall (try LAN or direct IP).`
           : `No game answered at ${direct.host}:${direct.port}. Check the address, and that UDP port ${GAME_PORT} is open/forwarded on the host.`;
-      this.leaveRoom();
-      this._setStatus('error', err);
+      if (token === this._joinToken) { this.leaveRoom(); this._setStatus('error', err); }
       return { ok: false, error: err };
     } catch (e) {
       console.error('[net] joinRoom failed', e);

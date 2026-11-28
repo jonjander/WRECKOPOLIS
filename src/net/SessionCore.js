@@ -102,6 +102,7 @@ export class SessionCore {
   }
 
   startOffline({ aiCount = 7, playlist } = {}) {
+    this._joinToken = (this._joinToken || 0) + 1;
     try {
       if (this.isOnline) this._leaveNet();
       this.isOnline = false;
@@ -117,6 +118,7 @@ export class SessionCore {
   }
 
   async host() {
+    this._joinToken = (this._joinToken || 0) + 1;
     try {
       if (this.isOnline || this.net.inRoom) this._leaveNet();
       const code = await this.net.hostRoom();
@@ -136,6 +138,7 @@ export class SessionCore {
   }
 
   async join(code) {
+    const token = this._joinToken = (this._joinToken || 0) + 1;
     try {
       if (this.isOnline || this.net.inRoom) this._leaveNet();
       this.state = null;
@@ -146,17 +149,19 @@ export class SessionCore {
       this._resetKeys();
       this._makeSelfPlayer(Infinity, false);
       const r = await this.net.joinRoom(code);
+      if (token !== this._joinToken) return { ok: false, error: 'Join cancelled' };
       if (!r || !r.ok) { this.isOnline = false; return { ok: false, error: (r && r.error) || 'Could not join' }; }
       this._enterJoined();
       const t0 = Date.now();
       while (Date.now() - t0 < TIMING.joinTimeoutMs) {
         await new Promise((res) => setTimeout(res, 50));
         if (this._joinErr) break;
-        if (!this.isOnline) return { ok: false, error: 'Join cancelled' };
+        if (!this.isOnline || token !== this._joinToken) return { ok: false, error: 'Join cancelled' };
         if (this.state && this.state.players[this.localId]) return { ok: true, roomCode: this.net.roomCode };
         if (Date.now() - this._lastHello > 1500) this._sendHello(null);
       }
       const error = this._joinErr || 'Found the room, but the host did not let us in (no answer). Try again.';
+      if (token !== this._joinToken) return { ok: false, error };
       this._leaveNet();
       this.isOnline = false; this.state = null;
       return { ok: false, error };
@@ -178,6 +183,7 @@ export class SessionCore {
   }
 
   leave() {
+    this._joinToken = (this._joinToken || 0) + 1;
     try {
       this._leaveNet();
       this.state = null;
