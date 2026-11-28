@@ -90,11 +90,28 @@ to 0.
   | downtown | 60.0 (17.5), 59.8 (21.1) | 59.5 (24.2), 59.9 (18.0) |
 
   This branch matches the baseline within noise. Life system CPU (`--stats` prints `[life]`) is 0.15–0.3 ms per frame.
-- **Final sweep** (`scratch/sweep.sh`: 20-car race on every circuit, derby with 20, main menu): **0 console errors**
-  everywhere.
-  - Avg fps under the remaining background load: downtown 46.5, suburbs 55.6, docks 47.4, boardwalk 56.6, derby 58.6,
-    menu 58.6.
-  - Uncapped suburbs (also under load): low 163, medium 140.5, high 81.
+- **Final sweep** on the final build (`scratch/sweep.sh`: 20-car race on every circuit, derby with 20, main menu, all on
+  high): **0 console errors** everywhere.
+
+  | Run | Avg fps (vsync 60) | p99 frame time |
+  |---|---|---|
+  | downtown | 56.8 | 26.1 ms |
+  | suburbs | 57.4 | 19.9 ms |
+  | docks | 57.4 | 17.4 ms |
+  | boardwalk | 57.4 | 17.5 ms |
+  | derby | 58.7 | 17.0 ms |
+  | menu | 58.7 | 17.6 ms |
+
+  **Presets really scale** (uncapped suburbs, 20 cars, `--no-vsync`):
+
+  | Preset | Avg fps | p99 | Draws |
+  |---|---|---|---|
+  | low | 627 | 6.8 ms | 92 |
+  | medium | 247 | 10.8 ms | 531 |
+  | high | 170 | 15.5 ms | 685 |
+
+  Worst draw count seen was about 1280 (downtown after a big pile-up). It comes from separate car-part meshes and their
+  shadow pass (about 25 draws per car, by CARS' design) plus detached parts, and stays under the 1500 budget.
 - Presets (all already wired): **low** has no shadows, pixel ratio 0.75, no MSAA, no bloom, no sanitize pass, 1.4k+1k
   particles, debris pool 140, life 70/48/160. **Medium** has a 1024 shadow map over a 60 m frustum, pixel ratio up to 1.25,
   2x MSAA, bloom at 0.6 resolution, 2.8k+2k particles, debris 260, life 180/110. **High** has a 2048 shadow map over 75 m,
