@@ -209,7 +209,7 @@ function createBowling(mode) {
       const s = S_PINS + row * SP * 0.87, lat = (i - row / 2) * SP;
       const home = mode.toWorld(s, lat, H / 2 + 0.13, new THREE.Vector3());
       const body = mode.ctx.physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(home.x, home.y, home.z).setCanSleep(true).setAngularDamping(0.3));
-      const col = mode.ctx.physics.world.createCollider(RAPIER.ColliderDesc.cylinder(H / 2, 0.62).setMass(30).setFriction(0.5).setRestitution(0.35).setCollisionGroups(DEFAULT_GROUPS.prop), body);
+      const col = mode.ctx.physics.world.createCollider(RAPIER.ColliderDesc.cylinder(H / 2, 0.62).setMass(16).setFriction(0.45).setRestitution(0.45).setCollisionGroups(DEFAULT_GROUPS.prop), body);
       mode.ctx.physics.register(col, { kind: 'prop', ref: { kind: 'pin', index: k++ }, material: 'wood' });
       body.sleep();
       const mesh = new THREE.Mesh(pinGeo, pinMat); mesh.castShadow = true; mesh.position.copy(home);
@@ -479,12 +479,12 @@ function createSkipping(mode) {
         setAllVel(R.vel.x * k, Math.max(1.8, -R.vel.y * 0.5), R.vel.z * k);
         if (ang < 9 && st.skips > 1) mode.flashSmall('BUTTER SMOOTH!');
         mode.ctx.fx?.splash?.(R.pos.clone(), 0.5);
-        try { mode.ctx.audio.play('splash', { position: R.pos, volume: 0.7 }); } catch {}
+        try { mode.ctx.audio.play('water', { position: R.pos, volume: 0.7 }); } catch {}
         mode.flashSmall(st.skips === 1 ? 'SKIP!' : `SKIP x${st.skips}!`);
       } else {
         st.sunk = true; st.sunkAt = R.t; st.sinkPos.copy(R.pos);
         mode.ctx.fx?.splash?.(R.pos.clone(), 1.2);
-        try { mode.ctx.audio.play('splash', { position: R.pos, volume: 1 }); } catch {}
+        try { mode.ctx.audio.play('water', { position: R.pos, volume: 1 }); } catch {}
       }
     },
     done(R) { return st.sunk && R.t - st.sunkAt > 1.6; },
