@@ -38,15 +38,15 @@ const R = {
   DUST: defineRamp([[0, '#ffffff', 1, 0, 0.4], [0.12, '#ffffff', 1, 0.5, 0.85], [0.5, '#ffffff', 1, 0.3, 1.6], [1, '#ffffff', 1, 0, 2.5]]),
   EXHAUST: defineRamp([[0, '#ffffff', 1, 0, 0.35], [0.15, '#ffffff', 1, 0.3, 0.7], [1, '#ffffff', 1, 0, 2.0]]),
   DMG_SMOKE: defineRamp([[0, '#ffffff', 1, 0, 0.3], [0.12, '#ffffff', 1, 0.75, 0.7], [0.6, '#ffffff', 1, 0.45, 1.5], [1, '#ffffff', 1, 0, 2.3]]),
-  FIRE: defineRamp([[0, '#ffffff', 7, 1, 0.45], [0.18, '#ffd060', 5, 1, 1.0], [0.5, '#ff6a18', 3, 0.85, 1.1], [1, '#a01800', 1.2, 0, 0.7]]),
-  FIREBALL: defineRamp([[0, '#fff4c0', 4, 1, 0.35], [0.15, '#ffc040', 3, 1, 0.85], [0.45, '#ff6010', 1.8, 0.9, 1.15], [1, '#401008', 0.3, 0, 1.3]]),
+  FIRE: defineRamp([[0, '#ffe8a0', 3.2, 1, 0.45], [0.2, '#ffb030', 2.6, 1, 1.0], [0.55, '#ff5a10', 1.6, 0.8, 1.1], [1, '#801000', 0.5, 0, 0.7]]),
+  FIREBALL: defineRamp([[0, '#fff0c0', 2.8, 1, 0.35], [0.15, '#ffb838', 2.3, 1, 0.85], [0.45, '#ff5a10', 1.5, 0.9, 1.15], [1, '#3a1008', 0.3, 0, 1.3]]),
   EXPLO_SMOKE: defineRamp([[0, '#3a2c22', 1, 0, 0.45], [0.1, '#40342a', 1, 0.9, 0.85], [0.55, '#5e5850', 1, 0.6, 1.45], [1, '#8a8682', 1, 0, 2.0]]),
   BLACK_SMOKE: defineRamp([[0, '#2a2420', 1, 0, 0.35], [0.12, '#2c2824', 1, 0.85, 0.8], [0.6, '#4a4642', 1, 0.5, 1.5], [1, '#6a6662', 1, 0, 2.3]]),
   SPARK: defineRamp([[0, '#ffffff', 10, 1, 1], [0.25, '#ffe890', 7, 1, 1], [0.7, '#ffa030', 4, 0.9, 0.8], [1, '#ff4010', 2, 0, 0.5]]),
   FLASH: defineRamp([[0, '#ffffff', 5, 1, 0.55], [0.25, '#fff2c8', 3, 0.7, 1], [1, '#ffa040', 1, 0, 1.25]]),
-  GLOWR: defineRamp([[0, '#fff0c0', 2.5, 0.8, 0.6], [0.3, '#ffc070', 1.6, 0.5, 1], [1, '#ff8030', 0.6, 0, 1.2]]),
+  GLOWR: defineRamp([[0, '#fff0c0', 1.6, 0.7, 0.6], [0.3, '#ffc070', 1.0, 0.4, 1], [1, '#ff8030', 0.4, 0, 1.2]]),
   RING: defineRamp([[0, '#fff8e0', 4, 1, 0.08], [0.25, '#fff0c8', 3, 0.7, 0.55], [0.7, '#ffe0b0', 1.5, 0.25, 0.9], [1, '#ffd090', 1, 0, 1.0]]),
-  AIR_RING: defineRamp([[0, '#ffffff', 1.2, 0.45, 0.1], [0.5, '#fff4e0', 0.8, 0.15, 0.75], [1, '#ffffff', 0.5, 0, 1.0]]),
+  AIR_RING: defineRamp([[0, '#ffffff', 1.0, 0.3, 0.1], [0.5, '#fff4e0', 0.7, 0.1, 0.75], [1, '#ffffff', 0.5, 0, 1.0]]),
   DUST_BURST: defineRamp([[0, '#ffffff', 1, 0.0, 0.45], [0.08, '#ffffff', 1, 0.6, 0.75], [0.5, '#ffffff', 1, 0.32, 1.5], [1, '#ffffff', 1, 0, 2.2]]),
   SOLID: defineRamp([[0, '#ffffff', 1, 1, 1], [0.85, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 0.8]]),
   GLASS: defineRamp([[0, '#ffffff', 1.4, 1, 1], [0.8, '#e8f8ff', 1.2, 0.9, 1], [1, '#e8f8ff', 1, 0, 0.8]]),
@@ -71,10 +71,10 @@ const P = {
   DMG_SMOKE: { pool: 'a', frame: F.SMOKE0, frames: 4, life: [1.4, 2.4], size: [0.6, 1.0], ramp: R.DMG_SMOKE, grav: -0.35, drag: 1.2, spin: 1.0, shade: 0.8 },
   BLACK_SMOKE: { pool: 'a', frame: F.SMOKE0, frames: 4, life: [2.4, 3.8], size: [1.2, 1.8], ramp: R.BLACK_SMOKE, grav: -0.45, drag: 1.1, spin: 0.6, shade: 0.85 },
   SPARK: { pool: 'b', frame: F.SPARK, mode: 1, life: [0.25, 0.6], size: [0.05, 0.085], ramp: R.SPARK, grav: 1, drag: 0.7, stretch: 0.035, bounce: 0.42, rot: false },
-  FIRE: { pool: 'b', frame: F.FIRE0, frames: 4, life: [0.35, 0.7], size: [0.6, 1.0], ramp: R.FIRE, grav: -0.4, drag: 2.5, spin: 2.2, shade: -1 },
-  FIREBALL: { pool: 'a', frame: F.FIRE0, frames: 4, life: [0.6, 1.1], size: [2.4, 3.6], ramp: R.FIREBALL, grav: -0.3, drag: 3.0, spin: 1.6, addMix: 0.55, shade: -1 },
+  FIRE: { pool: 'a', frame: F.FIRE0, frames: 4, life: [0.35, 0.7], size: [0.6, 1.0], ramp: R.FIRE, grav: -0.4, drag: 2.5, spin: 2.2, shade: -1, addMix: 0.5 },
+  FIREBALL: { pool: 'a', frame: F.FIRE0, frames: 4, life: [0.6, 1.1], size: [2.4, 3.6], ramp: R.FIREBALL, grav: -0.3, drag: 3.0, spin: 1.6, addMix: 0.35, shade: -1 },
   EXPLO_SMOKE: { pool: 'a', frame: F.SMOKE0, frames: 4, life: [2.6, 4.4], size: [2.4, 3.6], ramp: R.EXPLO_SMOKE, grav: -0.12, drag: 2.0, spin: 0.5, shade: 0.9 },
-  FLASH: { pool: 'b', frame: F.FLASH, life: [0.14, 0.2], size: [9, 11], ramp: R.FLASH, rot: false },
+  FLASH: { pool: 'b', frame: F.FLASH, life: [0.12, 0.17], size: [7, 8.5], ramp: R.FLASH, rot: false },
   GLOW: { pool: 'b', frame: F.GLOW, life: [0.25, 0.35], size: [5, 6], ramp: R.GLOWR, rot: false },
   RING: { pool: 'b', frame: F.RING, mode: 2, life: [0.55, 0.6], size: [1, 1], ramp: R.RING },
   AIR_RING: { pool: 'b', frame: F.RING, life: [0.32, 0.36], size: [1, 1], ramp: R.AIR_RING },
@@ -317,11 +317,11 @@ export class FX {
       this._emit(P.CHUNK, x, by, z, _v.x * sp, _v.y * sp, _v.z * sp, rnd(0.8, 1.6), 1.3, gy + 0.05, 0, 0.25, 0.22, 0.2);
     }
     // 7) burning debris arcs (fire + smoke trails)
-    const nt = Math.round(9 * Math.max(0.5, k) * (0.6 + 0.4 * s)) + 2;
+    const nt = Math.round(6 * Math.max(0.5, k) * (0.6 + 0.4 * s)) + 2;
     for (let i = 0; i < nt; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const up = rnd(9, 17) * Math.sqrt(s), out = rnd(5, 12) * Math.sqrt(s);
-      this._trail(0, x, by + 0.5, z, Math.cos(a) * out, up, Math.sin(a) * out, gy, rnd(1.4, 2.4), s);
+      const a = (i / nt) * Math.PI * 2 + sym(0.5);
+      const up = rnd(7, 13) * Math.sqrt(s), out = rnd(5, 11) * Math.sqrt(s);
+      this._trail(0, x, by + 0.5, z, Math.cos(a) * out, up, Math.sin(a) * out, gy, rnd(1.0, 1.8), s);
     }
     // 8) lingering smoke column + small ground fire
     this._emitter(1, x, gy, z, 5.5 * (0.7 + 0.3 * s), s, gy);
@@ -854,7 +854,7 @@ export class FX {
       while (t.acc >= 0.022) {
         t.acc -= 0.022;
         this._emit(P.FIRE, t.x, t.y, t.z, t.vx * 0.1, t.vy * 0.1 + 0.5, t.vz * 0.1, 0.75 * t.scale * (0.4 + 0.6 * f), 0.5, -1e9);
-        if (Math.random() < 0.8 * this.Q.k) this._emit(P.EXPLO_SMOKE, t.x, t.y, t.z, sym(0.4), 0.6, sym(0.4), 0.5 * t.scale * (0.5 + 0.5 * f), 0.45, -1e9, 0.04, 1.5, 1.5, 1.5);
+        if (Math.random() < 0.8 * this.Q.k) this._emit(P.EXPLO_SMOKE, t.x, t.y, t.z, sym(0.4), 0.6, sym(0.4), 0.5 * t.scale * (0.5 + 0.5 * f), 0.3, -1e9, 0.04, 1.5, 1.5, 1.5);
       }
       if (t.y <= t.floor || t.age >= t.life) {
         t.active = false;

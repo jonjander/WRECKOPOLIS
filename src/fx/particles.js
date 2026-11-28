@@ -79,7 +79,7 @@ void main() {
   } else if (mode == 2) {
     float cs = cos(iC.w), sn = sin(iC.w);
     vec2 r = vec2(cs * c.x - sn * c.y, sn * c.x + cs * c.y) * size;
-    vp = viewMatrix * vec4(iA.x + r.x, iA.y, iA.z + r.y, 1.0);
+    vp = viewMatrix * vec4(iA.x + r.x, iA.y, iA.z - r.y, 1.0); // -r.y keeps CCW winding facing up
   } else {
     float cs = cos(iC.w), sn = sin(iC.w);
     vec2 o2 = vec2(cs * c.x - sn * c.y, sn * c.x + cs * c.y) * size;

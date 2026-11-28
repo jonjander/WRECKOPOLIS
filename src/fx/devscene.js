@@ -94,7 +94,8 @@ export async function run(ctx, args) {
   const smoker = mk('smoker', 'stallion', '#28c050', -30, -14, 1.2);
   smoker.health = 0.32;
   const nitroCar = mk('nitro', 'wedge', '#ff4fa3', -22, 20, Math.PI / 2);
-  fx.setFocusCar?.(donut);
+  // screen effects (boost blur, damage pulse) follow the donut car only in the chase cams
+  fx.setFocusCar?.(args.fxcam === 'chase' || args.fxcam === 'side' ? donut : wreck);
 
   // ---------------------------------------------------------------- camera (own override + shake)
   const camKey = typeof args.fxcam === 'string' && (CAMS[args.fxcam] || args.fxcam === 'chase' || args.fxcam === 'side') ? args.fxcam : 'wide';
