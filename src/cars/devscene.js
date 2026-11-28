@@ -8,7 +8,6 @@
 // run(ctx, args) is called with a fresh scene context ({scene, physics, fx, debris, audio, camera, cameraRig, renderer, input, net, session, replicator, game}).
 // Return a mode-like object: { def, cars?: Map, localCar?, ais?: Map, fixedUpdate(dt), postPhysics(dt), update(dt, alpha), getHudState?(), isOver(){return false}, localFinished:false, dispose() }
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createEnvironment } from '../world/environment.js';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { CAR_SPECS, CAR_COLORS } from '../vehicle/specs.js';
@@ -26,6 +25,27 @@ function lotTexture() {
   return t;
 }
 
+/** Outdoor reflection environment: blue sky gradient, bright horizon, soft sun, grey-green ground (no hot spots). */
+function skyEnvScene() {
+  const sc = new THREE.Scene();
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false,
+    uniforms: { sun: { value: new THREE.Vector3(0.55, 0.75, 0.35).normalize() } },
+    vertexShader: 'varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+    fragmentShader: `varying vec3 vDir; uniform vec3 sun;
+      void main(){
+        float y = vDir.y;
+        vec3 top = vec3(0.18, 0.42, 0.85), hor = vec3(0.85, 0.90, 0.95), gnd = vec3(0.30, 0.31, 0.30);
+        vec3 c = y > 0.0 ? mix(hor, top, pow(y, 0.6)) : mix(hor * 0.8, gnd, pow(-y, 0.4));
+        float s = max(dot(normalize(vDir), sun), 0.0);
+        c += vec3(1.0, 0.95, 0.85) * (pow(s, 64.0) * 2.5 + pow(s, 8.0) * 0.25);
+        gl_FragColor = vec4(c, 1.0);
+      }`,
+  });
+  sc.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), mat));
+  return sc;
+}
+
 export async function run(ctx, args) {
   if (args.ragdolltest) return ragdollTest.run(ctx, args);
   const { scene, physics, camera } = ctx;
@@ -38,10 +58,10 @@ export async function run(ctx, args) {
   try {
     const r = ctx.renderer.renderer;
     const pm = new THREE.PMREMGenerator(r);
-    envTex = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    envTex = pm.fromScene(skyEnvScene(), 0.02).texture;
     pm.dispose();
     if (!scene.environment) scene.environment = envTex;
-    scene.environmentIntensity = 0.45;
+    scene.environmentIntensity = 0.65;
   } catch (e) { console.error('[cars dev] env failed', e); }
 
   // ---- lot: asphalt + painted bays + a little sunny backdrop

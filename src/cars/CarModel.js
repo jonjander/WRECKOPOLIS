@@ -23,7 +23,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getStyle } from './styles.js';
-import { ATLAS, getLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, glassTexture, seededRand } from './textures.js';
+import { ATLAS, getLiveryTexture, releaseLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, glassTexture, seededRand } from './textures.js';
 import { createSeatedDriver, pickVariant, SEATED_HAND_POS, SEATED_HEAD_TOP } from '../ragdoll/character.js';
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
@@ -46,7 +46,7 @@ function shared() {
     paintedVC: new THREE.MeshStandardMaterial({ color: 0xffffff, metalness: 0.15, roughness: 0.45, vertexColors: true }),
     rubber: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, vertexColors: true }),
     trim: new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.65, metalness: 0.1 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0xffffff, map: glassTexture(), roughness: 0.05, metalness: 0.45, transparent: true, opacity: 0.84, envMapIntensity: 2.2, depthWrite: false, side: THREE.DoubleSide }),
+    glass: new THREE.MeshStandardMaterial({ color: 0xffffff, map: glassTexture(), roughness: 0.34, metalness: 0.15, transparent: true, opacity: 0.84, envMapIntensity: 1.8, depthWrite: false, side: THREE.DoubleSide }),
     glassCracked: new THREE.MeshStandardMaterial({ color: 0x2a3c50, roughness: 0.1, metalness: 0.6, transparent: true, opacity: 0.8, side: THREE.DoubleSide, envMapIntensity: 1.4, map: crackTexture(), depthWrite: false }),
     interior: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.05, vertexColors: true }),
     grille: new Map(),
@@ -876,9 +876,11 @@ export class CarModel {
     const roofTop = rs ? rs.p.top : T.roofY;
     const yFloor = T.stations[2].p.yb + 0.09;
     const belt = S.belt;
-    const headroom = roofTop - 0.06 - (yFloor + 0.12);
-    const scale = Math.max(0.78, Math.min(1, headroom / SEATED_HEAD_TOP));
-    const hipY = Math.max(yFloor + 0.12, Math.min(belt - 0.3, roofTop - 0.07 - SEATED_HEAD_TOP * scale));
+    // fit the seated driver between the foot well and the roof: feet ~0.33 below the hip, head top SEATED_HEAD_TOP above
+    const footY = T.stations[2].p.yb + 0.035, FEET = 0.33;
+    const scale = Math.max(0.74, Math.min(1, (roofTop - 0.045 - footY) / (FEET + SEATED_HEAD_TOP)));
+    const minHip = footY + FEET * scale, maxHip = roofTop - 0.045 - SEATED_HEAD_TOP * scale;
+    const hipY = Math.max(minHip, Math.min(belt - 0.32, maxHip));
     const seatZ = rs ? rs.z - 0.16 * scale - (S.cabRear !== undefined ? 0.05 : 0) : 0;
     const seatX = d.track * 0.235;
     this.seatOffset = new THREE.Vector3(seatX, hipY, seatZ);
@@ -1159,6 +1161,7 @@ export class CarModel {
     if (color === this.color) return;
     this.color = color;
     const t = getLiveryTexture(this.T.layout, { color, livery: this.livery, number: this.number, sponsorSeed: this.sponsorSeed });
+    releaseLiveryTexture(this.paintMap);
     this.paintMap = t; this.paint.map = t; this.paint.needsUpdate = true;
   }
 
@@ -1246,6 +1249,7 @@ export class CarModel {
     for (const g of this._ownGeos) g.dispose();
     for (const m of this._ownMats) m.dispose();
     this._ownGeos.length = 0; this._ownMats.length = 0;
+    releaseLiveryTexture(this.paintMap); this.paintMap = null;
     try { this.driver?.dispose?.(); } catch {}
     this.root.removeFromParent();
   }

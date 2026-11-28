@@ -98,9 +98,19 @@ function flamePath(g, len, h, n, rnd) {
 /**
  * Livery atlas. layout comes from the body builder: { zF, zR, yTop, y0, hwMax, sx, sy, st, scx, scy, belt, sill, doors:[zf,zr], rearDoor, axles:[zf,zr], archR, hoodZ:[a,b], deckZ, style }
  */
-export function getLiveryTexture(layout, { color, livery, number, accent, sponsorSeed, plate }) {
+const liveries = new Map(); // key -> {tex, refs}
+export function getLiveryTexture(layout, { color, livery, number, accent, sponsorSeed }) {
   const key = `liv|${layout.id}|${color}|${livery}|${number}|${accent}|${sponsorSeed}`;
-  return cached(key, () => paintLivery(layout, { color, livery, number, accent, sponsorSeed }));
+  let e = liveries.get(key);
+  if (!e) { e = { tex: paintLivery(layout, { color, livery, number, accent, sponsorSeed }), refs: 0 }; e.tex.userData.liveryKey = key; liveries.set(key, e); }
+  e.refs++;
+  return e.tex;
+}
+/** Reference-counted: the texture is disposed when no car uses it any more. */
+export function releaseLiveryTexture(tex) {
+  const key = tex && tex.userData && tex.userData.liveryKey; if (!key) return;
+  const e = liveries.get(key); if (!e) return;
+  if (--e.refs <= 0) { e.tex.dispose(); liveries.delete(key); }
 }
 
 function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
