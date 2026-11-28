@@ -155,6 +155,8 @@ export class Game {
     const token = ++this.loadingToken;
     this.attract = false;
     this.ui.show('loading', { name: event.def.name || event.def.trackId, def: event.def });
+    // the leader must get the new event out to everyone BEFORE the load blocks the thread (else followers start ~5 s late)
+    try { this.session.flushNow?.(); } catch {}
     this.net.setBusy?.(15000); // loading blocks the thread: peers extend our liveness timeout instead of declaring us gone
     await new Promise((r) => setTimeout(r, 30)); // let the loading screen paint
     let ctx = null, mode = null;

@@ -1062,6 +1062,9 @@ export class SessionCore {
     this._emitChanged();
   }
 
+  /** Publish pending changes right now (bypasses the 80 ms throttle). Game calls this before a level load blocks the thread. */
+  flushNow() { try { if (this._dirty && this.isLeader && this.state) this._publish(); } catch (e) { this._err('flushNow', e); } }
+
   /**
    * Publish the state: a delta (changed top-level fields + changed player records) against the previous version when
    * possible, the full snapshot otherwise. Followers that can't apply a delta (version gap) ask for a full sync.
