@@ -96,6 +96,10 @@ Measured on this machine (other agents' game instances were running too, so abso
 | boardwalk | 58.6 | 17.0 ms | 15 / 15 | 0.09 ms + 0.01 ms |
 | boardwalk `--bloodTest` (24 s, 24 hits, 7–9 live ragdolls) | 57.4 | 17.2 ms | 24 / 26 | 0.16 ms + 0.15–0.2 ms |
 
+- Low quality, suburbs, 20 cars: 58.9 avg fps / p99 25 ms with blood (max 30 walkers, 95 sidewalk walkers per lap).
+  NOTE: from 09:27 a separate `Wreckopolis.exe` (release build, started by someone else) was running on the same GPU;
+  some later runs dropped to ~8 fps with or without blood (`--noBlood` control runs too). Ignore those; the table above
+  was measured before it started.
 - Uncapped (`--no-vsync`, downtown): blood ~270–296 fps (p99 6.7–7.5 ms) vs `--noBlood` ~410 fps. The crowd costs about
   50 instanced draws + ~30 shadow draws (heads/arms/tails cast no shadow), +1 leash draw, +1 per corpse (merged on freeze),
   + gore ragdolls (11 draws, limb shadows off). Typical scene 450–650 draws, worst pile-up seen ~1100 (budget 1500).
