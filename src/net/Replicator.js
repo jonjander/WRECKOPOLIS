@@ -435,7 +435,7 @@ export class Replicator {
     for (const e of this.cars.values()) e.maxLag = 0;
     console.log(`[net] peers=${ns.peers ?? '?'} cars=${this.cars.size} remoteCars=${remote} visible=${ok} stale=${stale} frozen=${frozen} never=${never} hidden=${hidden} off=${off} missing=${missing} dropped=${st.dropped}` +
       ` kbps in/out=${ns.downKbps ?? '?'}/${ns.upKbps ?? '?'} rep in/out=${(st.rxBytes * 8 / 1000 / secs).toFixed(1)}/${(st.txBytes * 8 / 1000 / secs).toFixed(1)}` +
-      ` snapHz=${this.hz} rx=${(st.rxMsgs / secs).toFixed(1)}/s delay=${this.stats().delayMs}ms cpu rep=${(st.cpu / Math.max(1, st.steps)).toFixed(3)}ms/step` +
+      ` snapHz=${this.hz} rx=${(st.rxMsgs / secs).toFixed(1)}/s delay=${this.stats().delayMs}ms${jitInfo(this._senders)} cpu rep=${(st.cpu / Math.max(1, st.steps)).toFixed(3)}ms/step` +
       (cpu ? ` net=${cpu.pct.toFixed(2)}%` : '') + chs + ` extras=${(st.exBytes * 8 / 1000 / secs).toFixed(1)}kbps` + clockInfo(this.net) + ` phase=${s?.phase || '-'} humans: ${humans.join(' ') || '-'}${bad.length ? ' bad: ' + bad.slice(0, 8).join(' ') : ''}`);
     st.t0 = now; st.steps = 0; st.cpu = 0; st.rxMsgs = 0; st.rxBytes = 0; st.txBytes = 0; st.dropped = 0; st.exBytes = 0; st.vis.clear();
   }
@@ -560,6 +560,12 @@ function rotateByAngVel(q, w, dt) {
   q[3] = dw * qw - dx * x - dy * y - dz * z;
   const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
   q[0] /= l; q[1] /= l; q[2] /= l; q[3] /= l;
+}
+
+function jitInfo(senders) {
+  let s = '';
+  for (const sd of senders.values()) s += `(iv${Math.round(sd.interval)},jit${Math.round(sd.jit)})`;
+  return s;
 }
 
 function clockInfo(net) {
