@@ -15,15 +15,13 @@
   "author": "Wreckopolis Team",
   "license": "UNLICENSED",
   "private": true,
-  "dependencies": {
-    "@dimforge/rapier3d-compat": "^0.21.0",
-    "three": "^0.187.0",
-    "trystero": "^0.27.0"
-  },
   "devDependencies": {
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "three": "^0.187.0",
+    "trystero": "^0.27.0"
   },
   "allowScripts": {
     "electron@45.5.0": true,
@@ -34,7 +32,8 @@
     "appId": "com.wreckopolis.game",
     "productName": "Wreckopolis",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "electron/**",
@@ -48,10 +47,12 @@
       "target": [
         "dir",
         "portable"
-      ]
+      ],
+      "icon": "build/icon.png"
     },
     "portable": {
       "artifactName": "Wreckopolis.exe"
     }
-  }
+  },
+  "dependencies": {}
 }

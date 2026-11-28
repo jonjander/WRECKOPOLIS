@@ -81,6 +81,7 @@ function createWindow() {
     y: args.y !== undefined ? parseInt(args.y, 10) : undefined,
     backgroundColor: '#000000',
     title: 'Wreckopolis',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     show: !args.hidden,
     fullscreen: !!args.fullscreen,
     autoHideMenuBar: true,
