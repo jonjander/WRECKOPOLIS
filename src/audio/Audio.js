@@ -390,14 +390,22 @@ export class AudioSystem {
       const vol = (opts.volume ?? 1) * (def.gain ?? 1);
       if (!(vol > 0.0005)) return null;
       const out = ctx.createGain(); out.gain.value = Math.min(4, vol);
-      let pan = null;
+      let pan = null, lp = null, delay = 0;
       const pos = opts.position;
       if (pos && world && isFinite(pos.x)) {
         pan = ctx.createPanner();
         pan.panningModel = 'equalpower'; pan.distanceModel = 'inverse';
         pan.refDistance = opts.refDistance || REF_DIST[name] || 8; pan.rolloffFactor = 1; pan.maxDistance = 10000;
         pan.positionX.value = pos.x; pan.positionY.value = pos.y; pan.positionZ.value = pos.z;
-        out.connect(pan); pan.connect(dest);
+        const L = this.L;
+        const d = L.has ? Math.hypot(pos.x - L.x, pos.y - L.y, pos.z - L.z) : 0;
+        if (d > 30) { // air absorption: far crashes/explosions turn into rumbles
+          lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.5;
+          lp.frequency.value = Math.max(700, 18000 * Math.exp(-d / 90));
+          out.connect(lp); lp.connect(pan);
+        } else out.connect(pan);
+        pan.connect(dest);
+        if (name === 'explosion' && d > 50) delay = Math.min(0.45, d / 343); // speed of sound: flash first, boom after
       } else out.connect(dest);
 
       const handle = { name, world, t0: now, done: false, out, pan, src: null, live: null, timer: null, stop: null, setPosition: null };
@@ -409,6 +417,7 @@ export class AudioSystem {
         try { if (handle.live) handle.live.disconnect(); } catch {}
         try { out.disconnect(); } catch {}
         try { if (pan) pan.disconnect(); } catch {}
+        try { if (lp) lp.disconnect(); } catch {}
       };
       handle.stop = (fade = 0.05) => {
         if (handle.done) return;
@@ -433,7 +442,7 @@ export class AudioSystem {
         src.playbackRate.value = Math.max(0.25, Math.min(4, rate));
         src.connect(out);
         src.onended = cleanup;
-        src.start(now + 0.002);
+        src.start(now + 0.002 + delay);
         handle.src = src;
       } else {
         // bank still rendering: synthesize live

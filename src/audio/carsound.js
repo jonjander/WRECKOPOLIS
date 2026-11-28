@@ -6,10 +6,10 @@ import { ENGINE_PROCESSOR_NAME } from './engineWorklet.js';
 // Character EQ (body / exhaust resonances): [lowshelfHz, dB], [peakHz, dB, Q], [peak2Hz, dB, Q], level
 export const CHAR_EQ = {
   v8: { ls: [180, 5], p1: [340, 3, 1.0], p2: [2600, -2, 0.8], level: 1.0 },
-  i4: { ls: [150, 0], p1: [1400, 4, 1.2], p2: [3600, 2, 1.0], level: 0.95 },
-  v6: { ls: [160, 3], p1: [900, 3, 1.0], p2: [3000, 1, 1.0], level: 0.95 },
+  i4: { ls: [150, 2], p1: [1400, 4, 1.2], p2: [3600, 2, 1.0], level: 1.2 },
+  v6: { ls: [160, 3], p1: [900, 3, 1.0], p2: [3000, 1, 1.0], level: 1.05 },
   i6: { ls: [170, 3], p1: [620, 2, 1.0], p2: [2800, -1, 1.0], level: 0.95 },
-  v12: { ls: [200, 1], p1: [1800, 4, 1.0], p2: [4200, 3, 1.0], level: 0.9 },
+  v12: { ls: [200, 2], p1: [1800, 4, 1.0], p2: [4200, 3, 1.0], level: 1.1 },
   boxer: { ls: [160, 4], p1: [520, 3, 1.0], p2: [2000, 1, 1.0], level: 0.95 },
   diesel: { ls: [140, 5], p1: [300, 2, 1.0], p2: [2400, 3, 1.2], level: 1.0 },
 };
@@ -43,12 +43,15 @@ export class CarVoice {
     this.engPan = makePanner(ctx, 9);
     // exhaust is at the back: louder behind the car
     this.engPan.coneInnerAngle = 220; this.engPan.coneOuterAngle = 360; this.engPan.coneOuterGain = 0.55;
-    this.engine.connect(this.eqLs); this.eqLs.connect(this.eqP1); this.eqP1.connect(this.eqP2); this.eqP2.connect(this.engPan);
+    // air absorption: distant cars lose their top end
+    this.distLP = ctx.createBiquadFilter(); this.distLP.type = 'lowpass'; this.distLP.frequency.value = 18000; this.distLP.Q.value = 0.5;
+    this.engine.connect(this.eqLs); this.eqLs.connect(this.eqP1); this.eqP1.connect(this.eqP2); this.eqP2.connect(this.distLP); this.distLP.connect(this.engPan);
     this.engPan.connect(sys.buses.engine);
 
     this.fxSum = ctx.createGain();
     this.fxPan = makePanner(ctx, 7);
-    this.fxSum.connect(this.fxPan); this.fxPan.connect(sys.buses.sfx);
+    this.fxLP = ctx.createBiquadFilter(); this.fxLP.type = 'lowpass'; this.fxLP.frequency.value = 18000; this.fxLP.Q.value = 0.5;
+    this.fxSum.connect(this.fxLP); this.fxLP.connect(this.fxPan); this.fxPan.connect(sys.buses.sfx);
     const L = sys.loops;
     this.squeal = this._loop(L.squeal, 'bandpass', 1100, 0.9);
     this.gravel = this._loop(L.gravel, 'lowpass', 2500, 0.7);
@@ -104,7 +107,7 @@ export class CarVoice {
     try { this.engine.port.postMessage({ type: 'kill' }); } catch {}
     try { this.engine.disconnect(); } catch {}
     for (const l of this.loops) { try { l.src.stop(); } catch {} try { l.src.disconnect(); l.g.disconnect(); } catch {} }
-    try { this.engPan.disconnect(); this.fxPan.disconnect(); this.fxSum.disconnect(); } catch {}
+    try { this.engPan.disconnect(); this.fxPan.disconnect(); this.fxSum.disconnect(); this.fxLP.disconnect(); this.distLP.disconnect(); } catch {}
   }
 }
 
@@ -164,6 +167,9 @@ export class CarSound {
     vo.engPan.positionX.setTargetAtTime(p.x, now, 0.02); vo.engPan.positionY.setTargetAtTime(p.y + 0.4, now, 0.02); vo.engPan.positionZ.setTargetAtTime(p.z, now, 0.02);
     vo.fxPan.positionX.setTargetAtTime(p.x, now, 0.02); vo.fxPan.positionY.setTargetAtTime(p.y, now, 0.02); vo.fxPan.positionZ.setTargetAtTime(p.z, now, 0.02);
     if (fw) { vo.engPan.orientationX.value = -fw.x; vo.engPan.orientationY.value = -fw.y; vo.engPan.orientationZ.value = -fw.z; }
+    const absorb = Math.max(900, Math.min(18000, 18000 * Math.exp(-d / 90)));
+    vo.distLP.frequency.setTargetAtTime(absorb, now, 0.1);
+    vo.fxLP.frequency.setTargetAtTime(absorb, now, 0.1);
     vo.engPan.refDistance = isFocus ? 12 : 8;
     vo.fxPan.refDistance = isFocus ? 9 : 6;
 

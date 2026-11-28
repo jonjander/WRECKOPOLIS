@@ -72,7 +72,7 @@ function metalResonators(ctx, out, t, R, amp, decay, base = 1, count = 6) {
     const f = f0 * modes[i] * rr(R, 0.94, 1.06);
     if (f > 12000) break;
     const b = filt(ctx, 'bandpass', f, rr(R, 18, 40));
-    const g = env(ctx, t, 1.6 / (1 + i * 0.35), 0.001, decay * (1.2 - i * 0.1));
+    const g = env(ctx, t, 6.5 / (1 + i * 0.35), 0.001, decay * (1.2 - i * 0.1));
     exc.connect(b); chain(b, g, sum);
   }
   sum.connect(out);

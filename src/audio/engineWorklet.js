@@ -191,7 +191,8 @@ class WreckEngine extends AudioWorkletProcessor {
         const pm = this.dmg * 0.22 + (this.thr < 0.12 ? 0.05 * rN : 0);
         if (this.rnd01() < pm) lvl *= 0.15;
         lvl *= 1 - 0.85 * this.cutS;
-        const A = this.ampK[kk] * (1 + c.jit * this.rnd() * (1 + this.dmg * 2)) * lvl;
+        const lump = 1 - 0.55 * Math.min(1, rN);       // lumpy at idle, smoother at high revs
+        const A = (1 + (this.ampK[kk] - 1) * lump) * (1 + c.jit * this.rnd() * (1 + this.dmg * 2)) * lvl;
         exc += A * (1 - frac); this.carry += A * frac;
         this.nEnv = A; this.fEnv = 1;
         if (full) {
@@ -209,7 +210,7 @@ class WreckEngine extends AudioWorkletProcessor {
         // advance to next cylinder with fixed + random timing irregularity
         const nk = (kk + 1) % N;
         this.next = nk;
-        this.toNext += Math.max(0.3, 1 + this.irrK[nk] - this.irrK[kk] + c.jit * 0.25 * this.rnd() * (1 + this.dmg * 3));
+        this.toNext += Math.max(0.3, 1 + (this.irrK[nk] - this.irrK[kk]) * lump + c.jit * 0.25 * this.rnd() * (1 + this.dmg * 3));
       }
 
       // exhaust pulse: blowdown (fast alpha) minus scavenging lobe (slow alpha) -> zero DC
