@@ -67,6 +67,12 @@ to 0.
 - Wear reads at chase distance: bare-metal scrapes and darker scuffs in the grime shader, 18% deeper dents
   (`amount 0.11 → 0.13`), and darker scraped paint around dents.
 - Chrome trim/exhaust roughness 0.22 → 0.3, so the sun no longer creates glowing white blobs on the exhaust tips.
+- **Quality bug fixed:** `Car.js` calls `createCarModel(spec, {color})` without `quality`, so every car used the expensive
+  `MeshPhysicalMaterial` clearcoat paint even on low. `CarModel` now defaults to the active preset (the same source as the
+  renderer: `--quality`, else `settings.quality`), so low gets Standard paint. FEEL may pass `quality: ctx.quality`
+  explicitly.
+- Tried a low-quality blob shadow under cars. It ended up under the road because the in-game root height differs from the
+  model's rest pose, so I reverted it. It is still a good idea if VEHICLE exposes the ground height.
 - Bloom: kept FX's threshold of 2.0 (linear HDR) rather than the 1.0–1.1 CARS asked for. With the ACES grade, 1.0 makes
   sunlit white paint and decals glow. Headlights (emissive 2.4), brake lights (4.5) and flares still bloom. Checked in
   daylight screenshots: headlights glow modestly and don't blow out.
