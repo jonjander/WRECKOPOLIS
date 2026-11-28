@@ -3,6 +3,11 @@
 // - Resolves the user-facing music folder next to the exe (or project root in dev).
 // - Forwards renderer console output to stdout (so automated test runs can read logs).
 // - CLI flags are passed through to the renderer via the 'env' IPC call (see src/core/env.js).
+// - Peer-to-peer auto-update: electron/updater.cjs (bootstrap below MUST stay the very first thing that runs).
+
+// Auto-update bootstrap: if a verified newer build was downloaded from a peer, hand over to its main.cjs and stop here.
+if (require('./updater.cjs').bootstrap()) return;
+
 const { app, BrowserWindow, ipcMain, Menu, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -38,7 +43,7 @@ const args = parseArgs(process.argv.slice(1));
 
 // Automated test/debug runs (any test flag) are MUTED, OFF-SCREEN, never steal focus and never take the player's own
 // settings slot — the owner plays other things (or the game itself) while agents test. --visible opts out.
-const TEST_FLAGS = ['timeout', 'exitAfter', 'quick', 'dev', 'menuShot', 'uiTest', 'shot', 'shots', 'autodrive', 'host', 'join', 'autostart', 'audioTest'];
+const TEST_FLAGS = ['timeout', 'exitAfter', 'quick', 'dev', 'menuShot', 'uiTest', 'shot', 'shots', 'autodrive', 'host', 'join', 'autostart', 'audioTest', 'updTest', 'fakeBuild'];
 const testMode = !args.visible && TEST_FLAGS.some((k) => args[k] !== undefined);
 if (testMode) {
   app.commandLine.appendSwitch('mute-audio');
@@ -63,7 +68,11 @@ if (testMode) {
 // -> it silently becomes its own instance with its own settings/identity.
 if (!args.instance && !args.noAutoInstance) {
   try {
-    if (!app.requestSingleInstanceLock()) {
+    let locked = app.requestSingleInstanceLock();
+    // just restarted by the auto-updater: the previous process may still be exiting -> wait for its lock instead of
+    // becoming a "copyN" (a different identity would lose the player's slot when rejoining the room)
+    for (let i = 0; !locked && args.updRelaunched && i < 30; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); locked = app.requestSingleInstanceLock(); }
+    if (!locked) {
       // claim the first free "copyN" slot (pid file of a dead process = free) so identities/settings are reused
       args.instance = 'auto' + (process.pid % 10000);
       for (let n = 2; n <= 9; n++) {
@@ -208,6 +217,9 @@ ipcMain.on('capture', async (e, outPath) => {
     e.returnValue = true;
   } catch (err) { e.returnValue = String(err); }
 });
+
+// peer-to-peer auto-update: IPC for serving/installing builds, crash counter, relaunch (electron/updater.cjs)
+try { require('./updater.cjs').init({ app, ipcMain }); } catch (e) { console.error('[upd] init failed', e); }
 
 // never let a stray main-process exception show a crash dialog / kill the game window
 process.on('uncaughtException', (e) => { try { process.stderr.write('[main] uncaught: ' + (e && e.stack || e) + '\n'); } catch {} });

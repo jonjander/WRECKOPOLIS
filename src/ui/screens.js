@@ -597,7 +597,9 @@ export class LobbyScreen extends Screen {
       let peer = p._peer || null;
       try { if (!peer && this.game.session?.peerStats) { const ps = this.game.session.peerStats(p.id); if (ps && ps.ping !== null && ps.ping !== undefined) peer = { rtt: ps.ping, via: ps.via }; } } catch {}
       if (!peer) { const np = peers?.get?.(p.id); if (np) peer = np; }
-      const ping = p.id === localId ? 'YOU' : p.isAI ? 'CPU' : p.connected === false ? 'LOST' : peer ? `${Math.round(peer.rtt ?? 0)}MS · ${String(peer.via || '').toUpperCase()}` : '…';
+      let ping = p.id === localId ? 'YOU' : p.isAI ? 'CPU' : p.connected === false ? 'LOST' : peer ? `${Math.round(peer.rtt ?? 0)}MS · ${String(peer.via || '').toUpperCase()}` : '…';
+      const ver = !p.isAI && this.game.updater?.lobbyTag?.(p.id); // auto-update: OLD / NEW build, own download progress
+      if (ver) ping += ' · ' + ver;
       const car = getSpec(p.carId)?.name || '';
       const cls = (p.id === localId ? ' local' : '') + (p.isAI ? ' cpu' : '') + (p.connected === false ? ' gone' : '');
       return `<div class="wk-prow${cls}" data-id="${escapeHtml(p.id)}" style="--i:${i}"><span class="chip" style="background:${escapeHtml(p.color || '#fff')}"></span>${p.id === st.leaderId ? '<span class="crown">♛</span>' : ''}<span class="nm">${escapeHtml(String(p.name || '?').toUpperCase())}</span><span class="sm">${escapeHtml(car.toUpperCase())}</span><span class="sm" style="min-width:6.5rem;text-align:right">${escapeHtml(ping)}</span>${p.isAI ? '' : `<span class="rdy${p.ready ? ' on' : ''}">${p.ready ? 'READY' : 'WAIT'}</span>`}</div>`;

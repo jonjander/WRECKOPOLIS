@@ -7,3 +7,9 @@ shots/
 scratch_*.txt
 music/*
 !music/.gitkeep
+# auto-update: signing keys never go in the repo; build-info is stamped by scripts/release.ps1 (absent = dev build 0)
+*.pem
+*.key
+update-signing-key*
+electron/build-info.json
+update-manifest.json
