@@ -391,6 +391,7 @@ export class MultiplayerScreen extends Screen {
     const col = h('div', 'wk-col-left'); col.style.width = '42rem';
     this.menu = new Menu(ui, [
       { label: 'HOST GAME', cls: 'go big', action: () => this.host() },
+      { label: 'REJOIN LAST GAME', hidden: () => !settings.lastRoom || settings.lastRoom === '*', sub: () => String(settings.lastRoom || '').toUpperCase(), action: () => this.join(settings.lastRoom) },
       { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${String(r.hostName || 'ROOM').toUpperCase()} ${r.players ?? '?'}/${r.maxPlayers ?? 20}` })) : [{ value: -1, label: 'SEARCHING…' }]),
         get: () => (this.rooms.length ? Math.min(this.roomSel ?? 0, this.rooms.length - 1) : -1), set: (v) => { this.roomSel = v; } },
       { label: 'JOIN LAN GAME', disabled: () => !this.rooms.length, action: () => { const r = this.rooms[this.roomSel ?? 0]; if (r) this.join(r.address || r.roomCode); } },
@@ -451,7 +452,8 @@ export class MultiplayerScreen extends Screen {
     try {
       const r = await this.game.joinGame(code);
       if (r && r.ok) {
-        settings.lastRoom = code;
+        // remember the room CODE (stable, works over LAN + internet), not the LAN address (port changes per run)
+        settings.lastRoom = r.roomCode && r.roomCode !== '*' ? r.roomCode : code;
         // backed out of the screen while the join was pending -> don't leave a hidden session running behind the menu
         if (this.disposed || this.ui.screen !== 'multiplayer') { if (this.ui.screen !== 'lobby' && this.ui.screen !== 'loading' && this.ui.screen !== 'hud') this.game.leaveSession(); }
         else this.ui.show('lobby');
