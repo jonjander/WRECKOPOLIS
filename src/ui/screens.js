@@ -945,7 +945,7 @@ export class OptionsScreen extends Screen {
     col.appendChild(this.menu.el); this.el.appendChild(col);
     const c = this.card();
     c.innerHTML = `<div class="wk-tag" style="background:var(--c);color:var(--ink)">CONTROLS</div><div class="desc" style="font-size:1.45rem;line-height:1.25">
-      <span class="wk-key">W/S</span> GAS / BRAKE · <span class="wk-key">A/D</span> STEER<br><span class="wk-key">SHIFT</span> NITRO · <span class="wk-key">SPACE</span> HANDBRAKE<br>
+      <span class="wk-key">W/S</span> GAS / BRAKE · <span class="wk-key">A/D</span> STEER<br><span class="wk-key">CTRL</span> NITRO · <span class="wk-key">SPACE</span> HANDBRAKE<br>
       <span class="wk-key">R</span> RESPAWN · <span class="wk-key">C</span> CAMERA · <span class="wk-key">B</span> LOOK BACK<br><span class="wk-key">E</span> LAUNCH DRIVER · <span class="wk-key">TAB</span> SCORES<br>
       <span class="wk-key">F11</span> FULLSCREEN · GAMEPADS WELCOME<br><span style="opacity:.8">FULL LIST: MAIN MENU → HOW TO PLAY</span></div>`;
     this.foot(['<span class="wk-key">◀ ▶</span> ADJUST', '<span class="wk-key">ESC</span> BACK']);

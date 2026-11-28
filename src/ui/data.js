@@ -50,7 +50,7 @@ export const KIND_TIPS = {
 export const CONTROLS = [
   ['GAS / BRAKE + REVERSE', 'W / S  ·  ↑ / ↓', 'RT / LT'],
   ['STEER', 'A / D  ·  ← / →', 'LEFT STICK'],
-  ['NITRO', 'SHIFT  ·  N', 'A'],
+  ['NITRO', 'CTRL  ·  N', 'A'],
   ['HANDBRAKE', 'SPACE', 'X'],
   ['RESPAWN', 'R', 'Y'],
   ['LAUNCH DRIVER (STUNTS)', 'E  (AIM W / S)', 'RB  (AIM STICK)'],

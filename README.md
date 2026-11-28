@@ -14,7 +14,7 @@ P2P-multiplayer för upp till 20 spelare. Ingen server och ingen konfiguration b
 |---|---|---|
 | Gas / Broms-back | W / S (eller pilar) | RT / LT |
 | Styr | A / D (eller pilar) | Vänster spak |
-| Nitro | Shift / N | A |
+| Nitro | Ctrl / N | A |
 | Handbroms | Space | X |
 | Titta bakåt | B / Q | B |
 | Återställ bil | R | Y |

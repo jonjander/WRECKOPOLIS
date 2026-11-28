@@ -41,7 +41,7 @@ Starta Wreckopolis.exe (forsta starten tar nagra sekunder, exe-filen packar upp 
 Musik: alla mp3/ogg/wav/m4a/flac i mappen "music" bredvid exe-filen spelas i slumpad ordning.
 Lagg till egna latar dar. Tom mapp = spelets egen genererade punkradio.
 
-Kontroller: W/S gas/broms, A/D styr, Shift nitro, Space handbroms, R aterstall, C kamera,
+Kontroller: W/S gas/broms, A/D styr, Ctrl nitro, Space handbroms, R aterstall, C kamera,
 E kasta ut foraren (stunts), Esc paus/meny, Tab resultattavla, F11 helskarm. Handkontroll stods.
 Se HOW TO PLAY i huvudmenyn.
 

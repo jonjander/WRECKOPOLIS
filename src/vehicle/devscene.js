@@ -1,7 +1,7 @@
 // Dev/test scene for the VEHICLE module. Run with:
 //   node_modules\electron\dist\electron.exe . --dev=vehicle [--car=vandal] [--autodrive] [--stats] [--shots=4,7,12 --shotPrefix=scratch/veh] --exitAfter=20 --timeout=60
 // A bright handling test ground: asphalt pad with painted oval + grid, slalom cones, jump ramps, a concrete wall, crate stacks and
-// parked target cars. Keyboard drives the car (W/S/A/D, Space handbrake, Shift nitro, R respawn, X explosion next to the car).
+// parked target cars. Keyboard drives the car (W/S/A/D, Space handbrake, Ctrl nitro, R respawn, X explosion next to the car).
 // --autodrive runs scripted autopilot routes (--route=N picks the first): 0 ramp jump + drift, 1 slalom + drift + wall, 2 straight
 // nitro wall crash (ejection), 3 T-bone a parked van, 4 big air off the steep kicker, 5 skidpad (full lock at speed).
 // Each ends with an explosion + respawn.

@@ -2,7 +2,7 @@
 // edge-triggered actions. Call input.update() once per rendered frame (Game does this).
 //
 // Drive controls (keyboard):  W/Up throttle, S/Down brake+reverse, A/D or Left/Right steer,
-//   Space handbrake, Shift or N nitro, R reset/respawn, C camera, B or Q look back,
+//   Space handbrake, Ctrl or N nitro, R reset/respawn, C camera, B or Q look back,
 //   E eject/launch driver (stunts), Esc pause, Enter confirm, Tab scoreboard.
 // Gamepad: RT throttle, LT brake, left stick steer, A nitro, X handbrake, B look back,
 //   Y reset, RB eject, Back/View camera, R-stick click scoreboard, Start pause, LB/RB also used in menus.
@@ -15,7 +15,7 @@ const KEYMAP = {
   left: ['KeyA', 'ArrowLeft'],
   right: ['KeyD', 'ArrowRight'],
   handbrake: ['Space'],
-  nitro: ['ShiftLeft', 'ShiftRight', 'KeyN'],
+  nitro: ['ControlLeft', 'ControlRight', 'KeyN'],
   reset: ['KeyR'],
   camera: ['KeyC'],
   lookBack: ['KeyB', 'KeyQ'],
@@ -56,11 +56,16 @@ class Input {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') return; // let text fields work
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      // Ctrl is the nitro key: swallow Ctrl+<key> browser shortcuts (select-all, print, find...) while driving.
+      // Ctrl+Shift+I (devtools) is handled by its own listener in main.js and still works.
+      if (e.ctrlKey && !(e.shiftKey && e.code === 'KeyI')) e.preventDefault();
       this.keys.add(e.code);
       this.usingPad = false;
       this.lastActivity = performance.now();
     });
     window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
+    // Ctrl + mouse wheel would zoom the whole page while boosting
+    window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
     window.addEventListener('blur', () => this.keys.clear());
   }
 
