@@ -1,42 +1,310 @@
-// STUB (owned by NET agent): peer-to-peer mesh transport. This stub is offline-only (no peers).
+// NET: peer-to-peer full-mesh transport (owned by NET agent).
 //
 // Contract (all methods safe to call in any state; never throw to callers):
 //   net.localId                       persistent player id (settings.playerId)
 //   net.peers                         Map<peerId, {id, name, rtt, connected, via:'lan'|'rtc'|'direct'|'relay'}>
 //   await net.start({name})            start LAN discovery listener etc. (idempotent)
 //   await net.hostRoom()               -> roomCode (string) ; advertises on LAN + internet signaling
-//   await net.joinRoom(codeOrAddress)  -> {ok, error?}  (room code, or "ip[:port]" for direct)
+//   await net.joinRoom(codeOrAddress)  -> {ok, error?, roomCode?}  (room code, 'lan' = first LAN room, or "ip[:port]" for direct)
 //   net.leaveRoom()
 //   net.inRoom, net.roomCode
-//   net.getLanRooms()                  -> [{roomCode, hostName, players, maxPlayers, phase, address, version}]
-//   net.broadcast(channel, data, {reliable})   send to all peers
+//   net.getLanRooms()                  -> [{roomCode, hostName, players, maxPlayers, phase, address, version, protocol, compatible}]
+//   net.broadcast(channel, data, {reliable})   send to all peers (data: JSON-able object, or Uint8Array for binary)
 //   net.send(peerId, channel, data, {reliable})
 //   net.on(channel, (data, fromPeerId) => {}) -> off()
-//   net.time()                         synchronized clock in ms (same value on all peers, +-~10ms)
+//   net.time()                         synchronized clock in ms (same value on all peers, +-~10ms; monotonic)
 //   net.stats()                        {peers, upKbps, downKbps, avgRtt}
-// Bus events: 'net:peer-joined' {peerId}, 'net:peer-left' {peerId, reason}, 'net:status' {status, message}
+//   (extra) net.setAdvert({hostName, players, maxPlayers, phase, isLeader}) LAN beacon info (Session keeps it fresh)
+//   (extra) net.setTimeMaster(peerId)  whose clock net.time() follows (Session: the leader)
+//   (extra) net.setName(name), net.status, net.statusMessage, net.internetStatus, net.isConnected(id), net.connectedPeerIds()
+// Bus events: 'net:peer-joined' {peerId}, 'net:peer-left' {peerId, reason}, 'net:status' {status, message},
+//             'net:peer-reset' {peerId} (link state was rebuilt: re-sync app state), 'net:lan-rooms' {rooms}
+//
+// Transports: LAN/direct UDP (udp.js), WebRTC via trystero (rtc.js). Mesh/routing/reliability/clock: mesh.js.
 import { settings } from '../core/settings.js';
+import { bus } from '../core/events.js';
+import { nodeRequire, PROTOCOL_VERSION, GAME_VERSION } from '../core/env.js';
+import { NetCore } from './mesh.js';
+import { UdpTransport, GAME_PORT } from './udp.js';
+import { RtcTransport } from './rtc.js';
+import { makeRoomCode, normalizeRoomCode, parseAddress } from './proto.js';
+
+const JOIN_TIMEOUT_MS = 12000;
+const LAN_ROOM_TTL_MS = 4000;
 
 export class Net {
   constructor() {
-    this.localId = settings.playerId || 'local';
-    this.peers = new Map();
+    this.localId = settings.playerId || ('p' + Math.random().toString(36).slice(2, 10));
+    this.name = settings.playerName || 'Player';
+    this.core = new NetCore({
+      localId: this.localId, name: this.name, protocol: PROTOCOL_VERSION,
+      emit: (t, p) => this._onCoreEvent(t, p),
+      log: (...a) => console.warn('[net]', ...a),
+    });
+    this.peers = this.core.peers;
+    this.handlers = this.core.handlers;
     this.inRoom = false;
     this.roomCode = null;
-    this.handlers = new Map();
-    this._t0 = performance.now();
+    this.status = 'idle';
+    this.statusMessage = 'Offline';
+    this.internetStatus = 'idle';
+    this.internetMessage = '';
+    this.lanStatus = 'starting';
+    this.advert = { hostName: this.name, players: 1, maxPlayers: 20, phase: 'lobby', isLeader: true };
+    this._lanRooms = new Map();   // key: roomCode|id -> beacon
+    this._started = false;
+    this._startP = null;
+    this._timer = null;
+    this._lastBeacon = 0;
+    this._mismatch = null;
+    this.udp = null;
+    this.rtc = null;
   }
-  async start({ name } = {}) { this.name = name; }
-  async hostRoom() { this.inRoom = true; this.roomCode = 'OFFLINE'; return this.roomCode; }
-  async joinRoom(code) { return { ok: false, error: 'Multiplayer not available in this build' }; }
-  leaveRoom() { this.inRoom = false; this.roomCode = null; this.peers.clear(); }
-  getLanRooms() { return []; }
-  broadcast(channel, data, opts) {}
-  send(peerId, channel, data, opts) {}
-  on(channel, fn) {
-    let s = this.handlers.get(channel); if (!s) { s = new Set(); this.handlers.set(channel, s); }
-    s.add(fn); return () => s.delete(fn);
+
+  // ------------------------------------------------------------------ lifecycle
+  async start({ name } = {}) {
+    if (name) this.setName(name);
+    if (this._startP) return this._startP;
+    this._startP = (async () => {
+      try {
+        const dgram = nodeRequire ? nodeRequire('dgram') : null;
+        const os = nodeRequire ? nodeRequire('os') : null;
+        this.udp = new UdpTransport({
+          dgram, os, log: (...a) => console.warn(...a),
+          onPacket: (bytes, addr, via) => this.core.receive(bytes, this.udp, addr, via),
+          onBeacon: (b, addr) => this._onBeacon(b, addr),
+          onQuery: (addr) => { if (this.inRoom && this.roomCode && this.roomCode !== '*') this.udp.sendBeaconTo(addr, this._beacon()); },
+        });
+        const ok = await this.udp.start();
+        this.lanStatus = ok ? 'ok' : 'error';
+        if (ok) this.core.registerTransport(this.udp);
+        else console.warn('[net] LAN unavailable:', this.udp.error);
+      } catch (e) { this.lanStatus = 'error'; console.warn('[net] LAN start failed', e); }
+      try {
+        this.rtc = new RtcTransport({
+          log: (...a) => console.warn(...a),
+          onPacket: (bytes, addr) => this.core.receive(bytes, this.rtc, addr, 'rtc'),
+          onPeer: (addr) => this.core.addProbe(this.rtc, addr, 'rtc', 30000),
+          onStatus: (state, text) => { this.internetStatus = state; this.internetMessage = text; this._refreshStatus(); },
+        });
+        this.core.registerTransport(this.rtc);
+      } catch (e) { console.warn('[net] rtc init failed', e); }
+      this._timer = setInterval(() => this._tick(), 20);
+      try { window.addEventListener('beforeunload', () => { try { this.leaveRoom(); } catch {} }); } catch {}
+      this._started = true;
+      return true;
+    })();
+    return this._startP;
   }
-  time() { return performance.now() - this._t0 + 1e6; }
-  stats() { return { peers: 0, upKbps: 0, downKbps: 0, avgRtt: 0 }; }
+
+  setName(name) {
+    if (!name) return;
+    this.name = String(name).slice(0, 24);
+    this.core.name = this.name;
+  }
+
+  _tick() {
+    try { this.core.tick(); } catch (e) { console.error('[net] tick failed', e); }
+    const now = Date.now();
+    if (this.inRoom && this.roomCode && this.roomCode !== '*' && this.udp?.ok && now - this._lastBeacon > 1000) {
+      this._lastBeacon = now;
+      try { this.udp.sendBeacon(this._beacon()); } catch {}
+    }
+    if (this.status === 'connected' || this.status === 'hosting') {
+      if (now - (this._lastStatusAt || 0) > 2000) this._refreshStatus();
+    }
+  }
+
+  // ------------------------------------------------------------------ rooms
+  async hostRoom() {
+    try {
+      await this.start();
+      if (this.inRoom) this.leaveRoom();
+      const code = makeRoomCode();
+      this.core.setRoom(code);
+      this.inRoom = true; this.roomCode = code;
+      this._lastBeacon = 0;
+      this._setStatus('hosting', `Hosting room ${code}`);
+      if (this.rtc) this.rtc.join(this._rtcRoomName(code)).catch(() => {});
+      return code;
+    } catch (e) {
+      console.error('[net] hostRoom failed', e);
+      this._setStatus('error', 'Could not host: ' + (e && e.message || e));
+      return null;
+    }
+  }
+
+  async joinRoom(input) {
+    try {
+      await this.start();
+      const s = String(input ?? '').trim();
+      if (!s) return { ok: false, error: 'Enter a room code or an IP address' };
+      let code = null, direct = null, lanAddr = null;
+      if (s.toLowerCase() === 'lan') {
+        const rooms = this.getLanRooms();
+        const room = rooms.find((r) => r.compatible && r.players < r.maxPlayers) || rooms.find((r) => r.compatible);
+        if (!room) {
+          const inc = rooms.find((r) => !r.compatible);
+          if (inc) return { ok: false, error: `Found a LAN game (${inc.roomCode}) but it runs a different game version (${inc.version}). Update both games to the same version.` };
+          return { ok: false, error: 'No LAN games found yet — still searching…' };
+        }
+        code = room.roomCode; lanAddr = room.address;
+      } else if (normalizeRoomCode(s)) {
+        code = normalizeRoomCode(s);
+      } else if (parseAddress(s, GAME_PORT)) {
+        direct = parseAddress(s, GAME_PORT);
+      } else {
+        return { ok: false, error: 'That is not a room code (5 letters, e.g. KM7QX) or an IP address (e.g. 192.168.1.20:47810)' };
+      }
+      if (this.inRoom) this.leaveRoom();
+      this._mismatch = null;
+      this.inRoom = true;
+      if (code) {
+        this.core.setRoom(code); this.roomCode = code;
+        this._setStatus('joining', `Looking for room ${code}…`);
+        if (lanAddr && this.udp?.ok) this.core.addProbe(this.udp, lanAddr, 'lan', JOIN_TIMEOUT_MS + 5000);
+        for (const b of this._lanRooms.values()) if (b.roomCode === code && this.udp?.ok) this.core.addProbe(this.udp, b.address, 'lan', JOIN_TIMEOUT_MS + 5000);
+        if (this.rtc) this.rtc.join(this._rtcRoomName(code)).catch(() => {});
+      } else {
+        if (!this.udp?.ok) { this.inRoom = false; return { ok: false, error: 'Direct IP join needs UDP networking, which is unavailable on this PC' }; }
+        this.core.setRoom('*'); this.roomCode = '*';
+        this._direct = direct;
+        this._setStatus('joining', `Contacting ${direct.host}…`);
+        this.core.addProbe(this.udp, `${direct.host}:${direct.port}`, undefined, JOIN_TIMEOUT_MS + 5000);
+        this.udp.query(direct.host);
+      }
+      const t0 = Date.now();
+      while (Date.now() - t0 < JOIN_TIMEOUT_MS) {
+        await new Promise((r) => setTimeout(r, 100));
+        if (!this.inRoom) return { ok: false, error: 'Join cancelled' };
+        if (this.core.connectedPeerIds().length > 0 && this.roomCode !== '*') {
+          this._setStatus('connected', `Connected to room ${this.roomCode}`);
+          return { ok: true, roomCode: this.roomCode };
+        }
+        if (this._mismatch) break;
+      }
+      const err = this._mismatch
+        ? `Version mismatch: that game uses network protocol ${this._mismatch.theirProtocol}, you have ${PROTOCOL_VERSION}. Both players need the same game version.`
+        : code
+          ? `Room ${code} not found. Check the code — the host may be offline, or behind a strict firewall (try LAN or direct IP).`
+          : `No game answered at ${direct.host}:${direct.port}. Check the address, and that UDP port ${GAME_PORT} is open/forwarded on the host.`;
+      this.leaveRoom();
+      this._setStatus('error', err);
+      return { ok: false, error: err };
+    } catch (e) {
+      console.error('[net] joinRoom failed', e);
+      try { this.leaveRoom(); } catch {}
+      const err = 'Join failed: ' + (e && e.message || e);
+      this._setStatus('error', err);
+      return { ok: false, error: err };
+    }
+  }
+
+  leaveRoom() {
+    try { this.core.clearRoom(); } catch (e) { console.warn('[net] clearRoom', e); }
+    try { this.rtc?.leave(); } catch {}
+    const was = this.inRoom;
+    this.inRoom = false; this.roomCode = null; this._direct = null;
+    if (was) this._setStatus('idle', 'Offline');
+  }
+
+  _rtcRoomName(code) { return 'wreckopolis-' + code + '-' + PROTOCOL_VERSION; }
+
+  // ------------------------------------------------------------------ LAN discovery
+  setAdvert(info = {}) { Object.assign(this.advert, info); }
+
+  _beacon() {
+    const a = this.advert;
+    return {
+      app: 'wreckopolis', roomCode: this.roomCode, hostName: String(a.hostName || this.name).slice(0, 24),
+      players: a.players | 0, maxPlayers: a.maxPlayers | 0 || 20, phase: a.phase || 'lobby', leader: !!a.isLeader,
+      version: GAME_VERSION, protocol: PROTOCOL_VERSION, port: this.udp?.gamePort || 0, id: this.localId,
+    };
+  }
+
+  _onBeacon(b, addr) {
+    if (!b || b.app !== 'wreckopolis' || !b.roomCode || b.id === this.localId) return;
+    const code = String(b.roomCode).slice(0, 8);
+    const entry = {
+      roomCode: code, hostName: String(b.hostName || '?').slice(0, 24), players: b.players | 0, maxPlayers: b.maxPlayers | 0 || 20,
+      phase: String(b.phase || 'lobby'), version: String(b.version || '?'), protocol: b.protocol | 0, leader: !!b.leader,
+      address: addr, id: String(b.id || ''), seenAt: Date.now(),
+    };
+    entry.compatible = entry.protocol === PROTOCOL_VERSION;
+    const key = code + '|' + entry.id;
+    const isNew = !this._lanRooms.has(key);
+    this._lanRooms.set(key, entry);
+    if (this._lanRooms.size > 200) this._lanRooms.delete(this._lanRooms.keys().next().value);
+    if (this.inRoom && this.udp?.ok) {
+      if (this.roomCode === code && !this.core.isConnected(entry.id)) this.core.addProbe(this.udp, addr, 'lan', 5000);
+      if (this.roomCode === '*' && this._direct && addr.startsWith(this._direct.host + ':')) this.core.addProbe(this.udp, addr, 'lan', 8000);
+    }
+    if (!entry.compatible && this.inRoom && this.roomCode === code && this.status === 'joining') this._mismatch = { theirProtocol: entry.protocol };
+    if (isNew) bus.emit('net:lan-rooms', { rooms: this.getLanRooms() });
+  }
+
+  getLanRooms() {
+    try {
+      const now = Date.now();
+      const byCode = new Map();
+      for (const [k, e] of this._lanRooms) {
+        if (now - e.seenAt > LAN_ROOM_TTL_MS) { this._lanRooms.delete(k); continue; }
+        if (this.inRoom && e.roomCode === this.roomCode) continue;
+        const cur = byCode.get(e.roomCode);
+        if (!cur || (e.leader && !cur.leader) || (e.leader === cur.leader && e.players > cur.players)) byCode.set(e.roomCode, e);
+      }
+      return [...byCode.values()]
+        .sort((a, b) => (b.compatible - a.compatible) || ((a.phase === 'lobby' ? 0 : 1) - (b.phase === 'lobby' ? 0 : 1)) || b.players - a.players)
+        .map(({ roomCode, hostName, players, maxPlayers, phase, address, version, protocol, compatible }) => ({ roomCode, hostName, players, maxPlayers, phase, address, version, protocol, compatible }));
+    } catch { return []; }
+  }
+
+  // ------------------------------------------------------------------ messaging
+  broadcast(channel, data, opts = {}) { try { return this.core.broadcast(channel, data, opts); } catch { return 0; } }
+  send(peerId, channel, data, opts = {}) { try { return this.core.send(peerId, channel, data, opts); } catch { return false; } }
+  on(channel, fn) { try { return this.core.on(channel, fn); } catch { return () => {}; } }
+  time() { try { return this.core.time(); } catch { return performance.now(); } }
+  setTimeMaster(peerId) { try { this.core.setTimeMaster(peerId); } catch {} }
+  isConnected(id) { return this.core.isConnected(id); }
+  connectedPeerIds() { return this.core.connectedPeerIds(); }
+  stats() {
+    try { return this.core.stats(); } catch { return { peers: 0, upKbps: 0, downKbps: 0, avgRtt: 0 }; }
+  }
+
+  // ------------------------------------------------------------------ status/events
+  _onCoreEvent(type, payload) {
+    if (type === 'net:version-mismatch') {
+      if (!payload.incoming) this._mismatch = payload;
+      return;
+    }
+    if (type === 'net:room-adopted') {
+      this.roomCode = payload.room;
+      if (this.rtc) this.rtc.join(this._rtcRoomName(payload.room)).catch(() => {});
+      return;
+    }
+    bus.emit(type, payload);
+    if (type === 'net:peer-joined' || type === 'net:peer-left') this._refreshStatus();
+  }
+
+  _setStatus(status, message) {
+    this.status = status;
+    this.statusMessage = message;
+    this._lastStatusAt = Date.now();
+    bus.emit('net:status', { status, message, internet: this.internetStatus, lan: this.lanStatus, roomCode: this.roomCode });
+  }
+
+  _refreshStatus() {
+    if (!this.inRoom) return;
+    const n = this.core.connectedPeerIds().length;
+    const inet = this.internetStatus === 'online' ? 'internet ✓' : this.internetStatus === 'connecting' ? 'internet…' : this.internetStatus === 'idle' ? '' : 'internet ✗';
+    const lan = this.lanStatus === 'ok' ? 'LAN ✓' : 'LAN ✗';
+    const parts = [lan, inet].filter(Boolean).join(' · ');
+    if (this.status === 'hosting' || (this.status === 'connected' && n === 0 && this._wasHost)) {
+      this._setStatus('hosting', `Hosting room ${this.roomCode} · ${n + 1} player${n ? 's' : ''} · ${parts}`);
+    } else if (this.status === 'connected') {
+      this._setStatus('connected', `Room ${this.roomCode} · ${n + 1} players · ${parts}`);
+    } else if (this.status === 'joining') {
+      this._setStatus('joining', `Looking for room ${this.roomCode}… · ${parts}`);
+    }
+  }
 }
