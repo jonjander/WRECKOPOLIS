@@ -50,6 +50,7 @@ const WHEEL_GROUPS = groups(G.WHEELRAY, G.STATIC | G.PROP | G.CAR);
 const CAR_GROUPS = groups(G.CAR, G.STATIC | G.CAR | G.PROP | G.RAGDOLL | G.TRIGGER | G.WHEELRAY);
 const EJECT_RAY_GROUPS = groups(G.WHEELRAY, G.STATIC | G.CAR);
 const DEFAULT_UD = { kind: 'static', material: 'concrete' };
+const Z3 = Object.freeze([0, 0, 0]);
 
 // scratch (used synchronously only)
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3();
@@ -148,6 +149,7 @@ export class Car {
     this.driftAngle = 0; this.drifting = false;
     this.shifting = false; this.revLimiter = false;
     this.needsRespawn = false;
+    this.airSpin = { pitch: 0, roll: 0, yaw: 0 };
     this.detachedParts = new Set();
     this.lastAttacker = null;
     this.wheels = [];
@@ -223,6 +225,8 @@ export class Car {
     this._com = new THREE.Vector3();
     this._up = new THREE.Vector3(0, 1, 0); this._fwd = new THREE.Vector3(0, 0, 1); this._right = new THREE.Vector3(-1, 0, 0);
     this._upNow = new THREE.Vector3(0, 1, 0);
+    this._wheelState = { steer: 0, spin: 0, compression: 0, suspOffset: 0 };
+    this._lights = { brake: null, reverse: null };
     this._imp = new THREE.Vector3(); this._tq = new THREE.Vector3();
     this._vPre = new THREE.Vector3(); this._impPre = new THREE.Vector3();
     this._preImpactVel = new THREE.Vector3();
@@ -627,15 +631,24 @@ export class Car {
 
     // ---------------- airtime / landing ----------------
     if (nContact === 0) {
+      if (!this.airborne) { this.airSpin.pitch = 0; this.airSpin.roll = 0; this.airSpin.yaw = 0; }
       this.airTime += dt; this.airborne = true;
       this._airVel.copy(vel);
+      // accumulate rotation about the car's own axes (for trick scoring): pitch + = nose down, roll + = right side down, yaw + = left
+      this.airSpin.pitch += w.dot(left) * dt; this.airSpin.roll += w.dot(fwd) * dt; this.airSpin.yaw += w.dot(up) * dt;
       if (this.airTime > 0.3) { this._landPending = true; this.addNitro(0.07 * dt); }
     } else {
       if (this._landPending && nContact >= 2) {
         this._landPending = false;
         _v2.set(0, 0, 0); for (const wh of this.wheels) if (wh.contact) _v2.add(wh.normal); _v2.normalize();
         const impactSpeed = Math.max(0, -this._airVel.dot(_v2));
-        bus.emit('car:land', { car: this, airTime: this.airTime, impactSpeed });
+        const TAU = Math.PI * 2, s = this.airSpin;
+        bus.emit('car:land', {
+          car: this, airTime: this.airTime, impactSpeed,
+          pitch: s.pitch, roll: s.roll, yaw: s.yaw,
+          flips: Math.floor((Math.abs(s.pitch) + 0.6) / TAU), rolls: Math.floor((Math.abs(s.roll) + 0.6) / TAU), spins: Math.floor((Math.abs(s.yaw) + 0.8) / TAU),
+          clean: up.y > 0.8,
+        });
         if (impactSpeed > 14) {
           const dmg = Math.pow((impactSpeed - 14) / 18, 1.5) * 0.22 / T.durability;
           this._damage(dmg, this._fwd.y < -0.1 ? 'front' : 'rear', null, null, null);
@@ -781,6 +794,13 @@ export class Car {
     try {
       const b = this.body;
       const t = b.translation(), r = b.rotation(), lv = b.linvel();
+      if (!Number.isFinite(t.x + t.y + t.z + r.x + r.y + r.z + r.w + lv.x + lv.y + lv.z)) {
+        // NaN watchdog (should never happen): put the car back where it last was, at rest
+        console.error('[car] non-finite body state, recovering', this.id);
+        this.reset(this._prevPos, this._prevQuat);
+        this._nContacts = 0;
+        return;
+      }
       this._curPos.set(t.x, t.y, t.z); this._curQuat.set(r.x, r.y, r.z, r.w);
       this.forward.set(0, 0, 1).applyQuaternion(this._curQuat);
       this._upNow.set(0, 1, 0).applyQuaternion(this._curQuat);
@@ -896,7 +916,10 @@ export class Car {
       });
     }
     // damage: our own Δv (captures the mass ratio: a van hitting a hatch hurts the hatch more) × hardness of what we hit
-    let hard = otherCar ? 0.85 : (MATERIAL_HARDNESS[material] ?? 0.8);
+    // collider userData.hardness (or prop.hardness) overrides; breakable props (lamp posts, signs) default to moderate
+    const hOverride = ud.hardness ?? ud.ref?.hardness;
+    let hard = otherCar ? 0.85 : (typeof hOverride === 'number' ? hOverride : (MATERIAL_HARDNESS[material] ?? 0.8));
+    if (kind === 'prop' && typeof hOverride !== 'number') hard = Math.min(hard, 0.6);
     if (kind === 'ragdoll') hard = 0.03; else if (kind === 'debris') hard = Math.min(hard, 0.15);
     // hits from below (ramp transitions, bottoming out on landings, curbs) are mostly forgiven — sparks, not damage
     const upness = dvDir.x * this._upNow.x + dvDir.y * this._upNow.y + dvDir.z * this._upNow.z;
@@ -1138,9 +1161,16 @@ export class Car {
         w.spin += w.spinSpeed * dt;
         if (w.spin > 1000 || w.spin < -1000) w.spin %= Math.PI * 2;
         w.visY += (w.centerY - w.visY) * k;
-        md.setWheelState(i, { steer: w.steer, spin: w.spin, compression: w.compression, suspOffset: w.visY });
+        const ws = this._wheelState; // reused (no per-frame allocation); models must read it immediately
+        ws.steer = w.steer; ws.spin = w.spin; ws.compression = w.compression; ws.suspOffset = w.visY;
+        md.setWheelState(i, ws);
       }
-      md.setLights({ brake: (this.gear > 0 ? this.controls.brake : this.controls.throttle) > 0.1 && !this.wrecked, reverse: this.gear < 0 && !this.wrecked });
+      const brakeOn = (this.gear > 0 ? this.controls.brake : this.controls.throttle) > 0.1 && !this.wrecked;
+      const revOn = this.gear < 0 && !this.wrecked;
+      if (brakeOn !== this._lights.brake || revOn !== this._lights.reverse) {
+        this._lights.brake = brakeOn; this._lights.reverse = revOn;
+        md.setLights(this._lights);
+      }
       const dl = Math.round((1 - this.health) * 50) / 50;
       if (dl !== this._lastDamageLevel) { this._lastDamageLevel = dl; try { md.setDamageLevel(dl); } catch {} }
       md.update?.(dt, this);
@@ -1179,6 +1209,7 @@ export class Car {
       try { this.model.repair?.(); } catch (e) { console.error(e); }
       try { this.model.setDamageLevel(0); } catch {}
       this._lastDamageLevel = -1;
+      this._lights.brake = null;
     }
     if (!keepRagdoll) this.restoreDriver();
   }
@@ -1271,9 +1302,10 @@ export class Car {
   applyNetTarget(target) { this._netTarget = target; }
 
   _remoteStep(dt) {
-    const s = this._netTarget;
+    let s = this._netTarget;
     const b = this.body;
     this._readBody();
+    if (s && s.p && s.q && !Number.isFinite(s.p[0] + s.p[1] + s.p[2] + s.q[0] + s.q[1] + s.q[2] + s.q[3])) s = null; // corrupt snapshot
     if (s && s.p && s.q) {
       const dx = s.p[0] - this._pos.x, dy = s.p[1] - this._pos.y, dz = s.p[2] - this._pos.z;
       const err2 = dx * dx + dy * dy + dz * dz;
@@ -1282,7 +1314,9 @@ export class Car {
       const qErr = _q2.copy(tq).multiply(_q2.copy(this._q).invert());
       if (qErr.w < 0) { qErr.x = -qErr.x; qErr.y = -qErr.y; qErr.z = -qErr.z; qErr.w = -qErr.w; }
       const ang = 2 * Math.acos(clamp(qErr.w, -1, 1));
-      const sv = s.v || [0, 0, 0], sw = s.w || [0, 0, 0];
+      let sv = s.v || Z3, sw = s.w || Z3;
+      if (!Number.isFinite(sv[0] + sv[1] + sv[2])) sv = Z3;
+      if (!Number.isFinite(sw[0] + sw[1] + sw[2])) sw = Z3;
       if (err2 > 16 || ang > 1.2) {
         b.setTranslation({ x: s.p[0], y: s.p[1], z: s.p[2] }, true);
         b.setRotation({ x: tq.x, y: tq.y, z: tq.z, w: tq.w }, true);

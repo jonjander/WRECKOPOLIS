@@ -178,10 +178,12 @@ export async function run(ctx, args) {
   const parkedDefs = args['dev-car-all']
     ? CAR_SPECS.map((s, i) => ({ id: s.id, x: -60 + i * 8, z: -120, yaw: 0 }))
     : [{ id: 'boxer', x: 12, z: 160, yaw: Math.PI / 2 }, { id: 'bug', x: -50, z: 160, yaw: -Math.PI / 2 }, { id: 'brute', x: 60, z: 120, yaw: 0.4 }];
+  // --stack: drop a hatch onto the van's roof (wheels-on-cars + reaction forces test)
+  if (args.stack) parkedDefs.push({ id: 'bug', x: 12, z: 160, yaw: Math.PI / 2, y: 3.6 });
   parkedDefs.forEach((p, i) => {
-    const c = new Car({ ctx, spec: getSpec(p.id), id: 'parked' + i, name: p.id, color: CAR_COLORS[(i + 1) % CAR_COLORS.length], position: new THREE.Vector3(p.x, 0.8, p.z), quaternion: yawQ(p.yaw), isLocal: true });
+    const c = new Car({ ctx, spec: getSpec(p.id), id: 'parked' + i, name: p.id, color: CAR_COLORS[(i + 1) % CAR_COLORS.length], position: new THREE.Vector3(p.x, p.y || 0.8, p.z), quaternion: yawQ(p.yaw), isLocal: true });
     c.controls.handbrake = true;
-    c._home = { pos: new THREE.Vector3(p.x, 0.8, p.z), quat: yawQ(p.yaw) };
+    c._home = { pos: new THREE.Vector3(p.x, p.y || 0.8, p.z), quat: yawQ(p.yaw) };
     cars.set(c.id, c); parked.push(c);
   });
   // --netghost: a REMOTE proxy of the local car fed with its own getNetState() snapshots, 25 Hz, ~120 ms late, offset 6 m
@@ -241,7 +243,12 @@ export async function run(ctx, args) {
       const c = d.car, k = c.controls;
       d.t += dt;
       const head = Math.atan2(c.forward.x, c.forward.z);
-      k.throttle = 1; k.brake = 0; k.handbrake = false; k.nitro = args.dyno === 'nitro' && c.nitro > 0;
+      const braking = args.dyno === 'brake' && d.t > 14;
+      k.throttle = braking ? 0 : 1; k.brake = braking ? 1 : 0; k.handbrake = false; k.nitro = args.dyno === 'nitro' && c.nitro > 0;
+      if (braking) {
+        if (!d.b0 && c.speedKmh <= 100) d.b0 = c.position.clone();
+        if (d.b0 && !d.bDist && c.speedKmh < 1) d.bDist = c.position.distanceTo(d.b0);
+      }
       k.steer = THREE.MathUtils.clamp(head * 3 + (c.position.x - d.x) * 0.05, -1, 1); // +X is the car's left
       const kmh = c.speedKmh;
       if (!d.t100 && kmh >= 100) d.t100 = d.t;
@@ -250,7 +257,7 @@ export async function run(ctx, args) {
     }
     if (dyno.length && !dyno.reported && dyno[0].t > (parseFloat(args.dynoTime) || 38)) {
       dyno.reported = true;
-      for (const d of dyno) log(`DYNO ${d.car.spec.id.padEnd(9)} 0-100=${d.t100 ? d.t100.toFixed(1) + 's' : '--'} v5=${d.v5.toFixed(0)} v10=${d.v10.toFixed(0)} v20=${d.v20.toFixed(0)} vmax=${d.vmax.toFixed(0)} target=${d.car.tune.topSpeed} gear=${d.car.gear} hp=${(d.car.health * 100).toFixed(0)}`);
+      for (const d of dyno) log(`DYNO ${d.car.spec.id.padEnd(9)} 0-100=${d.t100 ? d.t100.toFixed(1) + 's' : '--'} v5=${d.v5.toFixed(0)} v10=${d.v10.toFixed(0)} v20=${d.v20.toFixed(0)} vmax=${d.vmax.toFixed(0)} target=${d.car.tune.topSpeed} gear=${d.car.gear} hp=${(d.car.health * 100).toFixed(0)}${d.bDist ? ' brake100=' + d.bDist.toFixed(1) + 'm' : ''}`);
     }
   };
 
@@ -262,7 +269,7 @@ export async function run(ctx, args) {
     subs.push(bus.on('car:impact', (e) => { if (e.car === local && !e.scrape) log(`impact ${e.otherKind}/${e.material} relSpeed=${e.relSpeed.toFixed(1)} imp=${e.impulse.toFixed(0)}`); }));
     subs.push(bus.on('car:damage', (e) => { if (e.amount > 0.01) log(`damage ${e.car.name} ${e.zone} -${(e.amount * 100).toFixed(1)}% -> ${(e.health * 100).toFixed(0)}%`); }));
     subs.push(bus.on('car:part', (e) => log(`part ${e.car.name} ${e.part} ${e.object ? 'mesh' : '(no mesh)'}`)));
-    subs.push(bus.on('car:land', (e) => { if (e.car === local) log(`land air=${e.airTime.toFixed(2)}s impact=${e.impactSpeed.toFixed(1)}m/s`); }));
+    subs.push(bus.on('car:land', (e) => { if (e.car === local) log(`land air=${e.airTime.toFixed(2)}s impact=${e.impactSpeed.toFixed(1)}m/s pitch=${(e.pitch * 57.3).toFixed(0)} roll=${(e.roll * 57.3).toFixed(0)} yaw=${(e.yaw * 57.3).toFixed(0)} flips=${e.flips} rolls=${e.rolls} spins=${e.spins} clean=${e.clean}`); }));
     subs.push(bus.on('car:wrecked', (e) => log(`WRECKED ${e.car.name}`)));
     subs.push(bus.on('car:explode', (e) => log(`EXPLODE ${e.car.name}`)));
     subs.push(bus.on('driver:ejected', (e) => log(`EJECTED ${e.car.name} v=${e.velocity.length().toFixed(1)}`)));
@@ -393,6 +400,7 @@ export async function run(ctx, args) {
         statT += dt;
         if (statT > 0.5) {
           statT = 0;
+          if (args.stack) { const s = parked[parked.length - 1]; log(`stack y=${s.position.y.toFixed(2)} contacts=${s.wheels.map((x) => (x.contact ? (x.ud?.kind || '?')[0] : '-')).join('')} comp=${s.wheels.map((x) => x.compression.toFixed(2)).join('/')} vanY=${parked[0].position.y.toFixed(2)} vanComp=${parked[0].wheels.map((x) => x.compression.toFixed(2)).join('/')}`); }
           const c = local, w = c.wheels;
           log(`v=${c.speedKmh.toFixed(0)}km/h g=${c.gear} rpm=${c.rpm.toFixed(0)} thr=${c.controls.throttle.toFixed(1)} st=${c.controls.steer.toFixed(2)} ` +
             `slipLat F=${((w[0].slipLat + w[1].slipLat) / 2).toFixed(1)} R=${((w[2].slipLat + w[3].slipLat) / 2).toFixed(1)} spinR=${((w[2].slipLong + w[3].slipLong) / 2).toFixed(1)} ` +
