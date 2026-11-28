@@ -36,6 +36,25 @@ function parseArgs(argv) {
 }
 const args = parseArgs(process.argv.slice(1));
 
+// A second copy of the game started without --instance (double-click twice, LAN party on one PC) must not share the
+// first copy's userData: same playerId = same network identity (they'd fight over one slot) + locked caches.
+// -> it silently becomes its own instance with its own settings/identity.
+if (!args.instance && !args.noAutoInstance) {
+  try {
+    if (!app.requestSingleInstanceLock()) {
+      // claim the first free "copyN" slot (pid file of a dead process = free) so identities/settings are reused
+      args.instance = 'auto' + (process.pid % 10000);
+      for (let n = 2; n <= 9; n++) {
+        const dir = path.join(app.getPath('appData'), 'Wreckopolis', 'instance-copy' + n), pidFile = path.join(dir, 'running.pid');
+        let alive = false;
+        try { const pid = parseInt(fs.readFileSync(pidFile, 'utf8'), 10); if (pid && pid !== process.pid) { process.kill(pid, 0); alive = true; } } catch {}
+        if (alive) continue;
+        fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(pidFile, String(process.pid));
+        args.instance = 'copy' + n; break;
+      }
+    }
+  } catch {}
+}
 // Separate userData + Chromium caches per local instance (multi-instance tests on one PC). Must happen before
 // 'ready', otherwise Chromium has already locked the shared GPU/disk cache ("Unable to move the cache: Access is denied").
 if (args.instance) {
