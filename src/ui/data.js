@@ -22,21 +22,53 @@ export const TAGLINES = [
 ];
 
 export const TIPS = [
-  'Hold NITRO on straights. Hold ON TIGHT in corners.',
-  'Wrecking rivals fills your nitro. Being nice fills nothing.',
-  'Lost? Press R to respawn. We won\'t tell anyone.',
-  'Explosive barrels are red for a reason. Aim for them. With other people.',
-  'Big air = big points. Bigger air = bigger hospital bills.',
-  'Heavy cars hit harder. Light cars run away faster. Pick your therapy.',
-  'In derbies, protect your front end. That\'s where the engine lives.',
-  'Stunt tip: release at the top of the ramp. Gravity handles the rest.',
-  'Press C to swap cameras. Press B to see who you just ruined.',
-  'Drafting behind a rival gives you speed AND a great view of their bumper.',
-  'Your driver can fly. Briefly. Not elegantly.',
+  'NITRO refills when you smash props, wreck rivals, catch air and drift. Being polite refills nothing.',
+  'Boost is fast but loosens your grip. Straighten up first, THEN hit the nitro.',
+  'Stuck, flipped or lost? Press R (pad: Y) to respawn back on track. We won\'t tell anyone.',
+  'Explosive barrels are red for a reason. Shove a rival into one and enjoy the shockwave.',
+  'Big air = big nitro. Bigger air = bigger hospital bills.',
+  'Heavy cars hit harder. Light cars run away faster. Pick your therapy in the GARAGE.',
+  'Derby: last car running wins. Protect your front end, that\'s where the engine lives.',
+  'Stunts: build speed, then press E (pad: RB) at the ramp lip to fling your driver. W/S aims.',
+  'Press C (pad: VIEW) to swap cameras. Hold B to see who you just ruined.',
+  'Handbrake (SPACE / X) throws the tail out. Drifting fills nitro too.',
   'Press TAB for the scoreboard. Admire your crimes.',
   'Water slows you down. So does a brick wall, but faster.',
-  'The Family Mule is tougher than it looks. Ask the wall.',
+  'Cup points scale with the field: win, podium bonus, and even last place scores. DNF scores zero.',
+  'Every dent counts: a WRECKED car is out until it respawns. Keep an eye on the damage diagram.',
+  'Trading paint is legal. Trading paint at 200 km/h is encouraged.',
 ];
+
+/** Per-event-kind tips shown first on the loading screen. */
+export const KIND_TIPS = {
+  race: ['Race: shortcuts exist. So do walls. Learn which is which.', 'Race: draft behind a rival, then boost past on the straight.'],
+  derby: ['Derby: ram with your bumper, not your doors. Side hits hurt YOU more.', 'Derby: the clock runs out? Most carnage points wins.'],
+  stunt: ['Stunts: three attempts, only your best counts. Go big on the last one.', 'Stunts: release with E / RB right at the lip. Aim with W/S (left stick).'],
+};
+
+/** How-to-play controls table: [action, keyboard, gamepad]. */
+export const CONTROLS = [
+  ['GAS / BRAKE + REVERSE', 'W / S  ·  ↑ / ↓', 'RT / LT'],
+  ['STEER', 'A / D  ·  ← / →', 'LEFT STICK'],
+  ['NITRO', 'SHIFT  ·  N', 'A'],
+  ['HANDBRAKE', 'SPACE', 'X'],
+  ['RESPAWN', 'R', 'Y'],
+  ['LAUNCH DRIVER (STUNTS)', 'E  (AIM W / S)', 'RB  (AIM STICK)'],
+  ['CAMERA  ·  LOOK BACK', 'C  ·  B', 'VIEW  ·  B'],
+  ['SCOREBOARD', 'TAB', 'VIEW'],
+  ['PAUSE', 'ESC  ·  P', 'START'],
+  ['CHAT (LOBBY)  ·  FULLSCREEN', 'T  ·  F11', '—'],
+];
+
+export const BASICS = [
+  ['NITRO', 'Fills from smashing props, wrecking rivals, big air and drifts. Boost loosens grip.'],
+  ['DAMAGE', 'Crumple zones are real. At zero health you are WRECKED and respawn after a moment.'],
+  ['RACE', 'First across the line wins. Shortcuts, ramps and barrels are fair game.'],
+  ['DERBY', 'Last car running wins. If the clock runs out, most carnage points wins.'],
+  ['STUNTS', 'Hit the ramp fast, launch the driver with E / RB, aim with W / S. Best of 3 attempts.'],
+  ['CUP', 'Mixed events in a row. Points for every finish, the most points takes the trophy.'],
+];
+
 
 export const HEADLINES = [
   'LOCAL MAN WINS RACE, LOSES DOORS',

@@ -1,8 +1,9 @@
 // Menu screens (owned by UI). Each screen: { el, update(dt), back(), dispose() }; created by UI.show().
 import { Menu, h, setText, setHtml, toggleCls } from './menu.js';
 import {
-  TAGLINES, TIPS, HEADLINES, LOADING_TAGS, FALLBACK_STUNTS, EVENT_KINDS, pick, ordinal, fmtTime, fmtNum, escapeHtml,
+  TAGLINES, TIPS, KIND_TIPS, CONTROLS, BASICS, HEADLINES, LOADING_TAGS, FALLBACK_STUNTS, EVENT_KINDS, pick, ordinal, fmtTime, fmtNum, escapeHtml,
 } from './data.js';
+import { SessionCore } from '../net/SessionCore.js';
 import { settings } from '../core/settings.js';
 import { nodeRequire, GAME_VERSION } from '../core/env.js';
 import { bus, Subscriptions } from '../core/events.js';
@@ -69,15 +70,18 @@ export class MainScreen extends Screen {
     this.intro = !ui._introShown; ui._introShown = true;
     if (this.intro) { el.classList.add('intro'); el.appendChild(h('div', 'wk-flash')); }
     const m = h('div', 'wk-main-menu');
-    this.menu = new Menu(ui, [
-      { label: 'QUICK RACE', cls: 'big', desc: 'One event. Zero mercy. Pick a track and go.', action: () => ui.show('quickrace', { kind: ui.lastQuick?.kind && ui.lastQuick.kind !== 'stunt' ? ui.lastQuick.kind : 'race' }) },
+    const items = [
+      { label: 'WRECK CUP', cls: 'big', desc: 'Five mixed events vs the CPU. Points, podium, trophy. Glory awaits.', action: () => ui.show('cup') },
+      { label: 'QUICK RACE', desc: 'One event. Zero mercy. Pick a track and go.', action: () => ui.show('quickrace', { kind: ui.lastQuick?.kind && ui.lastQuick.kind !== 'stunt' ? ui.lastQuick.kind : 'race' }) },
       { label: 'STUNT SHOW', desc: 'Fling your driver for distance, height and glory.', action: () => ui.show('quickrace', { kind: 'stunt' }) },
-      { label: 'MULTIPLAYER', desc: 'Up to 20 maniacs. LAN or internet. No servers, no mercy.', action: () => ui.show('multiplayer') },
+      { label: 'MULTIPLAYER', desc: 'Up to 20 maniacs. LAN or internet. No servers, no setup, no mercy.', action: () => ui.show('multiplayer') },
       { label: 'GARAGE', desc: 'Pick your ride, paint it loud, sign your name.', action: () => ui.show('garage') },
+      { label: 'HOW TO PLAY', desc: 'Controls for keyboard and gamepad, plus the rules of the road (there are none).', action: () => ui.show('help', { from: 'main' }) },
       { label: 'OPTIONS', desc: 'Volume, video, cameras and other boring stuff.', action: () => ui.show('options', { from: 'main' }) },
       { label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', labelFn: () => (this._quitArm ? 'REALLY QUIT?' : 'QUIT'),
         action: () => { if (this._quitArm) { this.game.quit(); return; } this._quitArm = true; clearTimeout(this._quitT); this._quitT = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); } },
-    ], { onBack: () => { this.menu.index = 5; this.menu.refresh(); } });
+    ];
+    this.menu = new Menu(ui, items, { onBack: () => { this.menu.index = items.length - 1; this.menu.refresh(); } });
     this.desc = h('div', 'wk-menu-desc');
     m.appendChild(this.menu.el); m.appendChild(this.desc); el.appendChild(m);
     // TV lower third: featured driver on each director cut
@@ -222,6 +226,100 @@ export class QuickRaceScreen extends Screen {
   }
   back() { clearTimeout(this._t); this._spinning = false; this.ui.show(this.online ? 'lobby' : 'main'); }
   dispose() { super.dispose(); this.disposed = true; clearTimeout(this._t); }
+}
+
+// ================================================================== WRECK CUP (single-player tournament setup)
+const CUP_MIX = [
+  { value: 'all', label: 'THE FULL MONTY', kinds: ['race', 'derby', 'stunt'] },
+  { value: 'race,derby', label: 'NO STUNTS', kinds: ['race', 'derby'] },
+  { value: 'race', label: 'RACES ONLY', kinds: ['race'] },
+  { value: 'race,stunt', label: 'NO DERBY', kinds: ['race', 'stunt'] },
+];
+export function eventLabel(ev) {
+  if (!ev) return '';
+  if (ev.kind === 'stunt') return stuntName(ev.stuntId) || 'STUNT';
+  if (ev.kind === 'derby') return trackName(ev.trackId) || 'DERBY';
+  return trackName(ev.trackId) || ev.name || 'RACE';
+}
+export function eventSub(ev) {
+  if (!ev) return '';
+  if (ev.kind === 'race') return `RACE · ${ev.laps || 3} LAP${(ev.laps || 3) > 1 ? 'S' : ''}`;
+  if (ev.kind === 'derby') return 'DERBY · LAST CAR RUNNING';
+  return 'STUNT · BEST OF 3';
+}
+export class CupScreen extends Screen {
+  constructor(ui, data) {
+    super(ui, data);
+    const last = ui.lastCup || {};
+    this.s = { events: last.events || 5, aiCount: last.aiCount ?? 7, laps: last.laps || 2, mix: last.mix || 'all', seed: Math.floor(Math.random() * 1e9) };
+    const s = this.s;
+    this.title('WRECK CUP', 'SINGLE PLAYER TOURNAMENT');
+    const col = h('div', 'wk-col-left'); col.style.width = '40rem';
+    this.menu = new Menu(ui, [
+      { label: 'EVENTS', type: 'select', options: [3, 4, 5, 6, 8].map((n) => ({ value: n, label: String(n) })), get: () => s.events, set: (v) => { s.events = v; this.refreshCard(); } },
+      { label: 'OPPONENTS', type: 'select', options: [3, 5, 7, 9, 11, 15].map((n) => ({ value: n, label: String(n) })), get: () => s.aiCount, set: (v) => { s.aiCount = v; this.refreshCard(); } },
+      { label: 'LAPS PER RACE', type: 'select', options: [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) })), get: () => s.laps, set: (v) => { s.laps = v; this.refreshCard(); } },
+      { label: 'EVENT MIX', type: 'select', options: CUP_MIX.map((m) => ({ value: m.value, label: m.label })), get: () => s.mix, set: (v) => { s.mix = v; this.refreshCard(); } },
+      { label: 'RESHUFFLE EVENTS', sub: '↻', action: () => { s.seed = Math.floor(Math.random() * 1e9); this.refreshCard(true); } },
+      { label: 'START THE CUP!', cls: 'go big', action: () => this.go() },
+      { label: 'BACK', cls: 'small', action: () => this.back() },
+    ], { onBack: () => this.back() });
+    this.menu.index = 5; this.menu.refresh();
+    col.appendChild(this.menu.el); this.el.appendChild(col);
+    this.cardEl = this.card();
+    this.refreshCard();
+    this.foot(['<span class="wk-key">↑↓</span> SELECT', '<span class="wk-key">◀ ▶</span> CHANGE', '<span class="wk-key">ENTER</span> GO', '<span class="wk-key">ESC</span> BACK']);
+  }
+  kinds() { return (CUP_MIX.find((m) => m.value === this.s.mix) || CUP_MIX[0]).kinds; }
+  /** Same deterministic generator the session uses -> the preview is exactly what will be played. */
+  playlist() {
+    const sess = this.game.session, s = this.s;
+    try {
+      const fake = { state: { options: { tournamentLength: s.events, laps: s.laps, allowedKinds: this.kinds() } }, deps: sess.deps, _catalog: () => sess._catalog(), _err: () => {} };
+      return SessionCore.prototype.makePlaylist.call(fake, 'cup:' + s.seed);
+    } catch (e) { console.error('[ui] cup preview failed', e); return []; }
+  }
+  refreshCard(flash) {
+    const pl = this.playlist();
+    this.preview = pl;
+    const rows = pl.map((ev, i) => {
+      const k = EVENT_KINDS.find((x) => x.kind === ev.kind) || EVENT_KINDS[0];
+      return `<div class="wk-prow" style="--i:${i}"><span class="sm" style="min-width:1.6rem">${i + 1}</span><span class="chip" style="background:${ev.kind === 'race' ? 'var(--c)' : ev.kind === 'derby' ? 'var(--r)' : 'var(--y)'}"></span><span class="nm">${escapeHtml(String(eventLabel(ev)).toUpperCase())}</span><span class="sm">${escapeHtml(k.name)}${ev.kind === 'race' ? ' · ' + (ev.laps || 3) + 'L' : ''}</span></div>`;
+    }).join('');
+    setHtml(this.cardEl, `<div class="wk-tag" style="background:var(--y);color:var(--ink)">THE ROAD TO GLORY</div>
+      <div class="wk-list" style="margin-top:.8rem">${rows}</div>
+      <div class="desc" style="font-size:1.45rem;margin-top:1rem">${this.s.aiCount + 1} DRIVERS. POINTS FOR EVERY FINISH, PODIUM BONUS FOR THE TOP 3. MOST POINTS AFTER ${pl.length} EVENTS LIFTS THE TROPHY.</div>`);
+    if (flash) { const p = this.cardEl.parentElement; p?.classList.remove('locked'); void p?.offsetWidth; p?.classList.add('locked'); }
+    this.menu?.refresh();
+  }
+  go() {
+    const s = this.s;
+    this.ui.lastCup = { events: s.events, aiCount: s.aiCount, laps: s.laps, mix: s.mix };
+    this.ui.lastQuick = null;
+    try { this.game.startCup({ events: s.events, aiCount: s.aiCount, laps: s.laps, allowedKinds: this.kinds(), seed: 'cup:' + s.seed }); }
+    catch (e) { console.error(e); this.ui.toast('Could not start the cup: ' + (e.message || e), { type: 'error' }); }
+  }
+  back() { this.ui.show('main'); }
+}
+
+// ================================================================== HOW TO PLAY
+export class HelpScreen extends Screen {
+  constructor(ui, data) {
+    super(ui, data);
+    this.from = data.from || 'main';
+    if (this.from === 'pause') this.el.appendChild(h('div', 'wk-dim'));
+    this.title('HOW TO PLAY', 'KEYBOARD · GAMEPAD');
+    const wrap = h('div', 'wk-help');
+    const ctl = CONTROLS.map(([a, k, p], i) => `<div class="r" style="--i:${i}"><span class="a">${escapeHtml(a)}</span><span class="k">${escapeHtml(k)}</span><span class="k p">${escapeHtml(p)}</span></div>`).join('');
+    const basics = BASICS.map(([t, d], i) => `<div class="b" style="--i:${i + 4}"><span class="wk-tag">${escapeHtml(t)}</span><span>${escapeHtml(d)}</span></div>`).join('');
+    wrap.innerHTML = `<div class="wk-panel c1"><div class="wk-unskew"><div class="r hd"><span class="a">ACTION</span><span class="k">KEYBOARD</span><span class="k p">GAMEPAD</span></div>${ctl}</div></div>
+      <div class="wk-panel c2"><div class="wk-unskew"><div class="wk-tag" style="background:var(--y);color:var(--ink)">THE BASICS</div>${basics}</div></div>`;
+    this.el.appendChild(wrap);
+    this.menu = new Menu(ui, [{ label: 'GOT IT!', cls: 'go', action: () => this.back() }], { onBack: () => this.back() });
+    const mw = h('div', 'wk-help-btn'); mw.appendChild(this.menu.el); this.el.appendChild(mw);
+    this.foot(['<span class="wk-key">ENTER</span> / <span class="wk-key">ESC</span> BACK']);
+  }
+  back() { this.ui.show(this.from === 'pause' ? 'pause' : this.from, this.from === 'options' ? { from: 'main' } : {}); }
 }
 
 // ================================================================== GARAGE
@@ -517,7 +615,8 @@ export class LoadingScreen extends Screen {
     const kind = def.kind || 'race';
     const k = EVENT_KINDS.find((x) => x.kind === kind) || { name: String(kind).toUpperCase() };
     const sess = this.game.session?.state;
-    const idx = sess?.playlist?.length > 1 ? `EVENT ${(sess.eventIndex ?? 0) + 1} OF ${sess.playlist.length}` : (this.game.session?.isOnline ? 'ONLINE EVENT' : 'QUICK EVENT');
+    const cupName = !this.game.session?.isOnline && sess?.playlist?.length > 1 ? (this.game.cup?.name || 'WRECK CUP') + ' · ' : '';
+    const idx = sess?.playlist?.length > 1 ? `${cupName}EVENT ${(sess.eventIndex ?? 0) + 1} OF ${sess.playlist.length}` : (this.game.session?.isOnline ? 'ONLINE EVENT' : 'QUICK EVENT');
     const name = kind === 'stunt' ? (stuntName(def.stuntId) || data.name) : (def.name && !/^(race|derby|stunt)\b/i.test(def.name) ? def.name : trackName(def.trackId) || data.name || 'WRECKOPOLIS');
     const tn = trackName(def.trackId);
     const sub = kind === 'stunt' ? 'STUNT SHOW · 3 ATTEMPTS' : kind === 'derby' ? `${tn || 'THE BOWL'} · LAST CAR RUNNING WINS` : [tn && tn.toUpperCase() !== String(name).toUpperCase() ? tn : '', `${def.laps || 3} LAPS`, `${Object.keys(sess?.players || {}).length || 8} CARS`].filter(Boolean).join(' · ');
@@ -527,14 +626,27 @@ export class LoadingScreen extends Screen {
     el.innerHTML = `<div class="wk-load-top">${escapeHtml(idx)} · ${escapeHtml(pick(LOADING_TAGS))}…${pips}</div><div class="wk-load-bar"><i></i></div><div class="wk-load-band"></div><div class="wk-load-ghost">${escapeHtml(k.name)}</div>
       <div class="wk-load-in"><div class="kind"><span class="wk-tag" style="font-size:1.6rem;background:var(--y);color:var(--ink)">${escapeHtml(k.name)}</span></div>
       <div class="name">${escapeHtml(String(name).toUpperCase())}</div><div class="sub">${escapeHtml(sub.toUpperCase())}</div></div>
-      <div class="wk-load-tip"><b>PRO TIP</b>${escapeHtml(pick(TIPS))}</div><div class="wk-tire"></div><div class="wk-load-esc wk-hide"></div>`;
+      <div class="wk-load-tip"><b>PRO TIP</b><span class="tx"></span></div><div class="wk-tire"></div><div class="wk-load-esc wk-hide"></div>`;
     this.el.appendChild(el);
     this.escEl = el.querySelector('.wk-load-esc');
+    this.tipEl = el.querySelector('.wk-load-tip .tx');
+    // rotating tips: event-specific first, then the general pool (shuffled, no repeats)
+    const pool = [...TIPS].sort(() => Math.random() - 0.5);
+    this.tips = [...(KIND_TIPS[kind] ? [pick(KIND_TIPS[kind])] : []), ...pool];
+    this.tipIx = -1; this.tipT = 0; this.nextTip();
     this.t = 0;
+  }
+  nextTip() {
+    this.tipIx = (this.tipIx + 1) % this.tips.length;
+    const el = this.tipEl; if (!el) return;
+    el.textContent = this.tips[this.tipIx];
+    el.classList.remove('in'); void el.offsetWidth; el.classList.add('in');
   }
   update(dt) {
     // escape hatch: if loading takes suspiciously long, let the player bail out (never trap the user)
     this.t += dt;
+    this.tipT += dt;
+    if (this.tipT > 4.5) { this.tipT = 0; this.nextTip(); }
     if (this.t > 8) {
       if (this.escEl.classList.contains('wk-hide')) { this.escEl.classList.remove('wk-hide'); this.escEl.innerHTML = 'TAKING A WHILE… <span class="wk-key">ESC</span> BACK TO MENU'; }
       if (this.game.input.pressed('back')) this.back();
@@ -583,6 +695,20 @@ export class ResultsScreen extends Screen {
     });
     wrap.innerHTML = html;
     this.el.appendChild(wrap);
+    // tournament: standings panel + what's next
+    if (this.tournament && standings && Object.keys(standings).length) {
+      wrap.classList.add('side');
+      const order = Object.entries(standings).sort((a, b) => b[1] - a[1]);
+      const myIx = order.findIndex((e) => e[0] === localId);
+      const shown = order.slice(0, 8);
+      if (myIx >= 8) shown.push(order[myIx]);
+      const panel = h('div', 'wk-card wk-standings');
+      const next = !this.lastEvent ? sess.playlist[(sess.eventIndex ?? 0) + 1] : null;
+      panel.innerHTML = `<div class="wk-panel" style="padding:1rem 1.3rem"><div class="wk-unskew"><div class="wk-tag" style="background:var(--y);color:var(--ink)">${this.lastEvent ? 'FINAL STANDINGS' : 'CUP STANDINGS'}</div>
+        <div class="wk-list" style="margin-top:.7rem">${shown.map(([id, pts]) => { const ix = order.findIndex((e) => e[0] === id); return `<div class="wk-prow${id === localId ? ' local' : ''}" style="--i:${ix + 3}"><span class="sm" style="min-width:2.4rem">${ix + 1}${ordinal(ix + 1)}</span><span class="chip" style="background:${escapeHtml(colorOf(id))}"></span><span class="nm">${escapeHtml(String(nameOf(id)).toUpperCase())}</span><span class="sm">${pts} PTS</span></div>`; }).join('')}</div>
+        ${next ? `<div class="wk-hint" style="margin-top:.9rem">NEXT UP · EVENT ${(sess.eventIndex ?? 0) + 2}/${sess.playlist.length}</div><div class="big" style="font-size:2rem">${escapeHtml(String(eventLabel(next)).toUpperCase())}</div><div class="wk-hint" style="color:var(--c)">${escapeHtml(eventSub(next))}</div>` : ''}</div></div>`;
+      this.el.appendChild(panel);
+    }
     const me = rows.find((r) => r.playerId === localId);
     if (me && !me.dnf) {
       const quip = me.rank === 1 ? 'TOTAL DOMINATION!' : me.rank <= 3 ? 'ON THE BOX, BABY!' : me.rank <= 6 ? 'RESPECTABLE CARNAGE.' : 'AT LEAST YOU FINISHED.';
@@ -606,13 +732,14 @@ export class ResultsScreen extends Screen {
     if (left !== null && left !== undefined) txt = `${nextWhat} IN ${Math.ceil(left)}…` + (canAdvance ? '  <span class="wk-key">ENTER</span> SKIP' : '');
     else if (this.tournament && !this.lastEvent) txt = canAdvance ? '<span class="wk-key">ENTER</span> NEXT EVENT' : 'NEXT EVENT COMING UP…';
     else if (this.tournament) txt = canAdvance ? '<span class="wk-key">ENTER</span> TO THE PODIUM' : 'WAITING FOR THE LEADER…';
-    else txt = canAdvance ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…';
-    if (this.escArmed > 0) { this.escArmed -= dt; txt = 'PRESS <span class="wk-key">ESC</span> AGAIN TO LEAVE THE SESSION'; }
+    else txt = canAdvance ? '<span class="wk-key">ENTER</span> CONTINUE' + (!online ? '  ·  <span class="wk-key">R</span> RACE AGAIN' : '') : 'WAITING FOR THE LEADER…';
+    if (this.escArmed > 0) { this.escArmed -= dt; txt = online ? 'PRESS <span class="wk-key">ESC</span> AGAIN TO LEAVE THE SESSION' : 'PRESS <span class="wk-key">ESC</span> AGAIN TO QUIT THE CUP'; }
     setHtml(this.hintTxt, txt);
     if (this.t < 0.6) return;
     const inp = g.input;
     if (inp.pressed('confirm')) this.confirm();
     else if (inp.pressed('back')) this.back();
+    else if (inp.pressed('reset') && !online && !this.tournament) { this.ui.sfx('select'); this.ui.restart(); }
   }
   confirm() {
     if (this.t < 0.6) return;
@@ -630,8 +757,8 @@ export class ResultsScreen extends Screen {
   }
   back() {
     const g = this.game;
-    if (!g.session?.isOnline) { g.returnToMenu(); return; }
-    if (this.escArmed > 0) { this.escArmed = 0; this.ui.sfx('back'); g.leaveSession(); return; }
+    if (!g.session?.isOnline && !this.tournament) { g.returnToMenu(); return; }
+    if (this.escArmed > 0) { this.escArmed = 0; this.ui.sfx('back'); if (g.session?.isOnline) g.leaveSession(); else g.returnToMenu(); return; }
     this.escArmed = 2.5;
   }
 }
@@ -645,7 +772,8 @@ export class PodiumScreen extends Screen {
     let players = data.players || g.session?.state?.players || {};
     if (!standings || !Object.keys(standings).length) { const f = fakeStandings(); standings = f.standings; players = f.players; }
     const order = Object.entries(standings).sort((a, b) => b[1] - a[1]);
-    this.title('CHAMPIONS', 'TOURNAMENT OVER');
+    const champ = order[0] ? (players[order[0][0]]?.name || order[0][0]) : '';
+    this.title(!g.session?.isOnline && g.cup ? g.cup.name : 'CHAMPIONS', champ ? `CHAMPION: ${String(champ).toUpperCase()}` : 'TOURNAMENT OVER');
     const conf = h('div', 'wk-confetti');
     const cols = ['#ffd21a', '#ff2d3c', '#19d3ff', '#ff2fa0', '#9cf21a', '#fff'];
     let ch = '';
@@ -718,11 +846,19 @@ export class PauseScreen extends Screen {
       info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase())).join(' · ');
     } catch {}
     u.innerHTML = `<div class="wk-h1" style="font-size:3rem;margin-bottom:.3rem">PAUSED</div>${info ? `<div class="wk-tag" style="background:var(--c);color:var(--ink);margin:.1rem 0 .5rem">${info}</div>` : ''}<div class="wk-hint" style="margin-bottom:1rem">${online ? 'THE RACE GOES ON WITHOUT YOU!' : pick(['TAKE A BREATH.', 'THE WALL WILL WAIT.', 'HYDRATE. THEN DESTROY.'])}</div>`;
+    const cup = !online && (g.session?.state?.playlist?.length || 0) > 1;
+    const quitLabel = online ? 'LEAVE SESSION' : cup ? 'QUIT CUP' : 'QUIT TO MENU';
     this.menu = new Menu(ui, [
       { label: 'RESUME', cls: 'go', action: () => this.back() },
+      { label: cup ? 'RESTART EVENT' : 'RESTART', hidden: () => online, action: () => this.restart(cup) },
+      { label: 'HOW TO PLAY', action: () => ui.show('help', { from: 'pause' }) },
       { label: 'OPTIONS', action: () => ui.show('options', { from: 'pause' }) },
-      { label: 'RESTART', hidden: () => online, action: () => ui.restart() },
-      { label: online ? 'LEAVE SESSION' : 'QUIT TO MENU', cls: 'danger', action: () => { g.setPaused(false); if (online) g.leaveSession(); else g.returnToMenu(); } },
+      { label: quitLabel, cls: 'danger', labelFn: () => (this._quitArm ? (online ? 'REALLY LEAVE?' : cup ? 'QUIT CUP? PROGRESS IS LOST' : 'REALLY QUIT?') : quitLabel),
+        action: () => {
+          // online leaving and quitting a cup lose progress -> ask twice; a quick race quits right away
+          if ((online || cup) && !this._quitArm) { this._quitArm = true; clearTimeout(this._qt); this._qt = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); return; }
+          g.setPaused(false); if (online) g.leaveSession(); else g.returnToMenu();
+        } },
     ], { onBack: () => this.back() });
     u.appendChild(this.menu.el); p.appendChild(u); wrap.appendChild(p); this.el.appendChild(wrap);
   }
@@ -730,6 +866,16 @@ export class PauseScreen extends Screen {
     if (this.game.input.pressed('pause') && !this.game.input.pressed('back')) { this.back(); return; }
     super.update(dt);
   }
+  restart(cup) {
+    const g = this.game;
+    if (!cup) { this.ui.restart(); return; }
+    // cup: replay the current event (same track/seed); standings only change when an event finishes
+    const def = g.session?.state?.event?.def;
+    g.setPaused(false);
+    if (def && g.session.startEvent(def)) return;
+    this.ui.resume();
+  }
+  dispose() { super.dispose(); clearTimeout(this._qt); }
   back() { this.ui.resume(); }
 }
 
@@ -759,13 +905,13 @@ export class OptionsScreen extends Screen {
     c.innerHTML = `<div class="wk-tag" style="background:var(--c);color:var(--ink)">CONTROLS</div><div class="desc" style="font-size:1.45rem;line-height:1.25">
       <span class="wk-key">W/S</span> GAS / BRAKE · <span class="wk-key">A/D</span> STEER<br><span class="wk-key">SHIFT</span> NITRO · <span class="wk-key">SPACE</span> HANDBRAKE<br>
       <span class="wk-key">R</span> RESPAWN · <span class="wk-key">C</span> CAMERA · <span class="wk-key">B</span> LOOK BACK<br><span class="wk-key">E</span> LAUNCH DRIVER · <span class="wk-key">TAB</span> SCORES<br>
-      <span class="wk-key">F11</span> FULLSCREEN · GAMEPADS WELCOME</div>`;
+      <span class="wk-key">F11</span> FULLSCREEN · GAMEPADS WELCOME<br><span style="opacity:.8">FULL LIST: MAIN MENU → HOW TO PLAY</span></div>`;
     this.foot(['<span class="wk-key">◀ ▶</span> ADJUST', '<span class="wk-key">ESC</span> BACK']);
   }
   back() { this.ui.show(this.from === 'pause' ? 'pause' : this.from); }
 }
 
 export const SCREENS = {
-  main: MainScreen, quickrace: QuickRaceScreen, stunts: QuickRaceScreen, garage: GarageScreen, multiplayer: MultiplayerScreen, lobby: LobbyScreen,
+  main: MainScreen, cup: CupScreen, help: HelpScreen, quickrace: QuickRaceScreen, stunts: QuickRaceScreen, garage: GarageScreen, multiplayer: MultiplayerScreen, lobby: LobbyScreen,
   loading: LoadingScreen, results: ResultsScreen, podium: PodiumScreen, pause: PauseScreen, options: OptionsScreen,
 };

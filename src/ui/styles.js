@@ -238,6 +238,28 @@ export const CSS = `
 .wk-load-bar i { position:absolute; left:0; top:0; bottom:0; width: 0; background: repeating-linear-gradient(-55deg, var(--ink) 0 .7rem, var(--m) .7rem 1.4rem); animation: wkLoadFill 2.2s cubic-bezier(.3,.6,.4,1) forwards; }
 @keyframes wkLoadFill { from { width: 3%; } to { width: 92%; } }
 
+/* ---------- how to play ---------- */
+.wk-help { position:absolute; left:3.6rem; right:3.6rem; top:8.6rem; display:flex; gap:2.4rem; align-items:flex-start; animation: wkSlideL .28s cubic-bezier(.2,1.2,.35,1) both; }
+.wk-help .wk-panel { padding: 1.1rem 1.6rem 1.3rem; background: linear-gradient(135deg, rgba(var(--pa),.94), rgba(var(--pb),.92)); }
+.wk-help .c1 { flex: 1.25 1 0; }
+.wk-help .c2 { flex: 1 1 0; }
+.wk-help .r { display:grid; grid-template-columns: 1.25fr 1fr .8fr; gap:.8rem; align-items:center; padding:.32rem .2rem; border-bottom: .1rem solid rgba(255,255,255,.14); animation: wkRowIn .25s both; animation-delay: calc(var(--i,0) * 30ms + 120ms); }
+.wk-help .r.hd { font-family: var(--ft); font-size: .95rem; color: var(--y); border-bottom: .14rem solid var(--y); text-shadow: .08em .08em 0 var(--ink); animation: none; }
+.wk-help .r .a { font-family: var(--fb); font-size: 1.12rem; letter-spacing:.02em; }
+.wk-help .r .k { font-family: var(--fn); font-size: 1.5rem; letter-spacing:.05em; color: #fff; }
+.wk-help .r .k.p { color: var(--c); }
+.wk-help .r.hd .a, .wk-help .r.hd .k { font-family: var(--ft); font-size: .95rem; color: var(--y); }
+.wk-help .b { display:flex; gap:.8rem; align-items:flex-start; margin-top:.75rem; font-family: var(--fn); font-size: 1.45rem; line-height:1.08; letter-spacing:.02em; animation: wkRowIn .25s both; animation-delay: calc(var(--i,0) * 40ms + 120ms); }
+.wk-help .b .wk-tag { flex: 0 0 6.2rem; text-align:center; font-size:.85rem; }
+.wk-help-btn { position:absolute; left:3.2rem; bottom:4.6rem; width: 16rem; }
+/* loading tip rotation */
+.wk-load-tip .tx { display:inline; }
+.wk-load-tip .tx.in { animation: wkTipIn .35s cubic-bezier(.2,1.2,.35,1) both; display:inline-block; }
+@keyframes wkTipIn { from { opacity:0; transform: translateY(.8rem); } to { opacity:1; transform:none; } }
+/* tournament results: table on the left, standings on the right */
+.wk-res.side { left: 3.2rem; transform: none; width: 62rem; }
+.wk-standings { top: 9rem; right: 3rem; width: 30rem; }
+.wk-standings .wk-prow { font-size: 1.1rem; padding: .22rem .9rem; }
 /* ---------- results / podium ---------- */
 .wk-res { position:absolute; left: 50%; top: 9rem; width: 60rem; transform: translateX(-50%); }
 .wk-res .hdr, .wk-res .row { display:grid; grid-template-columns: 4.2rem 1.6rem 1fr 9rem 6rem 6rem; align-items:center; gap: .8rem; }

@@ -14,6 +14,10 @@
 //   --host                                host a multiplayer room on start (room code is logged: "[net] ROOM <code>")
 //   --join=<code|ip[:port]|lan>           join a room on start ('lan' = first LAN room found, retried until found)
 //   --autostart=<sec>                     (host) start after N seconds:  --autoevent=race:downtown | derby:scrapbowl | stunt:longjump | tournament
+//   --quick=cup [--events=5 --ai=7 --laps=2]   single-player WRECK CUP (offline tournament) straight away
+//   --eventSecs=N                         flow testing: the leader ends every event N s after GO (missing results = DNF)
+//   --autoflow                            flow testing: confirm results/podium screens after ~4 s (drives the real UI path)
+//   --uiTest                              scripted menu smoke test (src/ui/uitest.js)
 import { args, ipcSendSync, quitApp, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { AIDriver } from '../ai/AIDriver.js';
@@ -56,6 +60,10 @@ export class DebugTools {
   handleStartupArgs() {
     const a = this.a, g = this.game;
     if (a.stats) this.stats = true;
+    if (a.quick === 'cup') {
+      setTimeout(() => g.startCup({ events: a.events ? parseInt(a.events, 10) : 5, aiCount: a.ai !== undefined ? parseInt(a.ai, 10) : 7, laps: a.laps ? parseInt(a.laps, 10) : 2 }), 50);
+      return true;
+    }
     if (a.quick) {
       const kind = a.quick === true ? 'race' : a.quick;
       if (a.car) g.session.net && (this._car = a.car);
@@ -135,8 +143,27 @@ export class DebugTools {
     document.body.appendChild(this.overlay);
   }
 
+  _flowTest(dt) {
+    const g = this.game, a = this.a;
+    if (a.eventSecs && g.mode && !g.attract && g.mode.started && g.session.isLeader && g.session.state?.phase === 'running') {
+      if (g.mode.elapsed > parseFloat(a.eventSecs) && this._endedKey !== g.session.state.event?.loadAt) {
+        this._endedKey = g.session.state.event?.loadAt;
+        console.log('[debug] eventSecs reached -> reportFinished');
+        try { if (!g.reportedLocalResult) { g.reportedLocalResult = true; g.session.reportResult(g.mode.getLocalResult()); } } catch (e) { console.error(e); }
+        g.session.reportFinished();
+      }
+    }
+    if (a.autoflow) {
+      const scr = g.ui.screen;
+      if (scr !== this._flowScr) { this._flowScr = scr; this._flowT = 0; console.log('[flow] screen ' + scr + (g.session.state ? ' phase=' + g.session.state.phase + ' ev=' + g.session.state.eventIndex + '/' + (g.session.state.playlist?.length || 0) : '')); }
+      this._flowT += dt;
+      if ((scr === 'results' || scr === 'podium') && this._flowT > 4 && this._flowT - dt <= 4) { console.log('[flow] confirm ' + scr); try { g.ui.cur?.confirm?.(); } catch (e) { console.error(e); } }
+    }
+  }
+
   update(dt) {
     this.t += dt;
+    try { this._flowTest(dt); } catch (e) { console.error('[debug] flow test', e); }
     this.frameTimes.push(dt);
     if (this.frameTimes.length > 600) this.frameTimes.shift();
     const g = this.game;

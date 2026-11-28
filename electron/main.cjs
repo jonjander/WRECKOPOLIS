@@ -154,10 +154,8 @@ ipcMain.on('capture', async (e, outPath) => {
 });
 
 // never let a stray main-process exception show a crash dialog / kill the game window
-process.on('uncaughtException', (e) => { try { process.stderr.write('[main] uncaught: ' + (e && e.stack || e) + '
-'); } catch {} });
-process.on('unhandledRejection', (e) => { try { process.stderr.write('[main] unhandled rejection: ' + (e && e.stack || e) + '
-'); } catch {} });
+process.on('uncaughtException', (e) => { try { process.stderr.write('[main] uncaught: ' + (e && e.stack || e) + '\n'); } catch {} });
+process.on('unhandledRejection', (e) => { try { process.stderr.write('[main] unhandled rejection: ' + (e && e.stack || e) + '\n'); } catch {} });
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());

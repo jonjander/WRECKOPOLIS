@@ -86,7 +86,7 @@ export class Game {
     const aiCount = Math.max(1, Math.min(19, opts.aiCount ?? 7));
     this.cup = { name: opts.name || 'WRECK CUP', events, aiCount, laps: opts.laps || 3 };
     this.session.startOffline({ aiCount });
-    this.session.startTournament({ aiCount, laps: opts.laps || 3, tournamentLength: events, allowedKinds: opts.allowedKinds || ['race', 'derby', 'stunt'] });
+    this.session.startTournament({ aiCount, laps: opts.laps || 3, tournamentLength: events, allowedKinds: opts.allowedKinds || ['race', 'derby', 'stunt'], seed: opts.seed });
   }
   get inCup() { return !this.session.isOnline && (this.session.state?.playlist?.length || 0) > 1; }
   startStunt(stuntId) { this.quickRace({ kind: 'stunt', stuntId, aiCount: 0, name: 'Stunt' }); }
