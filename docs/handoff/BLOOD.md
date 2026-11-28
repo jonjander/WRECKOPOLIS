@@ -119,3 +119,14 @@ Measured on this machine (other agents' game instances were running too, so abso
 - Spherical joints (shoulders/hips) in the Ragdoll have no working motors in this Rapier build, so "broken" upper limbs are
   simply free; the visible wrong angles come from knees/elbows (revolute, limits removed and driven to a wrong angle).
 - Leashes are 1 px lines; they read at close range only.
+
+## Requests to other modules / merge notes
+- **LEAD (merge)**: `Ragdoll.js` changes are two methods appended at the end of the class (no existing line touched);
+  `FX.js` is additive (+52 lines: per-wheel `bloody` state, `_bloodTread`, `bloodyTyre/bloodPool/bloodSpurt`, `BLOOD_POOL`,
+  `rd.noBlood` check in `_onRagdollImpact`); `Mode.js` +15 lines (import, `_bloodFrame`, fixed-step + dispose hooks).
+- **WORLD / ART**: the crowd uses `track.crossings` (`[{position, dir, width, t}]`, optional `jaywalk: true`) when present,
+  else decor's `track._crossings` sample indices, plus its own seeded jaywalk spots. It also reads `track.hw`, `track.sw`,
+  `track.barrierOffset.{L,R}` (keeps walkers inside the barriers). The 3D crowd replaces the sprite pedestrians on sidewalks.
+- **AUDIO**: new one-shots `splat`, `bonecrack`, `yelp` are only measured, never listened to by a human; please give them
+  a listen (and maybe a per-name cap in `PER_NAME_MAX`).
+- **UI (optional)**: `gore:hit` / `gore:dismember` could drive a little "BODY COUNT" stat on the results screen.
