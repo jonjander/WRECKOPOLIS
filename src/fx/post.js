@@ -200,9 +200,9 @@ export function createPostPipeline(renderer, scene, camera, { quality = 'high' }
   composer.addPass(renderPass);
 
   let bloom = null;
-  const BLOOM_STRENGTH = 0.45;
+  const BLOOM_STRENGTH = 0.55;
   if (quality !== 'low') {
-    bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), BLOOM_STRENGTH, 0.3, 1.5);
+    bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), BLOOM_STRENGTH, 0.35, 2.0);
     if (quality === 'medium') {
       const base = bloom.setSize.bind(bloom);
       bloom.setSize = (w, h) => base(Math.max(2, Math.round(w * 0.6)), Math.max(2, Math.round(h * 0.6)));

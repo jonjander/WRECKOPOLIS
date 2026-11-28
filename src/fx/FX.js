@@ -40,8 +40,8 @@ const R = {
   DMG_SMOKE: defineRamp([[0, '#ffffff', 1, 0, 0.3], [0.12, '#ffffff', 1, 0.75, 0.7], [0.6, '#ffffff', 1, 0.45, 1.5], [1, '#ffffff', 1, 0, 2.3]]),
   FIRE: defineRamp([[0, '#ffe8a0', 3.2, 1, 0.45], [0.2, '#ffb030', 2.6, 1, 1.0], [0.55, '#ff5a10', 1.6, 0.8, 1.1], [1, '#801000', 0.5, 0, 0.7]]),
   FIREBALL: defineRamp([[0, '#fff0c0', 2.8, 1, 0.35], [0.15, '#ffb838', 2.3, 1, 0.85], [0.45, '#ff5a10', 1.5, 0.9, 1.15], [1, '#3a1008', 0.3, 0, 1.3]]),
-  EXPLO_SMOKE: defineRamp([[0, '#3a2c22', 1, 0, 0.45], [0.1, '#40342a', 1, 0.9, 0.85], [0.55, '#5e5850', 1, 0.6, 1.45], [1, '#8a8682', 1, 0, 2.0]]),
-  BLACK_SMOKE: defineRamp([[0, '#2a2420', 1, 0, 0.35], [0.12, '#2c2824', 1, 0.85, 0.8], [0.6, '#4a4642', 1, 0.5, 1.5], [1, '#6a6662', 1, 0, 2.3]]),
+  EXPLO_SMOKE: defineRamp([[0, '#3a2c22', 1, 0, 0.45], [0.1, '#40342a', 1, 0.9, 0.85], [0.55, '#5e5850', 1, 0.5, 1.6], [1, '#8a8682', 1, 0, 2.4]]),
+  BLACK_SMOKE: defineRamp([[0, '#2a2420', 1, 0, 0.35], [0.12, '#2c2824', 1, 0.85, 0.85], [0.55, '#4a4642', 1, 0.42, 1.9], [1, '#6a6662', 1, 0, 3.0]]),
   SPARK: defineRamp([[0, '#ffffff', 10, 1, 1], [0.25, '#ffe890', 7, 1, 1], [0.7, '#ffa030', 4, 0.9, 0.8], [1, '#ff4010', 2, 0, 0.5]]),
   FLASH: defineRamp([[0, '#ffffff', 5, 1, 0.55], [0.25, '#fff2c8', 3, 0.7, 1], [1, '#ffa040', 1, 0, 1.25]]),
   GLOWR: defineRamp([[0, '#fff0c0', 1.6, 0.7, 0.6], [0.3, '#ffc070', 1.0, 0.4, 1], [1, '#ff8030', 0.4, 0, 1.2]]),
@@ -535,6 +535,9 @@ export class FX {
       else if (o.isAmbientLight) { r += o.color.r * o.intensity; g += o.color.g * o.intensity; b += o.color.b * o.intensity; }
     }
     if (r + g + b <= 0.01) { r = g = b = 1.5; }
+    // mostly neutral (the sky-blue hemisphere would tint grey smoke blue), slightly warm
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = lum * 1.04 * 0.75 + r * 0.25; g = lum * 0.75 + g * 0.25; b = lum * 0.94 * 0.75 + b * 0.25;
     const m = Math.max(r, g, b);
     const sc = m > 2.4 ? 2.4 / m : m < 0.5 ? 0.5 / m : 1; // keep within a sane range
     this.alpha.uniforms.uLight.value.setRGB(r * sc, g * sc, b * sc);

@@ -123,6 +123,8 @@ void main() {
   } else {
     float shade = mix(1.0, 0.5 + 0.7 * vQy, vShade);
     col = vCol.rgb * t.rgb * shade * lit;
+    // thin smoke edges scatter light: lift them toward a lit grey so dark smoke doesn't go inky-blue over the sky
+    col = mix(col, lit * 0.55, vShade * (1.0 - t.a) * 0.6);
   }
   col = mix(col, uFogColor * (1.0 - add), vFog * 0.85);
   gl_FragColor = vec4(col * a, a * (1.0 - add));
