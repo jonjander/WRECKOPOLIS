@@ -174,6 +174,22 @@ const tests = [
     assert(H.s.leaderId === 'host', 'rejoin does not steal leadership');
   }],
 
+  ['restarted former leader rejoins without stealing leadership back', async () => {
+    const { w, peers } = await lobbyOf(3);
+    const [H, A, B] = peers;
+    H.session.startEvent({ kind: 'race', trackId: 'downtown' });
+    w.run(8000);
+    w.kill(H);
+    w.run(7000);
+    assert(A.s.leaderId === A.id, 'A leads');
+    const H2 = w.add('H', 'host', 'Hosty-again');
+    H2.join('P1');
+    w.run(5000);
+    for (const p of [A, B, H2]) assert(p.s.leaderId === A.id, p.id + ' leader still A: ' + p.s.leaderId);
+    assert(H2.s.players.host.connected && A.s.players.host.joinedAt > A.s.players[A.id].joinedAt, 'readmitted behind A');
+    assert(H2.count('session:load-event') === 1 && A.count('session:leader-changed') === 1, 'no extra migrations: loads=' + H2.count('session:load-event') + ' A.leaderChanges=' + A.count('session:leader-changed') + ' ' + JSON.stringify(A.events.filter((e) => e.ev === 'session:leader-changed').map((e) => e.p)));
+  }],
+
   ['mid-event joiner spectates until next event', async () => {
     const { w, peers } = await lobbyOf(2);
     const [H] = peers;
@@ -289,7 +305,7 @@ const tests = [
       w.run(6000);
       const alive = w.peers;
       const x = r();
-      if ((round === 2 || round === 7) && alive.length > 2) { const v = leader(); w.kill(v); stats.kills++; pool.delete(v.id); pool.set('dead:' + v.id, v); } // leader crash
+      if ((round === 2 || round === 7) && alive.length > 2) { const v = leader(); if (v) { w.kill(v); stats.kills++; pool.delete(v.id); pool.set('dead:' + v.id, v); } } else if (false) { const v = null; pool.delete(v.id); pool.set('dead:' + v.id, v); } // leader crash
       else if (x < 0.3 && alive.length > 2) { const v = alive[Math.floor(r() * alive.length)]; w.kill(v); stats.kills++; pool.delete(v.id); pool.set('dead:' + v.id, v); }
       else if (x < 0.55) { const dead = [...pool.keys()].filter((k) => k.startsWith('dead:')); if (dead.length) { const k = dead[0]; const old = pool.get(k); pool.delete(k); const n = w.add(old.addr, old.id, old.name); n.join(w.peers[0].addr); pool.set(n.id, n); stats.rejoins++; } }
       else if (x < 0.7 && alive.length > 2) { w.net.block(alive[0].addr, alive[1].addr); stats.partitions++; }

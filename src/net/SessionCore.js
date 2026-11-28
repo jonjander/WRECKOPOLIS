@@ -94,11 +94,12 @@ export class SessionCore {
   }
 
   _makeSelfPlayer(joinedAt, ready) {
+    this._nonce = (this.deps.randomId || (() => Math.random().toString(36).slice(2, 10)))() + Math.floor(Math.random() * 1e6).toString(36);
     const st = this.deps.settings || {};
     this._self = { name: str(st.playerName, 24, 'Player') || 'Player', carId: str(st.carId, 24, 'brute'), color: isColor(st.carColor) ? st.carColor : '#d42a1e', ready };
     return {
       id: this.localId, name: this._self.name, carId: this._self.carId, color: this._self.color,
-      isAI: false, ownerId: this.localId, connected: true, ready, loaded: false, finished: false, joinedAt, spectator: false,
+      isAI: false, ownerId: this.localId, connected: true, ready, loaded: false, finished: false, joinedAt, spectator: false, nonce: this._nonce,
     };
   }
 
@@ -159,7 +160,7 @@ export class SessionCore {
         await new Promise((res) => setTimeout(res, 50));
         if (this._joinErr) break;
         if (!this.isOnline || token !== this._joinToken) return { ok: false, error: 'Join cancelled' };
-        if (this.state && this.state.players[this.localId]) { this._rememberRoom(this.net.roomCode); return { ok: true, roomCode: this.net.roomCode }; }
+        if (this.state && this._isAdmitted(this.state)) { this._rememberRoom(this.net.roomCode); return { ok: true, roomCode: this.net.roomCode }; }
         if (Date.now() - this._lastHello > 1500) this._sendHello(null);
       }
       const error = this._joinErr || 'Found the room, but the host did not let us in (no answer). Try again.';
@@ -193,6 +194,14 @@ export class SessionCore {
       this._resetKeys();
       this.bus.emit('session:ended', { reason: 'left' });
     } catch (e) { this._err('leave', e); }
+  }
+
+  /** Are we (this process/session instance) in the player list? A same-id record from a previous run doesn't count. */
+  _isAdmitted(s) {
+    const me = s && s.players[this.localId];
+    if (!me) return false;
+    if (!this.isOnline || s.leaderId === this.localId) return true;
+    return !me.nonce || me.nonce === this._nonce;
   }
 
   _rememberRoom(code) {
@@ -526,7 +535,7 @@ export class SessionCore {
     if (this.isOnline) {
       for (const p of Object.values(s.players)) {
         if (p.isAI) continue;
-        const c = p.id === this.localId ? true : !p.kicked && !!this.net.isConnected(p.id);
+        const c = p.id === this.localId ? true : !p.kicked && !!this.net.isConnected(p.id) && this.peerInfo.has(p.id);
         if (p.connected !== c) { p.connected = c; p.disconnectedAt = c ? 0 : now; changed = true; }
         if (s.phase === 'lobby' && !c && p.id !== this.localId && now - (p.disconnectedAt || now) > TIMING.lobbyGhostMs) {
           delete s.players[p.id]; changed = true;
@@ -691,9 +700,9 @@ export class SessionCore {
     consider(this.localId, this.joinedAt);
     for (const id of this.net.connectedPeerIds()) {
       const info = this.peerInfo.get(id);
-      let ja = info && Number.isFinite(info.ja) ? info.ja : undefined;
-      if (ja === undefined) { const p = s?.players[id]; if (p && !p.isAI && Number.isFinite(p.joinedAt)) ja = p.joinedAt; }
-      consider(id, ja ?? Infinity);
+      // only a peer's own report counts (hello/summary; cleared when it leaves). A restarted client reports Infinity
+      // until re-admitted, so a stale record of its previous run in our state can never make it leader.
+      consider(id, info && info.ja !== undefined ? info.ja : Infinity);
     }
     return best;
   }
@@ -731,6 +740,7 @@ export class SessionCore {
   }
 
   _onPeerLeft(peerId) {
+    this.peerInfo.delete(peerId); // its reports are stale now (it may come back restarted, with no joinedAt yet)
     if (!this.isOnline || !this.state) return;
     this._checkLeader();
     if (this.isLeader) this._leaderTick(false);
@@ -743,7 +753,7 @@ export class SessionCore {
     const msg = {
       t: 'hello', ja: Number.isFinite(this.joinedAt) ? this.joinedAt : null, sid: this.state?.id || null, v: this.state?.v || 0,
       lid: this.state?.leaderId || null, player: { name: self.name, carId: self.carId, color: self.color, ready: self.ready },
-      protocol: this.deps.protocol, version: this.deps.version,
+      protocol: this.deps.protocol, version: this.deps.version, nonce: this._nonce,
     };
     if (to) this.net.send(to, 'ses', msg, { reliable: true });
     else this.net.broadcast('ses', msg, { reliable: true });
@@ -842,7 +852,7 @@ export class SessionCore {
             this.bus.emit('session:ended', { reason: str(m.message, 200) || 'You were kicked by the host.' });
             return;
           }
-          if (this.state && this.state.players[this.localId]) return; // already admitted elsewhere
+          if (this.state && this._isAdmitted(this.state)) return; // already admitted elsewhere
           this._joinErr = str(m.message, 200) || (m.reason === 'full' ? 'Room is full' : 'The host refused the connection');
           return;
         }
@@ -901,7 +911,11 @@ export class SessionCore {
       if (!p.connected) p.connected = true;
       p.disconnectedAt = 0;
       if (Number.isFinite(m.ja)) p.joinedAt = m.ja;
-      else if (!(p.joinedAt > s.players[this.localId]?.joinedAt)) p.joinedAt = now; // restarted client: back of the leader line
+      else {
+        // restarted client: back of the leader line, and it has to load the running event again before it drives
+        if (!(p.joinedAt > s.players[this.localId]?.joinedAt)) p.joinedAt = now;
+        p.loaded = false;
+      }
     } else {
       const humans = Object.values(s.players).filter((x) => !x.isAI && (x.connected || x.id === this.localId)).length;
       if (humans >= s.options.maxPlayers) {
@@ -922,6 +936,7 @@ export class SessionCore {
     if (typeof info.carId === 'string') p.carId = info.carId.slice(0, 24);
     if (isColor(info.color)) p.color = info.color;
     if (typeof info.ready === 'boolean') p.ready = info.ready;
+    if (typeof m.nonce === 'string') p.nonce = m.nonce.slice(0, 40);
     this._applyOwnership();
     this._changed();
     this._lastPub = -1e15; // publish right away
@@ -957,6 +972,7 @@ export class SessionCore {
         id: p.id, name: str(p.name, 24, 'Player'), carId: str(p.carId, 24, 'brute'), color: isColor(p.color) ? p.color : '#d42a1e',
         isAI: false, ownerId: p.id, connected: this.net.isConnected(p.id), ready: false, loaded: false, finished: false,
         joinedAt: Number.isFinite(p.joinedAt) ? p.joinedAt : this.now(), spectator: s.phase !== 'lobby' && s.phase !== 'podium',
+        nonce: typeof p.nonce === 'string' ? p.nonce : undefined,
       };
       if (copy.standings && typeof copy.standings[p.id] === 'number' && s.eventIndex >= 0) s.standings[p.id] = copy.standings[p.id];
       added++;
@@ -971,8 +987,8 @@ export class SessionCore {
     this.state.leaderId = from;
     this._lastStateAt = this.now();
     const me = ns.players[this.localId];
-    if (me && Number.isFinite(me.joinedAt) && !Number.isFinite(this.joinedAt)) this.joinedAt = me.joinedAt;
-    if (me && me.joinedAt !== this.joinedAt && Number.isFinite(me.joinedAt)) this.joinedAt = me.joinedAt;
+    // our record may be a stale one from a previous run (same playerId): only trust it once the leader re-admitted *us*
+    if (me && this._isAdmitted(ns) && Number.isFinite(me.joinedAt)) this.joinedAt = me.joinedAt;
     // keep showing our own pending results locally until the leader has them
     if (ns.event && ['loading', 'countdown', 'running'].includes(ns.phase)) {
       const ek = this._eventKey(ns);
@@ -1001,7 +1017,7 @@ export class SessionCore {
     if (immediate && now - this._lastHeal < 300) return;
     this._lastHeal = now;
     const me = s.players[this.localId];
-    if (!me) { if (Date.now() - this._lastHello > 2000) this._sendHello(s.leaderId); return; }
+    if (!me || !this._isAdmitted(s)) { if (Date.now() - this._lastHello > 2000) this._sendHello(s.leaderId); return; }
     const sf = this._self;
     if (sf && (me.name !== sf.name || me.carId !== sf.carId || me.color !== sf.color || me.ready !== sf.ready)) {
       this._sendToLeader({ t: 'req', op: 'upd', self: sf });
@@ -1070,7 +1086,7 @@ export class SessionCore {
   _emitChanged() {
     const s = this.state; if (!s) return;
     // not admitted yet (joining / rejected): keep the game out of it until we're in the player list
-    if (this.isOnline && !s.players[this.localId]) return;
+    if (this.isOnline && !this._isAdmitted(s)) return;
     this._notices(s);
     this.bus.emit('session:changed', { state: s });
     this._emitTransitions(s);
