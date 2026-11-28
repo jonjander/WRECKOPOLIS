@@ -58,6 +58,7 @@ class WreckEngine extends AudioWorkletProcessor {
     this.lp1 = 0; this.lp2 = 0; this.nlp = 0;
     this.iLow = 0; this.iBand = 0; this.cLow = 0; this.cBand = 0; this.rLow = 0; this.rBand = 0; this.tHp = 0; this.tPrev = 0;
     this.outLp = 0; this.dcX = 0; this.dcY = 0; this.limPh = 0; this.limCut = 0; this.limSm = 0;
+    this.wander = 0; this.wanderT = 0;
     this.prevThr = 0; this.turboPh = 0; this.turboSpool = 0; this.bov = 0; this.whinePh = 0;
     this.buf1.fill(0); this.buf2.fill(0);
   }
@@ -175,6 +176,11 @@ class WreckEngine extends AudioWorkletProcessor {
     const turboF = 1800 + 5200 * this.turboSpool, turboA = c.turbo * 0.05 * this.turboSpool * this.turboSpool;
     const dBov = Math.exp(-invFs / 0.18);
 
+    // idle hunting: the idle-speed controller makes rpm wander slowly around the target
+    if (this.rnd01() < n * invFs / 0.35) this.wanderT = this.rnd() * 0.018 * (1 + 2 * this.dmg);
+    this.wander += (this.wanderT - this.wander) * Math.min(1, n * invFs * 4);
+    const idleness = Math.max(0, 1 - Math.abs(this.rpm - this.idle) / (this.idle * 0.6)) * (1 - this.thr);
+    const asym = 0.12 + 0.18 * this.thr; // a touch of even-harmonic grit, more under load
     for (let i = 0; i < n; i++) {
       this.rpm += (rpmT - this.rpm) * kR;
       this.thr += (thrT - this.thr) * kT;
@@ -183,7 +189,7 @@ class WreckEngine extends AudioWorkletProcessor {
       this.nit += (nitT - this.nit) * 0.0005;
       this.dmg += (dmgT - this.dmg) * 0.0005;
 
-      const rpmEff = this.rpm * (1 - 0.03 * this.cutS);
+      const rpmEff = this.rpm * (1 - 0.03 * this.cutS) * (1 + this.wander * idleness);
       const du = rpmEff / 60 * N / 2 * invFs; // firing intervals per sample
       let exc = this.carry; this.carry = 0;
       let excB = this.carryB; this.carryB = 0;
@@ -284,6 +290,7 @@ class WreckEngine extends AudioWorkletProcessor {
 
       // load-dependent saturation -> growl
       let y = mix * drive;
+      y += asym * y * y * (y > -2 && y < 2 ? 1 : 0);
       y = y / (1 + Math.abs(y)) * 1.5;
       y = Math.tanh(y);
       // brightness + DC block
