@@ -50,6 +50,10 @@ function local(out, x, y, z, rx, ry, rz) {
   return out.compose(_p.set(x, y, z), _q, _one);
 }
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+function setCount(im, cnt) {
+  im.count = cnt; im.visible = cnt > 0;
+  if (cnt > 0) { im.instanceMatrix.clearUpdateRanges(); im.instanceMatrix.addUpdateRange(0, cnt * 16); im.instanceMatrix.needsUpdate = true; }
+}
 function angLerp(a, b, k) { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return a + d * k; }
 
 export class WalkerCrowd {
@@ -478,17 +482,12 @@ export class WalkerCrowd {
     }
     for (let t = 0; t < PERSON_TYPES; t++) {
       const o = this.personIM[t], c = typeCount[t];
-      for (const k of PART_KEYS) {
-        const im = o[k]; const cnt = PAIRED[k] ? c * 2 : c;
-        im.count = cnt; im.visible = cnt > 0;
-        if (cnt > 0) { im.instanceMatrix.clearUpdateRanges(); im.instanceMatrix.addUpdateRange(0, cnt * 16); im.instanceMatrix.needsUpdate = true; }
-      }
+      for (let j = 0; j < PART_KEYS.length; j++) { const k = PART_KEYS[j]; setCount(o[k], PAIRED[k] ? c * 2 : c); }
     }
     this._renderLeashes();
     for (let b = 0; b < DOG_BREEDS; b++) {
       const o = this.dogIM[b], c = dogCount[b];
-      const set = (im, cnt) => { im.count = cnt; im.visible = cnt > 0; if (cnt > 0) { im.instanceMatrix.clearUpdateRanges(); im.instanceMatrix.addUpdateRange(0, cnt * 16); im.instanceMatrix.needsUpdate = true; } };
-      set(o.full, c); set(o.leg, c * 4); set(o.tail, c);
+      setCount(o.full, c); setCount(o.leg, c * 4); setCount(o.tail, c);
     }
   }
 

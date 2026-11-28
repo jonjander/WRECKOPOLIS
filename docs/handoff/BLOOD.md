@@ -80,9 +80,29 @@ node_modules\electron\dist\electron.exe . --quick=race --track=downtown --autodr
 ```
 
 ## Performance
-(see numbers below; measured on this machine with other agents' instances running, so absolute fps is noisy)
+Measured on this machine (other agents' game instances were running too, so absolute fps is noisy). High quality, 20 cars.
 
-PERF_PLACEHOLDER
+| Run (40 s, `--autodrive --ai=19 --stats`) | avg fps (vsync) | p99 frame | hits / dismemberments | blood CPU per frame + per step |
+|---|---|---|---|---|
+| downtown | 58.7 | 17.2 ms | 10 / 1 | 0.10 ms + 0.02 ms |
+| suburbs | 58.7 | 17.0 ms | 15 / 27 | 0.11 ms + 0.04 ms |
+| docks | 58.8 | 17.1 ms | 13 / 8 | 0.11 ms + 0.04 ms |
+| boardwalk | 58.6 | 17.0 ms | 15 / 15 | 0.09 ms + 0.01 ms |
+| boardwalk `--bloodTest` (24 s, 24 hits, 7–9 live ragdolls) | 57.4 | 17.2 ms | 24 / 26 | 0.16 ms + 0.15–0.2 ms |
+
+- Uncapped (`--no-vsync`, downtown): blood ~270–296 fps (p99 6.7–7.5 ms) vs `--noBlood` ~410 fps. The crowd costs about
+  50 instanced draws + ~30 shadow draws (heads/arms/tails cast no shadow), +1 leash draw, +1 per corpse (merged on freeze),
+  + gore ragdolls (11 draws, limb shadows off). Typical scene 450–650 draws, worst pile-up seen ~1100 (budget 1500).
+- Ragdoll spawn on a hit: 0.3–2.5 ms (Rapier bodies + joints). Crowd build per event: 2–28 ms.
+- No per-frame allocations in the crowd update/render paths (pooled walkers, cached matrices, typed arrays); Rapier's
+  `translation()` calls in ragdoll stepping allocate like the existing Ragdoll code does.
+- **Leak test** (`--dev=world --eventLoop=8 --eventSecs=7 --autodrive`): physics bodies return to 0 after every unload,
+  textures plateau at 63–65, idle geometries grow 96 → 123 → 134 → 161 → 181 → 187 → 195 → 205: that is the existing,
+  bounded character bake cache (`character.js _baked`, driver looks per event, see POLISH-ART) plus the dog breeds as they
+  first appear. The crowd's person looks are fixed (not seeded) so they never add new bakes after the first event.
+  Corpse geometries are disposed with the corpse / on unload.
+- Regression: 0 console errors on all four circuits, derby (no crowd), stunt (no crowd), `--uiTest` (fails=0),
+  `src/net/test/multi.ps1 -Count 3` (ALL PASS; all three peers built the identical crowd plan: same crossings and walkers).
 
 ## Open issues / ideas
 - Corpses are 11 draws each (no shadows), capped and distance-hidden; merging them into one geometry would cut that further.

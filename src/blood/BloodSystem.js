@@ -233,6 +233,7 @@ export class BloodSystem {
     } catch {}
     crowd.panic(pos.x, pos.z, 30);
     this._panicScream(pos);
+    if (car === this.mode.localCar && !this.mode.isAttract) { try { audio.play('crowd_ooh', { volume: 0.35 }); } catch {} }
     const cam = ctx.camera?.position;
     if (car === this.mode.localCar || (cam && cam.distanceToSquared(pos) < 400)) { try { bus.emit('camera:shake', { intensity: clamp(sp / 60, 0.05, 0.25), duration: 0.2 }); } catch {} }
     bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity: sp, position: pos });
