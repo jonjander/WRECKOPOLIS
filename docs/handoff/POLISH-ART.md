@@ -38,6 +38,23 @@ Branch `polish/art`. Files touched: `src/world/*` (not `stadium.js`), `src/cars/
    longest run-up there is now a 7 m long triple row of red barrels with propane cores on the asphalt edge, where a wide
    line ends. This adds to the per-corner explosive parties and the barrel pyramids at every other corner.
 
+**Round 2 verification** (final build, `scratch/sweep.sh`): 20-car races on every circuit, derby with 20, and the main menu,
+all on high. **0 console errors.**
+
+| Run | Avg fps | p99 frame time |
+|---|---|---|
+| downtown | 57.2 | 17.6 ms |
+| suburbs | 57.4 | 17.5 ms |
+| docks | 57.3 | 18.6 ms |
+| boardwalk | 57.4 | 17.1 ms |
+| derby | 58.6 | 21.2 ms |
+| menu | 57.7 | 21.9 ms |
+
+Uncapped suburbs: low 1038 fps, medium 513, high 426.
+
+The densest downtown explosive cluster (`--dev=world --view=boom --boomTarget=densest`) chain-reacts into 29 explosions,
+48 broken props and 419 debris pieces.
+
 ## 1. NaN / black-pixel bug: found and fixed
 **Root cause:** the nitro flame cone shader in `src/fx/FX.js` (`_createFlameResources`) computed `pow(1.0 - v, 1.3)` and
 `pow(vRim, 1.4)` straight from varyings. With **MSAA** (medium/high, never low) the GPU evaluates edge pixels at the pixel
