@@ -1,6 +1,6 @@
 // Dev/test scene for the WORLD module (owned by that module's agent). Run with:
 //   npx electron . --dev=world [--track=downtown|suburbs|docks|scrapbowl|stadium|stadium-water|textures] [--view=chase|top|orbit]
-//                  (views: chase|top|orbit|shortcut|shortcut-top)  [--t0=0.3] [--speed=22] [--boomAt=3] [--shots=2,5,8 --shotPrefix=scratch/w --exitAfter=10]
+//                  (views: chase|top|orbit|shortcut|shortcut-top)  [--tod=day|sunset|dawn|overcast|night] [--t0=0.3] [--speed=22] [--boomAt=3] [--shots=2,5,8 --shotPrefix=scratch/w --exitAfter=10]
 // Slow cinematic flyover along the track path; after --boomAt seconds the nearest explosive prop ahead of the camera
 // detonates (chain reaction + shockwave test). Logs prop / debris counts.
 // run(ctx, args) is called with a fresh scene context ({scene, physics, fx, debris, audio, camera, cameraRig, renderer, input, net, session, replicator, game}).
@@ -31,10 +31,11 @@ export async function run(ctx, args) {
   let t = t0;
 
   if (args.track === 'stadium' || args.track === 'stadium-water') {
-    stadium = await buildStuntStadium(ctx, { seed: 1, variant: args.track === 'stadium-water' ? 'water' : undefined });
+    stadium = await buildStuntStadium(ctx, { seed: 1, timeOfDay: args.tod ? String(args.tod) : 'day', variant: args.track === 'stadium-water' ? 'water' : undefined });
     console.log('[world-dev] stadium built, ramp lip at z=' + stadium.rampTop.position.z.toFixed(1));
   } else {
-    const def = getTrackDef(args.track || 'downtown');
+    const def0 = getTrackDef(args.track || 'downtown');
+    const def = args.tod ? { ...def0, timeOfDay: String(args.tod) } : def0;
     const t1 = performance.now();
     track = await buildTrack(def, ctx);
     console.log(`[world-dev] track ${def.id} built in ${(performance.now() - t1).toFixed(0)} ms: length=${track.path.length.toFixed(0)}m props=${track.props.props.length} propTypes=${track.props.drawCalls} spawns=${track.spawnPoints.length} cps=${track.checkpoints.length}`);

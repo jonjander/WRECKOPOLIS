@@ -223,6 +223,9 @@ class Track {
         if (flick > 0) flick -= dt; else if (Math.random() < dt * 0.15) flick = 0.12;
         M.sign.emissiveIntensity = flick > 0 ? 0.35 : 0.85 + 0.15 * Math.sin(tt * 2.4);
         M.banner.emissiveIntensity = 0.22 + 0.06 * Math.sin(tt * 3.1);
+        // water drift + bouncing crowds (shared cached textures, offset only)
+        const w = M.water.map; if (w) { w.offset.x = (tt * 0.012) % 1; w.offset.y = (tt * 0.007) % 1; }
+        const c = M.crowd.map; if (c) c.offset.y = (Math.floor(tt * 5) % 2) * 0.012;
       }); }
     this.staticBody = physics.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     this.bodies.push(this.staticBody);

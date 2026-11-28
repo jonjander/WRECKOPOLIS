@@ -292,6 +292,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
   group.updateMatrixWorld(true);
 
   const rampDir = V(0, Math.sin(Math.atan2(RAMP_H * (0.35 * 2 + 0.65), RAMP_LEN)), Math.cos(Math.atan2(RAMP_H * (0.35 * 2 + 0.65), RAMP_LEN))).normalize();
+  let animT = 0;
   const st = {
     group, environment, props,
     start: { position: V(0, TOWER_Y + 0.9, 8), quaternion: new THREE.Quaternion() },
@@ -303,7 +304,14 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     groundHeightAt(x, z) { if (Math.abs(x) <= hw && z >= -6 && z <= Z_LIP) return profile(z); if (inLake(x, z)) return -2.5; return 0; },
     bounds: { min: V(-400, -30, -200), max: V(400, 300, 900) },
     fixedUpdate(dt) { try { props.fixedUpdate(dt); } catch (e) { console.error(e); } },
-    update(dt, camera) { try { props.update(dt, camera); environment.update(dt, camera); } catch (e) { console.error('[stadium] update', e); } },
+    update(dt, camera) {
+      try {
+        animT += dt;
+        const w = materials.water.map; if (w) { w.offset.x = (animT * 0.012) % 1; w.offset.y = (animT * 0.007) % 1; }
+        const c = materials.crowd.map; if (c) c.offset.y = (Math.floor(animT * 5) % 2) * 0.012;
+        props.update(dt, camera); environment.update(dt, camera);
+      } catch (e) { console.error('[stadium] update', e); }
+    },
     dispose() {
       try { props.dispose(); } catch (e) { console.error(e); }
       try { physics.removeBody(staticBody); } catch {}
