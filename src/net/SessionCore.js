@@ -326,10 +326,15 @@ export class SessionCore {
     if (allowed.includes('race')) kinds.push('race');
     for (const k of allowed) if (kinds.length < n && !kinds.includes(k)) kinds.push(k);
     const weights = { race: 0.5, derby: 0.25, stunt: 0.25 };
-    const wsum = allowed.reduce((a, k) => a + weights[k], 0);
+    const poolSize = { race: cat.circuits.length, derby: cat.derbies.length, stunt: cat.stunts.length };
+    const count = (k) => kinds.filter((x) => x === k).length;
     while (kinds.length < n) {
-      let x = rng.next() * wsum, pick = allowed[0];
-      for (const k of allowed) { x -= weights[k]; if (x <= 0) { pick = k; break; } }
+      // variety first: prefer kinds that still have an unused track/stunt (no repeat of the same arena while others are fresh)
+      const fresh = allowed.filter((k) => count(k) < poolSize[k]);
+      const from = fresh.length ? fresh : allowed;
+      const wsum = from.reduce((a, k) => a + weights[k], 0);
+      let x = rng.next() * wsum, pick = from[0];
+      for (const k of from) { x -= weights[k]; if (x <= 0) { pick = k; break; } }
       kinds.push(pick);
     }
     const head = kinds[0], tail = rng.shuffle(kinds.slice(1));
