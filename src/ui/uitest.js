@@ -122,6 +122,23 @@ export async function runUiTest(ui) {
     await press('Escape'); await goto('QUIT TO MENU'); await press('Enter'); await wait(600); expect('main', 'quit to menu');
     ui.show('results'); await wait(900); await press('Enter'); await wait(400); expect('main', 'results -> menu (offline)');
     ui.show('podium'); await wait(1300); await press('Enter'); await wait(400); expect('main', 'podium -> menu (offline)');
+    // offline pause freezes the countdown and the session deadlines
+    {
+      ui.startQuick({ kind: 'race', trackId: 'docks', laps: 1, aiCount: 3, name: 'DOCKS' });
+      for (let i = 0; i < 60 && !(ui.screen === 'hud' && g.mode && !g.mode.started && g.mode.startAt); i++) await wait(50);
+      await press('Escape');
+      const cd1 = g.mode?.countdown?.(); const ph1 = g.session.state?.phase;
+      await wait(4500);
+      const cd2 = g.mode?.countdown?.(); const ph2 = g.session.state?.phase;
+      const ok = ui.screen === 'pause' && Math.abs((cd1 ?? 0) - (cd2 ?? 9)) < 0.4 && !g.mode?.started && ph2 !== 'running';
+      if (!ok) fails++;
+      console.log(`[uitest] ${ok ? 'ok  ' : 'FAIL'} pause freezes countdown: ${cd1?.toFixed?.(2)} -> ${cd2?.toFixed?.(2)} phase ${ph1} -> ${ph2} started=${g.mode?.started}`);
+      await press('Escape'); await wait(4500);
+      const go = !!g.mode?.started && g.session.state?.phase === 'running';
+      if (!go) fails++;
+      console.log(`[uitest] ${go ? 'ok  ' : 'FAIL'} countdown resumes -> GO (phase ${g.session.state?.phase})`);
+      await press('Escape'); await goto('QUIT TO MENU'); await press('Enter'); await wait(700); expect('main', 'quit after pause test');
+    }
     // pause / restart / quit in the other modes
     for (const q of [{ kind: 'stunt', stuntId: 'bowling', aiCount: 0, name: 'STRIKE KING' }, { kind: 'derby', trackId: 'scrapbowl', aiCount: 5, name: 'SCRAPBOWL' }]) {
       ui.startQuick(q); await wait(3500); expect('hud', q.kind + ' loaded');

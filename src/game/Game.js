@@ -109,13 +109,10 @@ export class Game {
     const was = this.paused;
     this.paused = !!p && !this.session.isOnline;
     try { this.audio.setPaused(!!p); } catch {}
-    if (this.paused && !was) this._pausedAt = performance.now();
-    else if (!this.paused && was && this._pausedAt) {
-      // offline: session deadlines are wall-clock (net.time) -> push them back by the time spent paused, so a long
-      // pause never times the event out or skips the countdown
-      const ms = performance.now() - this._pausedAt; this._pausedAt = null;
-      try { this._shiftDeadlines(ms); } catch (e) { console.error('[game] pause shift failed', e); }
-    }
+    // offline: session deadlines are wall-clock (net.time) -> update() pushes them back every frame while paused, so a
+    // long pause never times the event out, skips the countdown, or makes the HUD countdown run on
+    this._pausedAt = this.paused ? performance.now() : null;
+    void was;
   }
   _shiftDeadlines(ms) {
     const s = this.session.state;
@@ -267,6 +264,11 @@ export class Game {
     try { this.input.update(); } catch (e) { this._loopErr('input', e); }
     this.input.driveEnabled = !!this.ui.wantsGameInput;
     if (this.input.pressed('debug')) this.debug.toggleOverlay();
+    if (this.paused && this._pausedAt) {
+      const now = performance.now();
+      try { this._shiftDeadlines(now - this._pausedAt); } catch (e) { this._loopErr('pause shift', e); }
+      this._pausedAt = now;
+    }
     try { this.session.update(dt); } catch (e) { this._loopErr('session.update', e); }
     if (this.mode && this.ctx) { try { this._updateMode(dt, scaledDt); } catch (e) { this._loopErr('mode.update', e); } }
     try { this.audio.update(dt); } catch (e) { this._loopErr('audio.update', e); }
