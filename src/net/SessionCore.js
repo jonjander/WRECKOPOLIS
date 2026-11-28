@@ -655,6 +655,7 @@ export class SessionCore {
     if (!lid || lid === s.leaderId) { if (lid) this.net.setTimeMaster?.(lid); return; }
     const old = s.leaderId;
     s.leaderId = lid;
+    this._pubParts = null; // next publish from a (new) leader is always a full snapshot
     this.net.setTimeMaster?.(lid);
     if (lid === this.localId) {
       // instant takeover from our own copy: same phase, same deadlines, same event
@@ -671,7 +672,7 @@ export class SessionCore {
   _onPeerJoined(peerId) {
     if (!this.isOnline) return;
     this._sendHello(peerId);
-    if (this.isLeader && this.state) { this._dirty = true; this._lastPub = -1e15; }
+    if (this.isLeader && this.state) this._sendFull(peerId);
   }
 
   _onPeerLeft(peerId) {
@@ -756,6 +757,20 @@ export class SessionCore {
           this._adoptState(m.s, from);
           return;
         }
+        case 'delta': {
+          const cur = this.state;
+          if (!cur || this._computeLeader() !== from) return;
+          if (cur.id !== m.sid || (cur.v | 0) !== m.base || !m.top || !m.pl) {
+            if ((cur.v | 0) >= m.v && cur.id === m.sid && cur.leaderId === from) return; // old news
+            if (this.now() - this._lastSyncReq > 500) { this._lastSyncReq = this.now(); this.net.send(from, 'ses', { t: 'req', op: 'sync' }, { reliable: true }); }
+            return;
+          }
+          const ns = { ...cur, ...m.top, players: { ...cur.players, ...m.pl }, v: m.v };
+          for (const k of Object.keys(m.top)) if (m.top[k] === null && (k === 'event' || k === 'results' || k === 'deadline' || k === 'deadlineKind' || k === 'autoStartAt')) ns[k] = null;
+          if (Array.isArray(m.rm)) for (const id of m.rm) delete ns.players[id];
+          this._adoptState(ns, from);
+          return;
+        }
         case 'copy': { // a follower's copy of the session (answer to req copy) — leader merges
           if (!this.isLeader || !this.state || !m.s || !m.s.players) return;
           this._mergeCopy(m.s, from);
@@ -779,7 +794,7 @@ export class SessionCore {
     if (!this.isLeader) return;
     const p = s.players[from];
     switch (m.op) {
-      case 'sync': this.net.send(from, 'ses', { t: 'state', s }, { reliable: true }); return;
+      case 'sync': this._sendFull(from); return;
       case 'upd': {
         if (!p || !m.self) return;
         const x = m.self;
@@ -843,6 +858,7 @@ export class SessionCore {
     this._changed();
     this._lastPub = -1e15; // publish right away
     this._publish();
+    this._sendFull(from);
   }
 
   _mergeCopy(copy, from) {
@@ -942,6 +958,10 @@ export class SessionCore {
     this._emitChanged();
   }
 
+  /**
+   * Publish the state: a delta (changed top-level fields + changed player records) against the previous version when
+   * possible, the full snapshot otherwise. Followers that can't apply a delta (version gap) ask for a full sync.
+   */
   _publish() {
     const s = this.state; if (!s || !this.isLeader) return;
     this._dirty = false;
@@ -949,7 +969,29 @@ export class SessionCore {
     if (!this.isOnline) return;
     s.v = (s.v | 0) + 1;
     s.online = true;
+    const parts = { sid: s.id, v: s.v, top: {}, pl: {} };
+    for (const k of Object.keys(s)) if (k !== 'players' && k !== 'v') parts.top[k] = JSON.stringify(s[k]);
+    for (const id of Object.keys(s.players)) parts.pl[id] = JSON.stringify(s.players[id]);
+    const prev = this._pubParts;
+    this._pubParts = parts;
+    if (prev && prev.sid === s.id && prev.v === s.v - 1) {
+      const d = { t: 'delta', sid: s.id, base: prev.v, v: s.v, top: {}, pl: {}, rm: [] };
+      let n = 0;
+      for (const k of Object.keys(parts.top)) if (prev.top[k] !== parts.top[k]) { d.top[k] = s[k] === undefined ? null : s[k]; n++; }
+      for (const k of Object.keys(prev.top)) if (!(k in parts.top)) { d.top[k] = null; n++; }
+      for (const id of Object.keys(parts.pl)) if (prev.pl[id] !== parts.pl[id]) { d.pl[id] = s.players[id]; n++; }
+      for (const id of Object.keys(prev.pl)) if (!(id in parts.pl)) { d.rm.push(id); n++; }
+      this.net.broadcast('ses', d, { reliable: true });
+      return;
+    }
     this.net.broadcast('ses', { t: 'state', s }, { reliable: true });
+  }
+
+  /** Full snapshot to one peer (new peer / resync). */
+  _sendFull(to) {
+    const s = this.state; if (!s || !this.isLeader || !this.isOnline) return;
+    if (this._dirty) this._publish(); // make sure the snapshot and the delta chain line up
+    this.net.send(to, 'ses', { t: 'state', s }, { reliable: true });
   }
 
   _emitChanged() {

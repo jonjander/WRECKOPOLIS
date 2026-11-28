@@ -279,6 +279,20 @@ const tests = [
     assert(chats.length === 1 && chats[0].name === 'A' && chats[0].text === 'hello there', 'chat');
   }],
 
+  ['20 players: join, tournament start, state bandwidth stays sane', async () => {
+    const { w, peers } = await lobbyOf(20, { loss: 0.02, jitter: 20 });
+    for (const p of peers) assert(p.s && Object.values(p.s.players).filter((x) => !x.isAI).length === 20, p.id + ' sees 20 humans');
+    assert(Object.values(peers[0].s.players).filter((x) => x.isAI).length === 0, 'no room for AI');
+    const b0 = w.net.bytes;
+    peers[0].session.startTournament();
+    w.run(10000);
+    for (const p of peers) assert(p.s.phase === 'running' || p.s.phase === 'countdown', p.id + ' phase ' + p.s.phase);
+    const kbPerSec = (w.net.bytes - b0) / 10 / 1024;
+    const perPeerKbps = kbPerSec * 1024 * 8 / 1000 / 20;
+    assert(perPeerKbps < 250, 'per-peer upload for session+heartbeats ' + perPeerKbps.toFixed(0) + ' kbps');
+    console.log('       (20-peer mesh, session + heartbeats: ' + perPeerKbps.toFixed(0) + ' kbps upload per peer)');
+  }],
+
   ['offline path unchanged (single player, quick race)', async () => {
     const w = new World();
     const P = w.add('X', 'solo', 'Solo');

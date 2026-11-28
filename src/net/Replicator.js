@@ -120,7 +120,8 @@ export class Replicator {
   fixedUpdate(dt) {
     try {
       const now = this._now();
-      if (this.net.inRoom) {
+      const online = this.net.inRoom && this.session && this.session.isOnline !== false; // attract/demo sessions never send
+      if (online) {
         this._acc += dt;
         if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(now); }
       }
@@ -130,7 +131,7 @@ export class Replicator {
         const t = this._sample(e, now - delay);
         if (t) e.car.applyNetTarget(t);
       }
-      if (this._log && now - this._logAt > 3000) { this._logAt = now; this._debugLog(now); }
+      if (this._log && online && now - this._logAt > 3000) { this._logAt = now; this._debugLog(now); }
       if (now - (this._aiCheckAt || 0) > 1000) { this._aiCheckAt = now; this._fallbackAI(); }
     } catch (e) { console.error('[rep] fixedUpdate failed', e); }
   }
@@ -165,7 +166,7 @@ export class Replicator {
 
   _onSnap(data, from) {
     try {
-      if (!(data instanceof Uint8Array)) return;
+      if (!(data instanceof Uint8Array) || (this.session && this.session.isOnline === false)) return;
       const arr = this._now();
       const { t, cars } = decodeSnapshots(data);
       this._rx++;

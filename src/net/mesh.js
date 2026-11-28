@@ -216,7 +216,7 @@ export class NetCore {
     if (res.drop) return;
     peer.lastHeard = now;
     if (!peer.connected) {
-      peer.connected = true; peer.everConnected = true; peer.disconnectedAt = 0;
+      peer.connected = true; peer.everConnected = true; peer.disconnectedAt = 0; peer.lastJoinAt = now;
       this._updatePublic(peer, now);
       this.emit('net:peer-joined', { peerId: peer.id });
     } else if (res.resetOut || (res.resetIn && peer._established)) {
@@ -405,7 +405,9 @@ export class NetCore {
         if (!mentioned && age > (p.everConnected ? 60000 : 15000)) { this._peers.delete(p.id); this.peers.delete(p.id); continue; }
       }
       if (p.link.overflow) { this.log('link overflow, restarting stream to', p.id); p.link.restartOut(); this.emit('net:peer-reset', { peerId: p.id }); }
-      if (now - p.lastPingAt >= (p.connected ? this.heartbeatMs : 1000)) {
+      // heartbeat: 4 Hz while idle; 1 Hz while other traffic flows (liveness comes from any packet)
+      const busy = p.connected && now - p.lastHeard < 100 && now - (p.lastJoinAt || 0) > 5000;
+      if (now - p.lastPingAt >= (!p.connected ? 1000 : busy ? 1000 : this.heartbeatMs)) {
         p.lastPingAt = now;
         this._queue(p, '~p', { t: now, n: this.name }, false);
       }
@@ -440,7 +442,11 @@ export class NetCore {
       n.push(p.id);
       for (const rr of p.routes.values()) if (rr.t.shareable && now - rr.lastHeard < this.routeLiveMs) a.push([p.id, rr.t.name, rr.addr, rr.via]);
     }
-    const g = { name: this.name, n, a };
+    // addresses are only needed to complete the mesh: send them when the neighbour set changes + every 5 s
+    const key = n.slice().sort().join(',');
+    const withAddrs = key !== this._lastGossipKey || now - (this._lastAddrGossip || 0) > 5000;
+    if (withAddrs) { this._lastGossipKey = key; this._lastAddrGossip = now; }
+    const g = withAddrs ? { name: this.name, n, a } : { n };
     if (this.extraGossip) { try { g.x = this.extraGossip(); } catch {} }
     return g;
   }

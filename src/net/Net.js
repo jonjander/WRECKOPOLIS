@@ -16,6 +16,7 @@
 //   net.stats()                        {peers, upKbps, downKbps, avgRtt}
 //   (extra) net.setAdvert({hostName, players, maxPlayers, phase, isLeader}) LAN beacon info (Session keeps it fresh)
 //   (extra) net.setTimeMaster(peerId)  whose clock net.time() follows (Session: the leader)
+// Test flags: --netNoLan (internet/WebRTC only), --netNoRtc (LAN/direct only), --netlog (log replication).
 //   (extra) net.setName(name), net.status, net.statusMessage, net.internetStatus, net.isConnected(id), net.connectedPeerIds()
 // Bus events: 'net:peer-joined' {peerId}, 'net:peer-left' {peerId, reason}, 'net:status' {status, message},
 //             'net:peer-reset' {peerId} (link state was rebuilt: re-sync app state), 'net:lan-rooms' {rooms}
@@ -23,18 +24,26 @@
 // Transports: LAN/direct UDP (udp.js), WebRTC via trystero (rtc.js). Mesh/routing/reliability/clock: mesh.js.
 import { settings } from '../core/settings.js';
 import { bus } from '../core/events.js';
-import { nodeRequire, PROTOCOL_VERSION, GAME_VERSION } from '../core/env.js';
+import { nodeRequire, PROTOCOL_VERSION, GAME_VERSION, args } from '../core/env.js';
 import { NetCore } from './mesh.js';
 import { UdpTransport, GAME_PORT } from './udp.js';
 import { RtcTransport } from './rtc.js';
 import { makeRoomCode, normalizeRoomCode, parseAddress } from './proto.js';
 
 const JOIN_TIMEOUT_MS = 12000;
+
+/** settings.js appends '-<instance>' on every launch with --instance; collapse repeats and bound the length. */
+function sanitizeId(id) {
+  if (typeof id !== 'string' || !id) return '';
+  const m = /^(.*?)((?:-\d+)+)$/.exec(id);
+  const out = m ? m[1] + '-' + m[2].split('-').pop() : id;
+  return out.replace(/[^\w\-]/g, '').slice(0, 40);
+}
 const LAN_ROOM_TTL_MS = 4000;
 
 export class Net {
   constructor() {
-    this.localId = settings.playerId || ('p' + Math.random().toString(36).slice(2, 10));
+    this.localId = sanitizeId(settings.playerId) || ('p' + Math.random().toString(36).slice(2, 10));
     this.name = settings.playerName || 'Player';
     this.core = new NetCore({
       localId: this.localId, name: this.name, protocol: PROTOCOL_VERSION,
@@ -65,8 +74,10 @@ export class Net {
   async start({ name } = {}) {
     if (name) this.setName(name);
     if (this._startP) return this._startP;
+    let a = {};
+    try { a = args() || {}; } catch {}
     this._startP = (async () => {
-      try {
+      if (!a.netNoLan) try {
         const dgram = nodeRequire ? nodeRequire('dgram') : null;
         const os = nodeRequire ? nodeRequire('os') : null;
         this.udp = new UdpTransport({
@@ -80,12 +91,13 @@ export class Net {
         if (ok) this.core.registerTransport(this.udp);
         else console.warn('[net] LAN unavailable:', this.udp.error);
       } catch (e) { this.lanStatus = 'error'; console.warn('[net] LAN start failed', e); }
-      try {
+      else this.lanStatus = 'off';
+      if (!a.netNoRtc) try {
         this.rtc = new RtcTransport({
           log: (...a) => console.warn(...a),
           onPacket: (bytes, addr) => this.core.receive(bytes, this.rtc, addr, 'rtc'),
           onPeer: (addr) => this.core.addProbe(this.rtc, addr, 'rtc', 30000),
-          onStatus: (state, text) => { this.internetStatus = state; this.internetMessage = text; this._refreshStatus(); },
+          onStatus: (state, text) => { this.internetStatus = state; this.internetMessage = text; console.log('[net] internet: ' + text); this._refreshStatus(); },
         });
         this.core.registerTransport(this.rtc);
       } catch (e) { console.warn('[net] rtc init failed', e); }
@@ -290,6 +302,7 @@ export class Net {
     this.status = status;
     this.statusMessage = message;
     this._lastStatusAt = Date.now();
+    if (message !== this._lastLogged) { this._lastLogged = message; console.log('[net] status ' + status + ': ' + message); }
     bus.emit('net:status', { status, message, internet: this.internetStatus, lan: this.lanStatus, roomCode: this.roomCode });
   }
 
