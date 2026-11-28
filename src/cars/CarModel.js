@@ -27,6 +27,11 @@ import { getStyle } from './styles.js';
 import { ATLAS, getLiveryTexture, releaseLiveryTexture, grilleTexture, plateTexture, flareTexture, crackTexture, louverTexture, glassTexture, seededRand } from './textures.js';
 import { createSeatedDriver, pickVariant, SEATED_HAND_POS, SEATED_HEAD_TOP } from '../ragdoll/character.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
+import { settings } from '../core/settings.js';
+import { args } from '../core/env.js';
+
+// default quality = the active render preset (Car.js does not pass one): low -> cheaper Standard paint (no clearcoat)
+function defaultQuality() { try { const a = args().quality; return (typeof a === 'string' && a) || settings.quality || 'high'; } catch { return 'high'; } }
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
 
@@ -464,7 +469,7 @@ function paintUV(geo) {
 
 // ------------------------------------------------------------------ CarModel
 export class CarModel {
-  constructor(spec, { color = '#d42a1e', number, decal, driverSeed, shirtColor, quality = 'high' } = {}) {
+  constructor(spec, { color = '#d42a1e', number, decal, driverSeed, shirtColor, quality = defaultQuality() } = {}) {
     this.spec = spec;
     const d = spec.dims;
     const T = getTemplate(spec), S = T.S;
