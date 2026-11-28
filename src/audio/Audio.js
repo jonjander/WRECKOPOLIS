@@ -46,7 +46,10 @@ export class SfxBank {
     const sr = this.ctx.sampleRate;
     const done = new Map();
     const t0 = performance.now();
-    for (const name of Object.keys(SFX)) {
+    const first = ['ui_move', 'ui_select', 'ui_back', 'countdown', 'go', 'thump', 'crunch_light', 'crunch_heavy', 'glass', 'land', 'explosion'];
+    const last = ['crowd_bed', 'crowd_cheer', 'crowd_groan', 'crowd_ooh'];
+    const order = [...first, ...Object.keys(SFX).filter((n) => !first.includes(n) && !last.includes(n)), ...last].filter((n) => SFX[n]);
+    for (const name of order) {
       if (this.cancelled) return;
       const def = SFX[name];
       if (done.has(def)) { this.buffers.set(name, done.get(def)); continue; }
@@ -389,6 +392,20 @@ export class AudioSystem {
     }
     const a = this._amb;
     if (active !== a.on) { a.on = active; a.g.gain.setTargetAtTime(active ? 0.06 : 0, now, 0.8); }
+    // stadium crowd bed for derby / stunt arenas
+    const kind = this.mode && this.mode.def ? this.mode.def.kind : null;
+    const wantCrowd = active && (kind === 'derby' || kind === 'stunt');
+    if (wantCrowd && !a.crowd && this.bank && this.bank.get('crowd_bed')) {
+      const buf = this.bank.get('crowd_bed')[0];
+      const g = this.ctx.createGain(); g.gain.value = 0; g.connect(this.buses.sfx);
+      const srcs = [0, buf.duration / 2].map((off) => { const s = this.ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.loopStart = 0.8; s.loopEnd = buf.duration - 0.8; s.connect(g); s.start(now, 0.8 + off); return s; });
+      g.gain.setTargetAtTime(0.45, now, 1.0);
+      a.crowd = { g, srcs };
+    } else if (!wantCrowd && a.crowd) {
+      const c = a.crowd; a.crowd = null;
+      c.g.gain.setTargetAtTime(0, now, 0.3);
+      for (const s of c.srcs) { try { s.stop(now + 1.5); } catch {} s.onended = () => { try { s.disconnect(); c.g.disconnect(); } catch {} }; }
+    }
     if (!active) return;
     a.next -= dt;
     if (a.next > 0) return;
@@ -538,6 +555,8 @@ export class AudioSystem {
       on('car:wrecked', (e) => {
         if (!e.car) return;
         this.play('crunch_heavy', { position: e.car.position, volume: 1 });
+        const kind = this.mode?.def?.kind;
+        if ((kind === 'derby' || kind === 'stunt') && e.car !== this.mode?.localCar) setTimeout(() => this.play('crowd_cheer', { volume: 0.55 }), 200);
         const local = this.mode?.localCar;
         if (local && e.car === local) { this.play('wrecked'); setTimeout(() => this.play('crowd_groan', { volume: 0.6 }), 400); }
       }),

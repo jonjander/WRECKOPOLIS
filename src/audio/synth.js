@@ -260,6 +260,24 @@ export const SFX = {
     thump(ctx, out, t, R, 1, rr(R, 55, 80), 0.18);
     chain(noise(ctx, t, 0.1, R), filt(ctx, 'bandpass', rr(R, 1200, 1900), 1.5), env(ctx, t, 0.5, 0.0005, 0.03), out);
   } },
+  // stadium murmur bed (looped twice, offset, by the ambience code): many babbling formant voices
+  crowd_bed: { dur: 8.0, variants: 1, gain: 0.5, fn(ctx, out, t, R) {
+    const vs = ['a', 'e', 'o', 'u', 'uh', 'aw', 'i'];
+    for (let i = 0; i < 26; i++) {
+      const male = R() < 0.6, base = male ? rr(R, 100, 160) : rr(R, 190, 280);
+      const st = t + rr(R, 0, 1.5), len = rr(R, 5.5, 7.8 - (st - t));
+      const f0 = [[0, base]], vowels = [[0, vs[Math.floor(R() * vs.length)]]], amp = [[0, 0]];
+      for (let tt = 0.2; tt < len; tt += rr(R, 0.12, 0.35)) {
+        f0.push([tt, base * rr(R, 0.85, 1.3)]); vowels.push([tt, vs[Math.floor(R() * vs.length)]]);
+        amp.push([tt, R() < 0.25 ? 0.01 : rr(R, 0.04, 0.09)]);
+      }
+      amp.push([len, 0]);
+      formantVoice(ctx, out, st, R, { dur: len, f0, vowels, amp, vib: rr(R, 3, 6), vibDepth: 0.01, breath: 0.4, rasp: 1.2, shift: male ? 1 : 1.15 });
+    }
+    const n = noise(ctx, t, 8, R);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.06, t + 1); g.gain.setValueAtTime(0.06, t + 7); g.gain.linearRampToValueAtTime(0, t + 8);
+    chain(n, filt(ctx, 'bandpass', 700, 0.5), g, out);
+  } },
   crowd_cheer: { dur: 3.8, variants: 2, gain: 0.7, fn(ctx, out, t, R) { crowd(ctx, out, t, R, 'cheer'); } },
   crowd_groan: { dur: 2.8, variants: 2, gain: 0.7, fn(ctx, out, t, R) { crowd(ctx, out, t, R, 'groan'); } },
   crowd_ooh: { dur: 2.4, variants: 2, gain: 0.7, fn(ctx, out, t, R) { crowd(ctx, out, t, R, 'ooh'); } },
