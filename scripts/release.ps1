@@ -29,9 +29,13 @@ Copy-Item (Join-Path $root 'release\Wreckopolis.exe') $app
 $exts = '*.mp3', '*.ogg', '*.wav', '*.m4a', '*.flac', '*.aac'
 $tracks = Get-ChildItem (Join-Path $root 'music') -File -Include $exts -Recurse
 foreach ($t in $tracks) { Copy-Item $t.FullName (Join-Path $app 'music') }
-# the same tracks next to the unpacked build, so release\win-unpacked\Wreckopolis.exe has music too
-New-Item -ItemType Directory -Force (Join-Path $root 'release\win-unpacked\music') | Out-Null
-foreach ($t in $tracks) { Copy-Item $t.FullName (Join-Path $root 'release\win-unpacked\music') -Force }
+# the same tracks next to release\Wreckopolis.exe and release\win-unpacked\Wreckopolis.exe, so running either directly has music
+# (the soundtrack is ALSO bundled inside the app via package.json build.extraResources -> resources\music, used as fallback)
+foreach ($d in 'release\music', 'release\win-unpacked\music') {
+  New-Item -ItemType Directory -Force (Join-Path $root $d) | Out-Null
+  foreach ($t in $tracks) { Copy-Item $t.FullName (Join-Path $root $d) -Force }
+}
+if ($tracks.Count -eq 0) { Write-Warning 'music/ has no tracks - the release will only have the procedural radio' }
 
 @"
 WRECKOPOLIS

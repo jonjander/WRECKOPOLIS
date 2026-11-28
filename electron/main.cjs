@@ -36,6 +36,28 @@ function parseArgs(argv) {
 }
 const args = parseArgs(process.argv.slice(1));
 
+// Automated test/debug runs (any test flag) are MUTED, OFF-SCREEN, never steal focus and never take the player's own
+// settings slot — the owner plays other things (or the game itself) while agents test. --visible opts out.
+const TEST_FLAGS = ['timeout', 'exitAfter', 'quick', 'dev', 'menuShot', 'uiTest', 'shot', 'shots', 'autodrive', 'host', 'join', 'autostart', 'audioTest'];
+const testMode = !args.visible && TEST_FLAGS.some((k) => args[k] !== undefined);
+if (testMode) {
+  app.commandLine.appendSwitch('mute-audio');
+  if (!args.instance) {
+    // own userData slot per concurrent test process (pid file of a dead process = free slot, so dirs get reused)
+    try {
+      for (let n = 1; n <= 24; n++) {
+        const dir = path.join(app.getPath('appData'), 'Wreckopolis', 'instance-test' + n), pidFile = path.join(dir, 'running.pid');
+        let alive = false;
+        try { const pid = parseInt(fs.readFileSync(pidFile, 'utf8'), 10); if (pid && pid !== process.pid) { process.kill(pid, 0); alive = true; } } catch {}
+        if (alive) continue;
+        fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(pidFile, String(process.pid));
+        args.instance = 'test' + n; break;
+      }
+      if (!args.instance) args.instance = 'test' + (process.pid % 10000);
+    } catch { args.instance = 'test' + (process.pid % 10000); }
+  }
+}
+
 // A second copy of the game started without --instance (double-click twice, LAN party on one PC) must not share the
 // first copy's userData: same playerId = same network identity (they'd fight over one slot) + locked caches.
 // -> it silently becomes its own instance with its own settings/identity.
@@ -88,7 +110,17 @@ function ensureMusicDir() {
         'Lagg dina mp3-filer i den har mappen sa spelas de slumpvis i spelet.\r\n');
     }
   } catch (e) { console.error('music dir error', e); }
+  // The official soundtrack is bundled inside the app (resources/music). If the user's music folder next to the exe
+  // has no tracks (e.g. the exe was copied on its own), play the bundled soundtrack instead.
+  if (!args.musicDir && !hasAudio(dir)) {
+    const bundled = path.join(process.resourcesPath || '', 'music');
+    if (app.isPackaged && hasAudio(bundled)) return bundled;
+  }
   return dir;
+}
+
+function hasAudio(dir) {
+  try { return fs.readdirSync(dir).some((f) => /\.(mp3|ogg|wav|m4a|flac|aac)$/i.test(f)); } catch { return false; }
 }
 
 let win = null;
@@ -111,16 +143,20 @@ function createWindow() {
   const w = args.width ? parseInt(args.width, 10) : Math.min(1600, display.workAreaSize.width);
   const h = args.height ? parseInt(args.height, 10) : Math.min(900, display.workAreaSize.height);
 
+  // test runs: park the window off-screen (left of all monitors), shown without activation, no taskbar entry
+  const offX = -(w + 400) - (args.x !== undefined ? Math.abs(parseInt(args.x, 10)) % 2000 : 0);
   win = new BrowserWindow({
     width: w,
     height: h,
-    x: args.x !== undefined ? parseInt(args.x, 10) : undefined,
-    y: args.y !== undefined ? parseInt(args.y, 10) : undefined,
+    x: testMode ? offX : (args.x !== undefined ? parseInt(args.x, 10) : undefined),
+    y: testMode ? 0 : (args.y !== undefined ? parseInt(args.y, 10) : undefined),
     backgroundColor: '#000000',
-    title: 'Wreckopolis',
+    title: testMode ? 'Wreckopolis (test)' : 'Wreckopolis',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
-    show: !args.hidden,
-    fullscreen: !!args.fullscreen,
+    show: testMode ? false : !args.hidden,
+    focusable: !testMode,
+    skipTaskbar: testMode,
+    fullscreen: testMode ? false : !!args.fullscreen,
     autoHideMenuBar: true,
     webPreferences: {
       nodeIntegration: true,
@@ -131,6 +167,7 @@ function createWindow() {
     },
   });
   Menu.setApplicationMenu(null);
+  if (testMode && !args.hidden) win.once('ready-to-show', () => { try { win.showInactive(); win.setPosition(offX, 0); } catch {} });
   win.loadFile(path.join(__dirname, '..', 'index.html'));
 
   win.webContents.on('console-message', (event, ...rest) => {
