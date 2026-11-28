@@ -56,7 +56,7 @@ function createLongJump(mode) {
       return { score, text: `${score.toFixed(1)} M`, sub: d > 120 ? 'POSTAGE PAID!' : d > 95 ? 'Special delivery!' : d > 60 ? 'Return to sender' : 'Insufficient postage', landing: landingOf(R), great: d > 100 };
     },
     aiAttempt(rng, skill) {
-      const d = clamp(72 + skill * 60 + rng.gauss() * 14, 30, 150);
+      const d = clamp(85 + skill * 55 + rng.gauss() * 12, 30, 158);
       return { score: Math.round(d * 10) / 10, s: d, lat: rng.gauss() * 8 };
     },
     update() {},
@@ -151,11 +151,11 @@ function createHighJump(mode) {
     },
     aiAttempt(rng, skill) {
       if (rng.next() > 0.45 + skill * 0.35) return { score: 0, s: S_BAR - rng.range(5, 25), lat: rng.gauss() * 6 };
-      const h = clamp(18 + skill * 28 + rng.gauss() * 6, 12.5, 52);
+      const h = clamp(14 + skill * 24 + rng.gauss() * 5, 12.5, 50);
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
-    aimTarget() { return { s: S_BAR, y: st.barH + 3.4 }; },
+    aimTarget() { return { s: S_BAR, y: st.barH + 3.4 + Math.random() * 14 }; },
     update() {
       const t = barBody.translation(), r = barBody.rotation();
       barMesh.position.set(t.x, t.y, t.z); barMesh.quaternion.set(r.x, r.y, r.z, r.w);
@@ -361,7 +361,7 @@ function createDarts(mode) {
 // ---------------------------------------------------------------------------- SLAM DUNK (hoops)
 function createHoops(mode) {
   const B = baseEvent(mode);
-  const S_H = 64, RIM_Y = 11, RIM_R = 4.2, BALLS = 22;
+  const S_H = 88, RIM_Y = 9, RIM_R = 4.5, BALLS = 24;
   const st = { dunk: false, dunkD: 0, minD: 1e9, rimHit: false };
   const center = mode.toWorld(S_H, 0, RIM_Y, new THREE.Vector3());
   const rim = new THREE.Mesh(B.D.add(new THREE.TorusGeometry(RIM_R, 0.22, 8, 40)), B.D.add(new THREE.MeshStandardMaterial({ color: 0xff6a00, roughness: 0.35, metalness: 0.5, emissive: 0x401800 })));
@@ -432,7 +432,7 @@ function createHoops(mode) {
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
-    aimTarget() { return { s: S_H + 0.6, y: RIM_Y + 0.25 }; },
+    aimTarget() { return { s: S_H + 0.4, y: RIM_Y + 0.6 }; },
     update() {},
     dispose() { B.disposeBase(); },
   };
@@ -473,10 +473,11 @@ function createSkipping(mode) {
       if (!inLake(R.pos)) return;
       const h = Math.hypot(R.vel.x, R.vel.z);
       const ang = Math.atan2(-R.vel.y, Math.max(0.01, h)) * 180 / Math.PI;
-      if (h > 11 && ang < 30) {
+      if (h > 9 && ang < 28) {
         st.skips++; st.lastSkipT = R.t;
-        const k = 0.8;
-        setAllVel(R.vel.x * k, Math.max(2.2, -R.vel.y * 0.55), R.vel.z * k);
+        const k = clamp(0.97 - ang * 0.013, 0.6, 0.93);
+        setAllVel(R.vel.x * k, Math.max(1.8, -R.vel.y * 0.5), R.vel.z * k);
+        if (ang < 9 && st.skips > 1) mode.flashSmall('BUTTER SMOOTH!');
         mode.ctx.fx?.splash?.(R.pos.clone(), 0.5);
         try { mode.ctx.audio.play('splash', { position: R.pos, volume: 0.7 }); } catch {}
         mode.flashSmall(st.skips === 1 ? 'SKIP!' : `SKIP x${st.skips}!`);

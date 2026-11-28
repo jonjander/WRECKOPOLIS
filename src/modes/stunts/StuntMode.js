@@ -207,7 +207,8 @@ export class StuntMode extends Mode {
       if (tgt) {
         const f = this.frameOf(car.position);
         const ang = this._solveAngle(f.s + 0.6, car.position.y + 2.1, speed, tgt.s, tgt.y);
-        if (ang !== null) this.aimAngle = THREE.MathUtils.clamp(ang + (Math.random() - 0.5) * 2.5, this.stunt.aim.min, this.stunt.aim.max);
+        const sloppy = Math.random() < 0.3 ? 5 : 2.5;
+        if (ang !== null) this.aimAngle = THREE.MathUtils.clamp(ang + (Math.random() - 0.5) * sloppy, this.stunt.aim.min, this.stunt.aim.max);
       }
     }
     const a = THREE.MathUtils.degToRad(this.aimAngle);
