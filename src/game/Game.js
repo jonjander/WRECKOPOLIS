@@ -187,6 +187,8 @@ export class Game {
       // Never get stuck: report loaded + finished so the session can move on.
       this.session.reportLoaded();
       this.session.reportResult({ playerId: this.net.localId, rank: 99, dnf: true });
+      // offline nobody else can finish the event -> skip it (DNF) instead of sitting on the loading screen until the hard limit
+      if (!this.session.isOnline && token === this.loadingToken) setTimeout(() => { if (token === this.loadingToken && !this.mode) this.session.reportFinished(); }, 1500);
     }
   }
 

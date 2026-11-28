@@ -213,6 +213,10 @@ export class QuickRaceScreen extends Screen {
     step();
   }
   go() {
+    // double-trigger guard (Enter + click, key repeat): one start per screen visit; online retry allowed after 2 s
+    const now = performance.now();
+    if (this._wentAt && now - this._wentAt < (this.online ? 2000 : 1e9)) return;
+    this._wentAt = now;
     const s = this.s;
     const name = s.kind === 'stunt' ? stuntName(s.stuntId) : trackName(s.trackId);
     const opts = { kind: s.kind, trackId: s.kind === 'stunt' ? undefined : s.trackId, stuntId: s.kind === 'stunt' ? s.stuntId : undefined, laps: s.kind === 'race' ? s.laps : undefined, aiCount: s.kind === 'stunt' ? 0 : s.aiCount, name };
@@ -293,6 +297,8 @@ export class CupScreen extends Screen {
     this.menu?.refresh();
   }
   go() {
+    if (this._went) return; // double-trigger guard
+    this._went = true;
     const s = this.s;
     this.ui.lastCup = { events: s.events, aiCount: s.aiCount, laps: s.laps, mix: s.mix };
     this.ui.lastQuick = null;
