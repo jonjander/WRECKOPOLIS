@@ -1074,7 +1074,8 @@ export class Car {
     // curve: ~6% at a 10 m/s smack, ~20% at 20 m/s, ~60% for a 150 km/h head-on into concrete (mid durability)
     const e = Math.max(0, sev - dead) / 30;
     const scale = this.ctx.damageScale ?? 1;
-    const dmg = hard * Math.pow(e, 1.4) * 0.5 / T.durability * scale * (fromBelow ? 0.35 : 1) * mul;
+    let dmg = hard * Math.pow(e, 1.4) * 0.5 / T.durability * scale * (fromBelow ? 0.35 : 1) * mul;
+    if (DZ && mul !== 1 && dmg > DZ.hitCap) dmg = DZ.hitCap;
     if (otherCar) {
       this.lastAttacker = otherCar; this._lastAttackerT = this._time;
       // nitro reward for damage dealt (estimated from the other car's Δv)
@@ -1088,7 +1089,7 @@ export class Car {
     if (!fromBelow && (otherCar || kind === 'prop') && dvMag > 5) this._crashKick(pointW, dv, dvMag);
     if (dmg > 0.004) {
       const inf = this._dmgInfoObj; inf.dv = dvMag; inf.v = pre.length(); inf.atk = 0; inf.mat = material; inf.up = upness; inf.fb = fromBelow;
-      inf.sev = sev; inf.mul = mul; inf.k = spdK; inf.s = this._preSpeed(); inf.so = otherCar ? otherCar._preSpeed?.() ?? 0 : 0;
+      inf.pk = kind === 'prop' ? (ud.ref?.kind || '') : ''; inf.sev = sev; inf.mul = mul; inf.k = spdK; inf.s = this._preSpeed(); inf.so = otherCar ? otherCar._preSpeed?.() ?? 0 : 0;
       this._dmgInfo = inf;
       this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18), false, kind);
       // signature move: brutal frontal stop -> driver through the windshield

@@ -100,12 +100,13 @@ export const DERBY = {
   handRearLat: 0.6,              // handbrake: rear lateral grip × this (race 0.85)
   launchSlip: 0.12,              // steering at low speed: front driven wheels may slip at most this ratio (FWD/AWD launch understeer)
   // ---- car-car damage
-  carDmgMul: 2.2,                // car-car impact damage × this
+  carDmgMul: 1.9,                // car-car impact damage × this
   carDeadZone: 1.5,              // m/s of Δv forgiven (race 3)
   speedDiffFull: 10,             // m/s (36 km/h) of pre-impact speed difference for the full speed multiplier (owner: faster car wins)
   fastTakes: 0.6,                // faster car takes × (1 - fastTakes·k), k = clamp(Δspeed / speedDiffFull, 0..1)  -> ×0.4 at full
   slowTakes: 1.0,                // slower / parked car takes × (1 + slowTakes·k)                                    -> ×2.0 at full
   zoneMul: { front: 0.75, rear: 1.15, left: 1.25, right: 1.25 }, // "hit them with your front": noses are reinforced
+  hitCap: 0.55,                  // one car-car / wall impact never takes more than this (no one-shot wreck from full health)
   // ---- walls
   wallDmgMul: 1.3,               // static (concrete wall) + arena tire-barrier hits × this, severity = approach speed into the wall
   wallApproachCap: 1.8,          // approach-speed severity is capped at this × the measured Δv

@@ -1,6 +1,9 @@
 // Demolition derby in an arena (default 'scrapbowl'). Owned by MODES agent.
 // 3:00 limit. Wrecked (or ejected) = out -> spectate. Last car standing wins, otherwise most points:
 //   points = damage dealt x1000 + takedowns x500 + survival seconds x5 + trick score / 10
+// FIX-DERBY: sets ctx.derby (derby physics in src/vehicle/tuning.js DERBY: walls hurt, faster car wins car-car hits,
+// eager low-speed turning). Test flags: --derbyTime=<s>, --stats / --derbyLog (damage report "[derby] ..."),
+// --derbyTest=wall|ram|hits|ramps (scripted measurements, see DerbyTest), --derbyOld (old physics, A/B).
 import * as THREE from 'three';
 import { Mode, quip } from './Mode.js';
 import { buildTrack } from '../world/Track.js';
@@ -11,7 +14,7 @@ import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { args } from '../core/env.js';
 
-const DERBY_DAMAGE_SCALE = 1.0, DERBY_DAMAGE_END = 1.8, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
+const DERBY_DAMAGE_SCALE = 1.0, DERBY_DAMAGE_END = 1.6, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
 /** --stats / --derbyLog: damage bookkeeping for tuning (wall hits, car-car hits attacker vs victim, knock-outs, final health). */
@@ -23,6 +26,7 @@ class DerbyLog {
     this.carHits = [];         // {vic, atk, dv, closing}
     this.walls = [];           // {name, v, dv, dmg}
     this.kos = [];
+    this.propKinds = {};
     this._pendingWall = new Map();
     this.subs = [
       bus.on('car:damage', (e) => { try { this._onDmg(e); } catch (err) { console.error('[derby] log', err); } }),
@@ -50,6 +54,7 @@ class DerbyLog {
     const p = this._p(e.car);
     const k = e.kind || 'other';
     p.taken[k] = (p.taken[k] || 0) + e.amount; p.n[k] = (p.n[k] || 0) + 1;
+    if (k === 'prop') { const pk = e.info?.pk || '?'; this.propKinds[pk] = (this.propKinds[pk] || 0) + e.amount; }
     if (k === 'static') {
       const w = this.walls.length ? this.walls[this.walls.length - 1] : null;
       if (w && w.id === e.car.id && m.elapsed - w.t < 0.05) { w.dmg += e.amount; w.dv = e.info?.dv ?? w.dv; w.v = (e.info?.v ?? 0) * 3.6; }
@@ -86,7 +91,7 @@ class DerbyLog {
     for (const p of this.per.values()) for (const [k, v] of Object.entries(p.taken)) tot[k] = (tot[k] || 0) + v;
     console.log(`[derby] REPORT ${tag} t=${m.elapsed.toFixed(1)} alive=${alive.length}/${cars.length} firstKO=${this.kos.length ? this.kos[0].t.toFixed(1) + 's' : '--'} KOs=${this.kos.map((k) => k.t.toFixed(0) + 's ' + k.name + ' ' + k.why).join(', ')}`);
     console.log(`[derby] health (0=out): ${hs.map((h) => (h * 100).toFixed(0)).join(' ')}  aliveMean=${alive.length ? (alive.reduce((s, c) => s + c.health, 0) / alive.length * 100).toFixed(0) : '-'}%`);
-    console.log(`[derby] dmg taken by kind: ${Object.entries(tot).map(([k, v]) => `${k}=${(v * 100).toFixed(0)}%`).join(' ')}`);
+    console.log(`[derby] dmg taken by kind: ${Object.entries(tot).map(([k, v]) => `${k}=${(v * 100).toFixed(0)}%`).join(' ')}  props: ${Object.entries(this.propKinds).map(([k, v]) => `${k}=${(v * 100).toFixed(0)}%`).join(' ')}`);
     const big = this.carHits.filter((h) => h.vd > 0.03);
     const avg = (arr, f) => (arr.length ? arr.reduce((s, x) => s + f(x), 0) / arr.length : 0);
     console.log(`[derby] car hits: ${this.carHits.length} total, ${big.length} with victim >3%: victim avg ${(avg(big, (h) => h.vd) * 100).toFixed(1)}% max ${(Math.max(0, ...big.map((h) => h.vd)) * 100).toFixed(1)}%, attacker avg ${(avg(big, (h) => h.ad) * 100).toFixed(1)}%; victim zones ${['front', 'rear', 'left', 'right'].map((z) => z[0] + '=' + big.filter((h) => h.vz === z).length).join(' ')}`);
@@ -216,8 +221,8 @@ class DerbyTest {
     else if (s.hit === 'rear') vy = al;
     else if (s.hit === 'glance') { vy = al + Math.PI * 0.82; vx = gx + dz * 1.2; vz = gz - dx * 1.2; } // offset nose-to-nose-ish
     if (s.hit === 'headon') { vy = al + Math.PI; vx = gx + dx * 22; vz = gz + dz * 22; }
+    this._place(me, sx, sz, al, false); // (attacker first: it may still be parked on the victim's spot)
     this._place(vic, vx, vz, vy, !!s.keep);
-    this._place(me, sx, sz, al, false);
     this.h0 = { me: 1, vic: vic.health };
     return true;
   }
