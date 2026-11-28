@@ -396,6 +396,9 @@ export const CSS = `
 .wk-spec .a { background: var(--r); font-family: var(--ft); font-size: 1rem; }
 .wk-spec .n { background: rgba(255,255,255,.95); color: var(--ink); font-family: var(--ft); font-size: 1.6rem; gap:.6rem; }
 .wk-spec .n .chip { width: .7rem; height: 1.5rem; display:inline-block; }
+.wk-spec { position:absolute; }
+.wk-spec > .wk-spec-note { position:absolute; left:50%; bottom: 100%; margin-bottom:.5rem; transform: translateX(-50%) skewX(-12deg); white-space:nowrap; background: var(--ink); color: var(--y); font-family: var(--ft); font-size: .95rem; padding: .15rem .8rem; }
+.wk-spec > .wk-spec-note.wk-hide { display:none; }
 .wk-spec .k { background: var(--y); color: var(--ink); font-family: var(--ft); font-size: 1.2rem; cursor:pointer; pointer-events:auto; }
 .wk-tv { position:relative; display:flex; align-items:stretch; transform: skewX(-12deg); box-shadow: .3rem .3rem 0 rgba(21,18,31,.6); }
 .wk-tv .dot { background: var(--r); color:#fff; font-family: var(--ft); font-size: 1rem; padding: .15rem .6rem; display:flex; align-items:center; gap:.4rem; }

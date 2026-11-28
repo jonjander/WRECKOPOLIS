@@ -103,6 +103,9 @@ export class Hud {
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
     this.specChip = this.spec.querySelector('.chip'); this.specNm = this.spec.querySelector('.nm');
+    // late joiners watch the running event: say clearly that they're in from the next one
+    this.specNote = h('div', 'wk-spec-note wk-hide', '<span>JOINED MID-EVENT · YOU RACE FROM THE NEXT EVENT</span>');
+    this.spec.appendChild(this.specNote);
     this.spec.querySelector('.k').onclick = (e) => { const r = this.game.cameraRig; const x = e.offsetX / e.currentTarget.offsetWidth; if (x < 0.5) r?.spectatePrev?.(); else r?.spectateNext?.(); };
     // center stuff
     this.msgBox = h('div', 'wk-msgs');
@@ -222,6 +225,7 @@ export class Hud {
 
     // --- spectator
     toggleCls(this.spec, 'wk-hide', !spectating);
+    toggleCls(this.specNote, 'wk-hide', !(spectating && g.session?.isOnline && g.session?.localPlayer?.spectator));
     toggleCls(this.tv, 'wk-hide', !spectating || kind === 'stunt');
     if (spectating) {
       const tgt = rig && rig.spectateTarget;
