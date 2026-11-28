@@ -94,9 +94,9 @@ const STYLE = [
   { name: 'mullet',   pants: '#3d5f9e', shoes: '#f4f4f4', sole: '#e0302a', hair: '#6b3d1c' },
   { name: 'helmet',   pants: null,      shoes: '#222222', sole: '#222222', hair: null, helmet: '#f5f5f0', stripe: '#e8261c', gloves: '#1a1a1a' },
   { name: 'dudette',  pants: '#e84a9a', shoes: '#ffffff', sole: '#28b8e8', hair: '#f3cd52' },
-  { name: 'baldy',    pants: '#7a6a48', shoes: '#4a2c18', sole: '#2a1a10', hair: '#3a2414', band: '#e8261c' },
+  { name: 'baldy',    pants: '#c9a868', shoes: '#4a2c18', sole: '#2a1a10', hair: '#3a2414', band: '#e8261c' },
   { name: 'capper',   pants: '#2f4a7a', shoes: '#f4f4f4', sole: '#20a040', hair: '#2a1a10', cap: '#1fb04a' },
-  { name: 'punk',     pants: '#1e1e22', shoes: '#151515', sole: '#e0e0e0', hair: '#38e030' },
+  { name: 'punk',     pants: '#c4202e', shoes: '#151515', sole: '#e0e0e0', hair: '#38e030' },
 ];
 
 // ---------------------------------------------------------------- parts
@@ -173,8 +173,8 @@ function buildHead(style, skin, shirtHex) {
     }
     case 'baldy': {
       eyes();
-      mesh(geo('band', () => { const g = new THREE.CylinderGeometry(0.152, 0.152, 0.045, 10, 1, true); return g; }), mat('band:' + style.band, { color: style.band, side: THREE.DoubleSide, flatShading: true }), head, 0, 0.235, 0);
-      mesh(geo('bandTail', () => new THREE.BoxGeometry(0.03, 0.12, 0.012)), colorMat(style.band), head, 0.03, 0.17, -0.155, 0.2, 0, 0.3);
+      mesh(geo('band', () => { const g = new THREE.CylinderGeometry(0.152, 0.152, 0.045, 10, 1, true); return g; }), mat('band:' + style.band, { color: style.band, side: THREE.DoubleSide, flatShading: true }), head, 0, 0.262, 0);
+      mesh(geo('bandTail', () => new THREE.BoxGeometry(0.03, 0.12, 0.012)), colorMat(style.band), head, 0.03, 0.2, -0.155, 0.2, 0, 0.3);
       mesh(geo('bigStache', () => taperBox(0.17, 0.045, 0.04, 0.6, 1, true)), hairM, head, 0, 0.11, 0.145);
       mesh(geo('stubbleSides', () => new THREE.BoxGeometry(0.29, 0.05, 0.14)), hairM, head, 0, 0.17, -0.04);
       break;

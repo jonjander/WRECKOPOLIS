@@ -107,7 +107,8 @@ export async function run(ctx, args) {
   const look = new THREE.Vector3();
   let t = 0;
   ctx.cameraRig?.setOverride?.((cam) => {
-    if (camMode === 'close') { cam.position.set(0.6, 1.5, 0.2); look.set(0, 1.0, -5); }
+    if (camMode === 'face') { cam.position.set(0, 1.62, -1.6); look.set(0, 1.45, -4); }
+    else if (camMode === 'close') { cam.position.set(0.6, 1.5, 0.2); look.set(0, 1.0, -5); }
     else if (camMode === 'seat') { cam.position.set(1.2, 1.9, -4.2); look.set(0, 0.9, -7.5); }
     else if (camMode === 'follow' && ragdolls.length) {
       const r = ragdolls[ragdolls.length - 1].position;
