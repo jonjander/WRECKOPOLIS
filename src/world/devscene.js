@@ -92,7 +92,12 @@ export async function run(ctx, args) {
   if (track) {
     const S = track.path;
     const booms = track.props.props.filter((p) => p.type.explosive);
-    if (booms.length && args.t0 === undefined) {
+    if (booms.length && args.boomTarget === 'densest') {
+      // the explosive with the most explosive neighbours within 4 m (barrel walls / pyramids)
+      let best = -1;
+      for (const b of booms) { let c = 0; for (const o of booms) if ((o.x - b.x) ** 2 + (o.z - b.z) ** 2 < 16) c++; if (c > best) { best = c; target = b; } }
+      console.log(`[world-dev] densest explosive cluster: ${best} at ${target.x.toFixed(0)},${target.z.toFixed(0)}`);
+    } else if (booms.length && args.t0 === undefined) {
       // start the camera ~45 m before the first explosive cluster
       const b = booms[Math.floor(booms.length / 3)];
       const cl = S.getClosest(new THREE.Vector3(b.x, b.y, b.z));
