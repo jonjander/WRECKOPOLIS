@@ -377,6 +377,9 @@ export const CSS = `
 .wk-tricks .names { font-family: var(--ft); font-size: 1.55rem; color:#fff; text-shadow: .08em .08em 0 var(--ink); max-width: 60rem; text-align:center; line-height:1.15; }
 .wk-tricks .names span { display:inline-block; animation: wkSlideR .2s cubic-bezier(.2,1.3,.4,1) both; }
 .wk-tricks .names span.new { color: var(--y); }
+.wk-tricks .names { overflow:hidden; max-height: 3.7rem; padding: 0 1rem; }
+.wk-tricks .names em { font-style:normal; color: var(--c); font-size:.85em; }
+.wk-tricks .names .more { opacity:.7; }
 .wk-tricks .pts { font-family: var(--ft); font-size: 2.6rem; color: var(--y); text-shadow: .05em .05em 0 var(--r), .1em .1em 0 var(--ink); transform: skewX(-10deg); }
 .wk-tricks .pts em { font-style:normal; color: var(--c); margin-left:.5rem; }
 .wk-tricks .total { font-family: var(--ft); font-size: 3.4rem; color: var(--g); text-shadow: .05em .05em 0 var(--m), .1em .1em 0 var(--ink); animation: wkPop .45s cubic-bezier(.2,1.4,.4,1) both; transform: skewX(-10deg); }

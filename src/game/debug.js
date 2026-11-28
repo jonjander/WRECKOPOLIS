@@ -116,6 +116,7 @@ export class DebugTools {
         const r = await g.hostGame();
         console.log('[net] ROOM ' + (r && r.roomCode));
         g.ui.show('lobby');
+        if (a.autoloop) bus.on('session:lobby', () => { if (g.session.isLeader) setTimeout(() => { if (g.session.isLeader && g.session.state?.phase === 'lobby') g.startTournament(); }, parseFloat(a.autostart || 5) * 1000); });
         if (a.autostart) {
           setTimeout(() => {
             const ev = String(a.autoevent || 'race:downtown');

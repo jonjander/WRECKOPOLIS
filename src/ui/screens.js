@@ -588,7 +588,10 @@ export class LobbyScreen extends Screen {
     const st = this.state();
     const at = st?.autoStartAt ?? null;
     let txt = '';
-    if (at && this.game.net?.time) { const s = Math.ceil((at - this.game.net.time()) / 1000); if (s > 0) txt = `EVERYONE IS READY! AUTO-START IN ${s}…`; }
+    if (at && this.game.net?.time) {
+      const s = Math.ceil((at - this.game.net.time()) / 1000);
+      if (s > 0) txt = st.autoStartKind === 'others' ? (this.game.session.isLeader ? `EVERYONE ELSE IS READY — AUTO-START IN ${s}… (OR HIT START)` : `WAITING FOR THE LEADER — AUTO-START IN ${s}…`) : `EVERYONE IS READY! AUTO-START IN ${s}…`;
+    }
     else if (this.fake) txt = 'WAITING FOR THE LEADER TO START…';
     else if (!this.game.session.isLeader) txt = 'WAITING FOR THE LEADER TO START…';
     setText(this.auto, txt);

@@ -22,7 +22,7 @@ import { SCREENS } from './screens.js';
 import { TAGLINES, pick, ordinal, escapeHtml } from './data.js';
 import { args } from '../core/env.js';
 import { settings } from '../core/settings.js';
-import { runUiTest } from './uitest.js';
+import { runUiTest, runMpUiTest } from './uitest.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
 const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
@@ -89,7 +89,7 @@ export class UI {
     subs.on('session:changed', ({ state } = {}) => {
       if (state?.phase === 'podium' && (this.screen === 'results' || this.screen === 'hud')) this.show('podium', { standings: state.standings });
     });
-    try { if (args().uiTest) runUiTest(this); } catch (e) { console.error(e); }
+    try { if (args().uiTest) runUiTest(this); else if (args().uiMp) runMpUiTest(this, String(args().uiMp)); } catch (e) { console.error(e); }
   }
 
   get rem() { return this._rem || 16; }

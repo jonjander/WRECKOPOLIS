@@ -12,6 +12,48 @@ async function key(code, hold = 70) {
   await wait(110);
 }
 
+/**
+ * Multiplayer UI-path test: electron . --uiMp=host|join [--instance=N --name=X]
+ * host: MAIN -> MULTIPLAYER -> HOST GAME -> lobby -> READY.  join: MAIN -> MULTIPLAYER -> wait for a LAN room ->
+ * JOIN LAN GAME -> lobby -> READY. When every human is ready the session auto-starts the tournament (5 s).
+ * After each tournament the lobby comes back and everyone re-readies (tests the second tournament path).
+ */
+export async function runMpUiTest(ui, role) {
+  const g = ui.game;
+  const log = (m) => console.log('[mpui] ' + m);
+  const goto = async (label) => {
+    for (let i = 0; i < 14; i++) { if (ui.cur?.menu?.current?.label === label) return true; await key('ArrowDown'); }
+    log('FAIL could not focus ' + label + ' on ' + ui.screen); return false;
+  };
+  try {
+    await wait(1800);
+    if (ui.screen !== 'main') log('WARN boot screen=' + ui.screen);
+    await goto('MULTIPLAYER'); await key('Enter'); await wait(300);
+    log('screen ' + ui.screen);
+    if (role === 'host') {
+      await goto('HOST GAME'); await key('Enter');
+    } else {
+      for (let i = 0; i < 60 && !(ui.cur?.rooms?.length); i++) await wait(500);
+      log('lan rooms: ' + (ui.cur?.rooms || []).map((r) => r.hostName + '@' + r.address + ' ' + r.phase).join(', '));
+      await goto('JOIN LAN GAME'); await key('Enter');
+    }
+    for (let i = 0; i < 40 && ui.screen !== 'lobby'; i++) await wait(250);
+    log('in lobby? screen=' + ui.screen + ' leader=' + g.session.isLeader + ' room=' + g.net.roomCode);
+    let rounds = 0;
+    const readyUp = async () => {
+      await wait(1500 + Math.random() * 800);
+      if (ui.screen !== 'lobby') return;
+      ui.cur.menu.index = 0; ui.cur.menu.refresh(); await key('Enter'); // READY toggle
+      ui.cur?.sendChat?.('ready from ' + (g.session.localPlayer?.name || '?'));
+      log('ready=' + !!g.session.localPlayer?.ready + ' players=' + Object.values(g.session.state?.players || {}).filter((p) => !p.isAI).length);
+    };
+    await readyUp();
+    // back in the lobby after a tournament -> ready up again (second tournament)
+    g.session.bus.on('session:lobby', () => { rounds++; log('back in lobby (round ' + rounds + ')'); setTimeout(readyUp, 1500); });
+    g.session.bus.on('net:chat', (m) => log('chat ' + m.name + ': ' + m.text));
+  } catch (e) { log('FAIL exception ' + (e && e.stack || e)); }
+}
+
 export async function runUiTest(ui) {
   const g = ui.game;
   let fails = 0;
@@ -28,7 +70,7 @@ export async function runUiTest(ui) {
   try {
     await wait(1500);
     expect('main', 'boot');
-    await press('ArrowDown'); await press('ArrowUp'); await press('Enter');
+    await goto('QUICK RACE'); await press('Enter');
     expect('quickrace', 'quick race setup');
     await press('ArrowUp', 5); await press('ArrowRight'); await press('ArrowRight'); await press('ArrowLeft', 2);
     await press('Escape'); expect('main', 'back from quick race');
@@ -40,13 +82,22 @@ export async function runUiTest(ui) {
     await press('Escape'); expect('main', 'back from options');
     await goto('MULTIPLAYER'); await press('Enter'); expect('multiplayer', 'multiplayer');
     await press('Escape'); expect('main', 'back from multiplayer');
+    await goto('HOW TO PLAY'); await press('Enter'); expect('help', 'how to play');
+    await press('Escape'); expect('main', 'back from how to play');
+    await goto('WRECK CUP'); await press('Enter'); expect('cup', 'cup setup');
+    await press('ArrowUp', 5); await press('ArrowRight'); await press('ArrowLeft');
+    await press('Escape'); expect('main', 'back from cup setup');
+    // double-trigger guard: Enter spam on a menu item must not stack screens
+    await goto('GARAGE'); await press('Enter'); await press('Escape'); await press('Escape'); expect('main', 'garage enter/esc spam');
     await goto('QUICK RACE'); await press('Enter'); expect('quickrace', 'quick race again');
     await press('Enter');
     await wait(2500); expect('hud', 'race loaded');
     await wait(5000);
     await press('Escape'); expect('pause', 'pause');
-    await press('ArrowDown'); await press('Enter'); expect('options', 'options from pause');
+    await goto('OPTIONS'); await press('Enter'); expect('options', 'options from pause');
     await press('Escape'); expect('pause', 'back to pause');
+    await goto('HOW TO PLAY'); await press('Enter'); expect('help', 'help from pause');
+    await press('Escape'); expect('pause', 'back to pause from help');
     await press('Escape'); expect('hud', 'resume');
     await wait(800);
     await press('Escape'); expect('pause', 'pause again');
@@ -55,6 +106,15 @@ export async function runUiTest(ui) {
     await press('Escape'); await goto('QUIT TO MENU'); await press('Enter'); await wait(600); expect('main', 'quit to menu');
     ui.show('results'); await wait(900); await press('Enter'); await wait(400); expect('main', 'results -> menu (offline)');
     ui.show('podium'); await wait(1300); await press('Enter'); await wait(400); expect('main', 'podium -> menu (offline)');
+    // cup: start from the menu, pause -> quit cup (asks twice) -> main menu
+    await goto('WRECK CUP'); await press('Enter'); expect('cup', 'cup setup 2');
+    await goto('START THE CUP!'); await press('Enter'); await wait(3000); expect('hud', 'cup event 1 loaded');
+    console.log('[uitest] cup playlist=' + (g.session.state?.playlist || []).map((e) => e.kind + ':' + (e.trackId || e.stuntId)).join(','));
+    await wait(1500);
+    await press('Escape'); expect('pause', 'cup pause');
+    await goto('QUIT CUP'); await press('Enter'); await wait(300); expect('pause', 'quit cup asks first');
+    await press('Enter'); await wait(600); expect('main', 'quit cup -> menu');
+    if (g.session.state) { fails++; console.log('[uitest] FAIL session state not cleared after quitting the cup'); }
     await goto('MULTIPLAYER'); await press('Enter'); await press('Enter'); await wait(600);
     console.log('[uitest] after host: screen=' + ui.screen);
     if (ui.screen === 'lobby') { await press('Escape'); await press('Escape'); await wait(400); expect('main', 'leave lobby'); }

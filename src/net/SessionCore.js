@@ -15,6 +15,7 @@
 export const PHASES = ['lobby', 'loading', 'countdown', 'running', 'results', 'podium'];
 export const TIMING = {
   autoStartMs: 5000,        // all humans ready -> start after 5 s
+  othersReadyMs: 30000,     // everyone but the (AFK?) leader ready -> start after 30 s anyway (never stuck on an idle host)
   loadTimeoutMs: 20000,     // loading -> start without stragglers
   countdownMs: 4000,        // online countdown (offline 3500)
   resultsMs: 12000,         // results screen auto-advance
@@ -413,7 +414,7 @@ export class SessionCore {
       s.phase = 'lobby';
       s.event = null;
       s.results = null;
-      s.deadline = null; s.deadlineKind = null; s.autoStartAt = null;
+      s.deadline = null; s.deadlineKind = null; s.autoStartAt = null; s.autoStartKind = null;
       for (const p of Object.values(s.players)) { p.spectator = false; p.loaded = false; p.finished = false; if (!p.isAI && this.isOnline) p.ready = false; }
       if (this._self && this.isOnline) this._self.ready = false;
       this._fillAI();
@@ -548,9 +549,16 @@ export class SessionCore {
     switch (s.phase) {
       case 'lobby': {
         const allReady = this.isOnline && humans.length > 0 && humans.every((p) => p.ready);
-        if (allReady && !s.autoStartAt) { s.autoStartAt = now + TIMING.autoStartMs; s.deadline = s.autoStartAt; s.deadlineKind = 'autostart'; changed = true; }
-        else if (!allReady && s.autoStartAt) { s.autoStartAt = null; s.deadline = null; s.deadlineKind = null; changed = true; }
-        else if (allReady && now >= s.autoStartAt) { s.autoStartAt = null; this.startTournament(); return; }
+        const others = humans.filter((p) => p.id !== this.localId);
+        const othersReady = this.isOnline && !allReady && others.length > 0 && others.every((p) => p.ready);
+        const want = allReady ? 'all' : othersReady ? 'others' : null;
+        if (!want) { if (s.autoStartAt) { s.autoStartAt = null; s.autoStartKind = null; s.deadline = null; s.deadlineKind = null; changed = true; } break; }
+        const ms = want === 'all' ? TIMING.autoStartMs : TIMING.othersReadyMs;
+        // (re)arm when nothing is armed, the kind changed to a shorter wait, or the armed time is further away than allowed
+        if (!s.autoStartAt || s.autoStartKind !== want && s.autoStartAt > now + ms) {
+          s.autoStartAt = now + ms; s.autoStartKind = want; s.deadline = s.autoStartAt; s.deadlineKind = 'autostart'; changed = true;
+        } else if (s.autoStartKind !== want) { s.autoStartKind = want; changed = true; }
+        if (now >= s.autoStartAt) { s.autoStartAt = null; s.autoStartKind = null; this.startTournament(); return; }
         break;
       }
       case 'loading': {
