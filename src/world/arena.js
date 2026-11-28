@@ -42,9 +42,9 @@ export async function buildArena(track, rng) {
     const onBank = us[j] >= 1;
     const tgt = onBank ? fl : dirtB;
     const c = onBank ? ((Math.floor(i / 2) % 2) ? bankC : col(0xe8262a)) : dirtC;
-    if (onBank && j < us.length - 2) tgt.quad(p00, p10, p11, p01, null, (i % 2) ? bankC : shade(bankC, 0.94));
-    else if (onBank) tgt.quad(p00, p10, p11, p01, null, c);
-    else tgt.quad(p00, p10, p11, p01, [p00.x / 10, p00.z / 10, p11.x / 10, p11.z / 10], shade(c, 0.95 + ((i + j) % 2) * 0.05));
+    if (onBank && j < us.length - 2) tgt.quad(p00, p01, p11, p10, null, (i % 2) ? bankC : shade(bankC, 0.94));
+    else if (onBank) tgt.quad(p00, p01, p11, p10, null, c);
+    else tgt.quad(p00, p01, p11, p10, null, shade(c, 0.95 + ((i + j) % 2) * 0.05));
     const base = phys.pos.length / 3;
     for (const p of [p00, p01, p10, p11]) phys.pos.push(p.x, p.y, p.z);
     phys.idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
@@ -66,11 +66,11 @@ export async function buildArena(track, rng) {
     const a0 = (i / SEG) * Math.PI * 2, a1 = ((i + 1) / SEG) * Math.PI * 2;
     const p0 = V(Math.cos(a0) * A * uW, BANK_H, Math.sin(a0) * B * uW), p1 = V(Math.cos(a1) * A * uW, BANK_H, Math.sin(a1) * B * uW);
     // inner face (facing center): sponsor band + top
-    const q = [p1, p0, V(p0.x, BANK_H + WALL_H, p0.z), V(p1.x, BANK_H + WALL_H, p1.z)];
+    const q = [p0, p1, V(p1.x, BANK_H + WALL_H, p1.z), V(p0.x, BANK_H + WALL_H, p0.z)];
     sp.quad(q[0], q[1], q[2], q[3], [i * 0.25, 0, i * 0.25 + 0.25, 1], [1, 1, 1]);
     const o0 = V(p0.x * 1.012, 0, p0.z * 1.012), o1 = V(p1.x * 1.012, 0, p1.z * 1.012);
-    fl.quad(V(p1.x, BANK_H + WALL_H, p1.z), V(p0.x, BANK_H + WALL_H, p0.z), V(o0.x, BANK_H + WALL_H, o0.z), V(o1.x, BANK_H + WALL_H, o1.z), null, col(0xe8e4dc));
-    fl.quad(V(o0.x, -0.5, o0.z), V(o1.x, -0.5, o1.z), V(o1.x, BANK_H + WALL_H, o1.z), V(o0.x, BANK_H + WALL_H, o0.z), null, col(0xc8c4bc));
+    fl.quad(V(p0.x, BANK_H + WALL_H, p0.z), V(p1.x, BANK_H + WALL_H, p1.z), V(o1.x, BANK_H + WALL_H, o1.z), V(o0.x, BANK_H + WALL_H, o0.z), null, col(0xe8e4dc));
+    fl.quad(V(o1.x, -0.5, o1.z), V(o0.x, -0.5, o0.z), V(o0.x, BANK_H + WALL_H, o0.z), V(o1.x, BANK_H + WALL_H, o1.z), null, col(0xc8c4bc));
     const mx = (p0.x + p1.x) / 2, mz = (p0.z + p1.z) / 2, len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
     const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
     track._staticBox(mx * 1.01, BANK_H + 1.5, mz * 1.01, 0.6, 4.5, len / 2 + 0.3, yaw, 'concrete');
@@ -82,13 +82,13 @@ export async function buildArena(track, rng) {
     const hw = w / 2;
     const pts = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, h, l / 2 - flatTop), T(-hw, h, l / 2 - flatTop)];
     const wood = sets.get('wood');
-    wood.quad(pts[0], pts[1], pts[2], pts[3], [0, 0, w / 2, l / 2], col(0xf0d8b0));
+    wood.quad(pts[1], pts[0], pts[3], pts[2], [0, 0, w / 2, l / 2], col(0xf0d8b0));
     const hz = sets.get('hazard');
     // sides (triangles as quads)
     hz.quad(T(hw, 0, -l / 2), T(hw, 0, l / 2), T(hw, h, l / 2), T(hw, h, l / 2 - flatTop), [0, 0, l / 2, h / 2], [1, 1, 1]);
     hz.quad(T(-hw, 0, l / 2), T(-hw, 0, -l / 2), T(-hw, h, l / 2 - flatTop), T(-hw, h, l / 2), [0, 0, l / 2, h / 2], [1, 1, 1]);
     hz.quad(T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2), T(hw, h, l / 2), [0, 0, w / 2, h / 2], [1, 1, 1]);
-    if (flatTop > 0) wood.quad(T(-hw, h, l / 2 - flatTop), T(hw, h, l / 2 - flatTop), T(hw, h, l / 2), T(-hw, h, l / 2), [0, 0, w / 2, flatTop / 2], col(0xe8c898));
+    if (flatTop > 0) wood.quad(T(hw, h, l / 2 - flatTop), T(-hw, h, l / 2 - flatTop), T(-hw, h, l / 2), T(hw, h, l / 2), [0, 0, w / 2, flatTop / 2], col(0xe8c898));
     const pb = new MeshBuilder();
     const corners = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2 - flatTop), T(hw, h, l / 2 - flatTop), T(hw, h, l / 2), T(-hw, h, l / 2)];
     for (const c of corners) pb.pos.push(c.x, c.y, c.z);
@@ -135,7 +135,7 @@ export async function buildArena(track, rng) {
       const p0 = V(Math.cos(a0) * A * u, y, Math.sin(a0) * B * u), p1 = V(Math.cos(a1) * A * u, y, Math.sin(a1) * B * u);
       const u2 = u + 0.035;
       const q0 = V(Math.cos(a0) * A * u2, y, Math.sin(a0) * B * u2), q1 = V(Math.cos(a1) * A * u2, y, Math.sin(a1) * B * u2);
-      fl.quad(p1, p0, q0, q1, null, col(tier % 2 ? 0x3a6ad8 : 0x2a58c0));
+      fl.quad(p0, p1, q1, q0, null, col(tier % 2 ? 0x3a6ad8 : 0x2a58c0));
       // riser with crowd
       const len = p0.distanceTo(p1);
       crowd.quad(V(q1.x, y, q1.z), V(q0.x, y, q0.z), V(q0.x, y + 1.4, q0.z), V(q1.x, y + 1.4, q1.z), [0, 0, len / 6, 1], [1, 1, 1]);

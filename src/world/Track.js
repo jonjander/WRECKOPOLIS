@@ -242,8 +242,8 @@ class Track {
     M.flat = std({ vertexColors: true, roughness: 0.7 });
     M.metal = std({ vertexColors: true, roughness: 0.4, metalness: 0.5 });
     M.roof = std({ map: getTex('roof'), vertexColors: true });
-    M.wood = std({ map: getTex('wood'), vertexColors: true });
-    M.hazard = std({ map: getTex('hazard'), vertexColors: true });
+    M.wood = std({ map: getTex('wood'), vertexColors: true, side: THREE.DoubleSide });
+    M.hazard = std({ map: getTex('hazard'), vertexColors: true, side: THREE.DoubleSide });
     M.sponsors = std({ map: getTex('sponsors'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('sponsors'), emissiveIntensity: 0.15 });
     M.container = std({ map: getTex('container'), vertexColors: true, roughness: 0.6, metalness: 0.2 });
     for (const f of ['office', 'brick', 'stucco', 'concrete', 'panel', 'warehouse', 'siding']) {

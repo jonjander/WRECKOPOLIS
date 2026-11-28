@@ -8,17 +8,17 @@ import { makeRng } from '../core/rng.js';
 
 const PRESETS = {
   day: {
-    top: 0x1f6fe8, horizon: 0xbfe0ff, bottom: 0xdcebf5, sun: 0xfff0d2, sunI: 3.3, sunEl: 52, sunAz: 38,
+    top: 0x1f6fe8, mid: 0x6aaef8, horizon: 0xc4e4ff, bottom: 0xdcebf5, sun: 0xfff0d2, sunI: 3.3, sunEl: 52, sunAz: 38,
     hemiSky: 0xcfe4ff, hemiGround: 0x9a8a66, hemiI: 1.35, fog: 0xc9e3fb, fogNear: 160, fogFar: 1100, exposure: 1.0,
     cloud: 0xffffff, cloudShade: 0xdfe8f5, silhouette: 0x9fbedc, envI: 0.75, glow: 0xfff3c4,
   },
   sunset: {
-    top: 0x3f74d6, horizon: 0xffc884, bottom: 0xf7d3a4, sun: 0xffcf8a, sunI: 3.4, sunEl: 17, sunAz: 250,
-    hemiSky: 0xffe0bd, hemiGround: 0x9a7452, hemiI: 1.35, fog: 0xf6cf9c, fogNear: 150, fogFar: 1000, exposure: 1.06,
+    top: 0x2f86ec, mid: 0xfff0d4, horizon: 0xffc070, bottom: 0xffd7a0, sun: 0xffd090, sunI: 3.8, sunEl: 22, sunAz: 250,
+    hemiSky: 0xffe6c8, hemiGround: 0xa88058, hemiI: 1.55, fog: 0xffd29a, fogNear: 170, fogFar: 1050, exposure: 1.1,
     cloud: 0xfff0e0, cloudShade: 0xf5b98f, silhouette: 0xc7a08e, envI: 0.8, glow: 0xffb35c,
   },
   dawn: {
-    top: 0x5f86e0, horizon: 0xffd2c4, bottom: 0xf3dcd2, sun: 0xffe2c4, sunI: 2.9, sunEl: 16, sunAz: 100,
+    top: 0x4a86e8, mid: 0xfff0f0, horizon: 0xffd2c4, bottom: 0xf3dcd2, sun: 0xffe2c4, sunI: 2.9, sunEl: 16, sunAz: 100,
     hemiSky: 0xf0dcff, hemiGround: 0x8a7a70, hemiI: 1.35, fog: 0xf1d8d4, fogNear: 140, fogFar: 950, exposure: 1.05,
     cloud: 0xfff4f4, cloudShade: 0xe6b9c8, silhouette: 0xb9a7c4, envI: 0.75, glow: 0xffc4a0,
   },
@@ -43,7 +43,7 @@ void main() {
   gl_Position.z = gl_Position.w * 0.99999;
 }`;
 const SKY_FRAG = /* glsl */`
-uniform vec3 uTop, uHorizon, uBottom, uSunDir, uSunColor, uGlow;
+uniform vec3 uTop, uMid, uHorizon, uBottom, uSunDir, uSunColor, uGlow;
 uniform float uStars;
 varying vec3 vDir;
 float hash(vec3 p){ p = fract(p*0.3183099+.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
@@ -52,8 +52,8 @@ void main() {
   float h = d.y;
   vec3 col;
   if (h > 0.0) {
-    float t = pow(clamp(h, 0.0, 1.0), 0.55);
-    col = mix(uHorizon, uTop, t);
+    float t = pow(clamp(h, 0.0, 1.0), 0.6);
+    col = t < 0.3 ? mix(uHorizon, uMid, t / 0.3) : mix(uMid, uTop, (t - 0.3) / 0.7);
   } else {
     col = mix(uHorizon, uBottom, clamp(-h * 4.0, 0.0, 1.0));
   }
@@ -73,7 +73,7 @@ void main() {
 function makeSkyMaterial(p, sunDir) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uTop: { value: new THREE.Color(p.top) }, uHorizon: { value: new THREE.Color(p.horizon) }, uBottom: { value: new THREE.Color(p.bottom) },
+      uTop: { value: new THREE.Color(p.top) }, uMid: { value: new THREE.Color(p.mid ?? new THREE.Color(p.top).lerp(new THREE.Color(p.horizon), 0.5).getHex()) }, uHorizon: { value: new THREE.Color(p.horizon) }, uBottom: { value: new THREE.Color(p.bottom) },
       uSunDir: { value: sunDir.clone() }, uSunColor: { value: new THREE.Color(p.sun) }, uGlow: { value: new THREE.Color(p.glow) },
       uStars: { value: p.stars ? 1 : 0 },
     },

@@ -21,7 +21,9 @@ export class MeshBuilder {
   quad(p0, p1, p2, p3, uv, c, normal = null) {
     let nx, ny, nz;
     if (normal) { nx = normal.x; ny = normal.y; nz = normal.z; } else {
-      _v.subVectors(p1, p0); _w.subVectors(p3, p0); _v.cross(_w).normalize(); nx = _v.x; ny = _v.y; nz = _v.z;
+      _v.subVectors(p2, p0); _w.subVectors(p3, p1); _v.cross(_w);
+      const l = _v.length();
+      if (l > 1e-9) { nx = _v.x / l; ny = _v.y / l; nz = _v.z / l; } else { nx = 0; ny = 1; nz = 0; }
     }
     const u0 = uv ? uv[0] : 0, v0 = uv ? uv[1] : 0, u1 = uv ? uv[2] : 1, v1 = uv ? uv[3] : 1;
     const a = this.v(p0.x, p0.y, p0.z, nx, ny, nz, u0, v0, c);

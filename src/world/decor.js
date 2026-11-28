@@ -112,6 +112,7 @@ function sideFrame(track, i, sg, offset) {
 }
 
 function validFootprint(track, corners, minDist) {
+  if (track.waterMask) for (const c of corners) if (track.waterMask(c.x, c.z) || track.waterMask(c.x * 0.5 + corners[0].x * 0.5, c.z * 0.5 + corners[0].z * 0.5)) return false;
   for (const c of corners) {
     const rc = track.roadCoords(c.x, c.z);
     if (!rc) return false;

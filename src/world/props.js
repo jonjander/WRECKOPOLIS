@@ -8,6 +8,7 @@
 //   ps.finalize(group)                      creates instanced meshes + bodies
 //   ps.fixedUpdate(dt) / ps.update(dt, camera) / ps.dispose()
 //   ps.props                                [{kind, type, body, index, broken, ...}]
+//   ps.detonate(prop, car?)                 force-break (explosives detonate) ; ps.queryRadius(pos, r, out?) -> props nearby
 // Events emitted: 'prop:hit' {prop, car, point, impulse, material, kind, value?}, 'prop:broken' {prop, car, position, material, kind, value, nitro},
 //                 'explosion' {position, radius, force, source:'barrel'|'propane', car}
 // Explosion force semantics: `force` ≈ velocity change (m/s) applied at the center, falling off linearly to 0 at `radius`.
@@ -249,7 +250,7 @@ export class PropSystem {
     else if (sh[0] === 'cyl') { cd = RAPIER.ColliderDesc.cylinder(sh[1], sh[2]); cy = sh[1]; }
     else { cd = RAPIER.ColliderDesc.ball(sh[1]); cy = sh[1]; }
     p.cy = cy;
-    const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y + cy + 0.005, p.z).setRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w })
+    const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y + cy + 0.04, p.z).setRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w })
       .setLinearDamping(t.mass > 300 ? 0.4 : 0.08).setAngularDamping(t.mass > 300 ? 0.8 : 0.3).setCanSleep(true);
     const body = physics.world.createRigidBody(bd);
     cd.setMass(t.mass).setFriction(t.mat === 'rubber' ? 0.9 : 0.6).setRestitution(t.bouncy ? 0.8 : 0.15)
@@ -281,7 +282,7 @@ export class PropSystem {
       bus.emit('prop:hit', { prop: p, car, point: new THREE.Vector3(t.x, t.y, t.z), impulse, material: p.type.mat, kind: p.kind, value: first ? Math.round(p.type.score * 0.3) : 0, nitro: first ? p.type.nitro * 0.3 : 0 });
     }
     let eff = impulse;
-    if (!car) eff *= other && other.kind === 'static' ? 0.6 : 0.9;
+    if (!car) eff *= other && other.kind === 'static' ? (this.time < 3 ? 0 : 0.4) : (this.time < 3 ? 0.2 : 0.9);
     if (eff > p.type.brk && !p.queued) {
       p.queued = true;
       this.pendingBreaks.push({ p, car: car || p.hitBy, impulse: eff, carBody: car ? car.body : null });
@@ -425,6 +426,22 @@ export class PropSystem {
       }
       for (const e of this.byType.values()) if (e.dirty) { e.mesh.instanceMatrix.needsUpdate = true; e.dirty = false; }
     } catch (err) { console.error('[props] update failed', err); }
+  }
+
+  /** Force-break a prop (explosive ones detonate). Safe to call any time; processed next fixed step. */
+  detonate(p, car = null) { if (!p || p.broken || p.queued) return; p.queued = true; this.pendingBreaks.push({ p, car, impulse: 1e9 }); }
+
+  /** Props within radius of a point (for modes/fx). */
+  queryRadius(pos, radius, out = []) {
+    out.length = 0;
+    const r2 = radius * radius;
+    for (const p of this.props) {
+      if (p.broken) continue;
+      const t = p.body ? p.body.translation() : p;
+      const dx = t.x - pos.x, dz = t.z - pos.z;
+      if (dx * dx + dz * dz <= r2) out.push(p);
+    }
+    return out;
   }
 
   get drawCalls() { return this.byType.size; }
