@@ -1,7 +1,7 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
 ## Uppdatering 08:45
-- `polish/art` är granskad och ihopslagen i main (`bd49c88`).
+- `polish/art` (runda 1+2) och `polish/stunts` är ihopslagna i main. Nitro ligger på Ctrl.
 - `polish/stunts` ihopslagen 08:50. Agenter igång: ART (i `p-art`: `track.crossings`, derby-tunnor, rampkanter, explosiva hörn; klar ~09:30), BLOOD MODE (ny gren `polish/blood` i `C:\Git\wreck-wt\p-blood`; första version ~09:45, klar ~10:15).
 - Därefter: slå ihop allt, regressionstesta, kör `powershell -ExecutionPolicy Bypass -File scripts/release.ps1` (bygger exe + `release/Wreckopolis.zip` med `music/`-låtarna från repots `music/`-mapp). Användaren vill ha releasen med de 13 nya låtarna i `music/`.
 
