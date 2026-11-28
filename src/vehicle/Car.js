@@ -221,6 +221,7 @@ export class Car {
     this._q = new THREE.Quaternion().copy(quaternion);
     this._com = new THREE.Vector3();
     this._up = new THREE.Vector3(0, 1, 0); this._fwd = new THREE.Vector3(0, 0, 1); this._right = new THREE.Vector3(-1, 0, 0);
+    this._upNow = new THREE.Vector3(0, 1, 0);
     this._imp = new THREE.Vector3(); this._tq = new THREE.Vector3();
     this._vPre = new THREE.Vector3(); this._impPre = new THREE.Vector3();
     this._preImpactVel = new THREE.Vector3();
@@ -781,6 +782,7 @@ export class Car {
       const t = b.translation(), r = b.rotation(), lv = b.linvel();
       this._curPos.set(t.x, t.y, t.z); this._curQuat.set(r.x, r.y, r.z, r.w);
       this.forward.set(0, 0, 1).applyQuaternion(this._curQuat);
+      this._upNow.set(0, 1, 0).applyQuaternion(this._curQuat);
       const vPost = _v1.set(lv.x, lv.y, lv.z);
       if (this.isLocal) this._resolveContacts(dt, vPost);
       else this._resolveRemoteContacts(dt, vPost);
@@ -895,14 +897,18 @@ export class Car {
     // damage: our own Δv (captures the mass ratio: a van hitting a hatch hurts the hatch more) × hardness of what we hit
     let hard = otherCar ? 0.85 : (MATERIAL_HARDNESS[material] ?? 0.8);
     if (kind === 'ragdoll') hard = 0.03; else if (kind === 'debris') hard = Math.min(hard, 0.15);
-    const e = Math.max(0, dvMag - 3) / 26;
+    // hits from below (ramp transitions, bottoming out on landings, curbs) are mostly forgiven — sparks, not damage
+    const upness = dvDir.x * this._upNow.x + dvDir.y * this._upNow.y + dvDir.z * this._upNow.z;
+    const fromBelow = !otherCar && upness > 0.6;
+    // curve: ~6% at a 10 m/s smack, ~20% at 20 m/s, ~60% for a 150 km/h head-on into concrete (mid durability)
+    const e = Math.max(0, dvMag - (fromBelow ? 8 : 3)) / 30;
     const scale = this.ctx.damageScale ?? 1;
-    const dmg = hard * Math.pow(e, 1.5) * 0.55 / T.durability * scale;
+    const dmg = hard * Math.pow(e, 1.4) * 0.5 / T.durability * scale * (fromBelow ? 0.35 : 1);
     if (otherCar) {
       this.lastAttacker = otherCar; this._lastAttackerT = this._time;
       // nitro reward for damage dealt (estimated from the other car's Δv)
       const dvO = dvMag * m / otherCar.spec.mass;
-      const dmgO = 0.85 * Math.pow(Math.max(0, dvO - 3) / 26, 1.5) * 0.55 / (otherCar.tune?.durability || 1);
+      const dmgO = 0.85 * Math.pow(Math.max(0, dvO - 3) / 30, 1.4) * 0.5 / (otherCar.tune?.durability || 1);
       if (dmgO > 0.002) this.addNitro(Math.min(0.25, dmgO * 1.1 + 0.02));
     }
     // pre-impact velocity: oldest sample in the short history (before the solver stopped us)

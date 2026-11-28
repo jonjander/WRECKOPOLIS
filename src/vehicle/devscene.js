@@ -3,7 +3,8 @@
 // A bright handling test ground: asphalt pad with painted oval + grid, slalom cones, jump ramps, a concrete wall, crate stacks and
 // parked target cars. Keyboard drives the car (W/S/A/D, Space handbrake, Shift nitro, R respawn, X explosion next to the car).
 // --autodrive runs scripted autopilot routes (--route=N picks the first): 0 ramp jump + drift, 1 slalom + drift + wall, 2 straight
-// nitro wall crash (ejection), 3 T-bone a parked van, 4 skidpad (full lock at speed). Each ends with an explosion + respawn.
+// nitro wall crash (ejection), 3 T-bone a parked van, 4 big air off the steep kicker, 5 skidpad (full lock at speed).
+// Each ends with an explosion + respawn.
 // --netghost adds a REMOTE proxy of your car fed by getNetState() 120 ms late (tests net smoothing + remote parts/ejection).
 // --stats logs vehicle telemetry every 0.5 s.  --dev-car-all spawns one of every car in a row (handling comparison).
 import * as THREE from 'three';
@@ -118,6 +119,18 @@ export async function run(ctx, args) {
   };
   addWall(-30, 175, 0, 70);
   addWall(105, 30, Math.PI / 2, 60);
+
+  // ---------------------------------------------------------------- rumble-strip curbs (14 cm steps) — curb stability test
+  const curbRed = track(new THREE.MeshStandardMaterial({ color: 0xe8402a, roughness: 0.7 }));
+  const curbWhite = track(new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.7 }));
+  const curbGeo = track(new THREE.BoxGeometry(1.4, 0.14, 2));
+  for (let i = 0; i < 80; i++) {
+    const z = -190 + i * 2;
+    physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(0.7, 0.07, 1).setTranslation(32, 0.07, z).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
+      { kind: 'static', material: 'concrete', surface: 'asphalt' });
+    const m = new THREE.Mesh(curbGeo, i % 2 ? curbWhite : curbRed);
+    m.position.set(32, 0.07, z); m.receiveShadow = true; group.add(m);
+  }
 
   // ---------------------------------------------------------------- dynamic props: cones + crates
   const props = [];
@@ -264,10 +277,17 @@ export async function run(ctx, args) {
     { start: new THREE.Vector3(-30, 0.8, -160), yaw: 0, wp: [{ x: -30, z: 220, v: 60, nitro: true, crash: true }] },
     // route 3: T-bone the parked van at ~110 km/h (car-vs-car mass-ratio damage test)
     { start: new THREE.Vector3(12, 0.8, 10), yaw: 0, wp: [{ x: 12, z: 160, v: 34, nitro: true, crash: true }] },
-    // route 4: skidpad script — keyboard-style full lock at speed, then flick the other way (spin-out resistance test)
+    // route 4: big air off the steep 20° kicker with nitro, then a hard landing
+    { start: new THREE.Vector3(-70, 0.8, 230), yaw: Math.PI, wp: [{ x: -70, z: 60, v: 45, nitro: true }, { x: -70, z: -60, v: 40 }, { x: -70, z: -170, v: 20, crash: true }] },
+    // route 5: skidpad script — keyboard-style full lock at speed, then flick the other way (spin-out resistance test)
     { start: new THREE.Vector3(-150, 0.8, -200), yaw: 0, script: [
       { t: 6, steer: 0, thr: 1 }, { t: 9.5, steer: 1, thr: 1 }, { t: 11.5, steer: -1, thr: 1 }, { t: 13, steer: 0, thr: 1 },
       { t: 15, steer: 1, thr: 1, hb: true }, { t: 15.6, steer: 1, thr: 1 }, { t: 18, steer: 0, thr: 0.5 }, { t: 99, steer: 0, thr: 0, brk: 1 },
+    ] },
+    // route 6: left wheels riding the rumble-strip curb at speed, then zig-zagging across it (no flips on curbs)
+    { start: new THREE.Vector3(32.4, 0.8, -215), yaw: 0, wp: [
+      { x: 32.4, z: -120, v: 36 }, { x: 31.8, z: -90, v: 36 }, { x: 36, z: -75, v: 30 }, { x: 28, z: -60, v: 30 }, { x: 36, z: -45, v: 30 }, { x: 28, z: -30, v: 30 },
+      { x: 32, z: 40, v: 20, crash: true },
     ] },
   ];
   let route = args.route ? (parseInt(args.route, 10) || 0) % ROUTES.length : 0;
