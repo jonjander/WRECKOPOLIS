@@ -42,7 +42,8 @@ export async function buildArena(track, rng) {
     const onBank = us[j] >= 1;
     const tgt = onBank ? fl : dirtB;
     const c = onBank ? ((Math.floor(i / 2) % 2) ? bankC : col(0xe8262a)) : dirtC;
-    if (onBank && j < us.length - 2) tgt.quad(p00, p01, p11, p10, null, (i % 2) ? bankC : shade(bankC, 0.94));
+    if (onBank && j === RINGS) tgt.quad(p00, p01, p11, p10, null, (Math.floor(i / 2) % 2) ? col(0x2a6ad8) : col(0xffd21a));
+    else if (onBank && j < us.length - 2) tgt.quad(p00, p01, p11, p10, null, (i % 2) ? bankC : shade(bankC, 0.94));
     else if (onBank) tgt.quad(p00, p01, p11, p10, null, c);
     else tgt.quad(p00, p01, p11, p10, null, shade(c, 0.95 + ((i + j) % 2) * 0.05));
     const base = phys.pos.length / 3;

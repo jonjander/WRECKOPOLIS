@@ -16,6 +16,20 @@ export async function run(ctx, args) {
     const { runTextureViewer } = await import('./texviewer.js');
     return runTextureViewer(ctx, args);
   }
+  if (args.reload) {
+    // leak test: build + render + dispose every track N times, log GPU memory + physics bodies
+    const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk'];
+    const glr = ctx.renderer.renderer || ctx.renderer;
+    for (let k = 0; k < parseInt(args.reload, 10) * ids.length; k++) {
+      const tr = await buildTrack(getTrackDef(ids[k % ids.length]), ctx);
+      tr.update(0.016, ctx.camera);
+      glr.render(ctx.scene, ctx.camera);
+      tr.dispose();
+      glr.render(ctx.scene, ctx.camera);
+      const m = glr.info.memory;
+      console.log(`[world-dev] reload ${k} ${ids[k % ids.length]}: geometries=${m.geometries} textures=${m.textures} bodies=${ctx.physics.world.bodies.len()} colliders=${ctx.physics.world.colliders.len()} sceneChildren=${ctx.scene.children.length} heap=${(performance.memory.usedJSHeapSize / 1048576).toFixed(0)}MB`);
+    }
+  }
   const view = args.view || 'chase';
   const speed = parseFloat(args.speed || (view === 'top' ? 40 : 22));
   const boomAt = parseFloat(args.boomAt || 3);
