@@ -40,11 +40,13 @@ const ELBOW_LIMITS = [-2.5, 0];
 
 // In-flight muscles: a LOOSE TUMBLE most of the time (soft, well-damped tone), with an occasional lazy arm windmill and,
 // rarely, a short spread-eagle. (The old flail drove every limb at 7-12 rad/s with stiff motors: read as a spasm.)
-const LIMB_ANG_DAMP = 2.6;         // limb angular damping (was 1.4)
+// Calm = SLOW targets with moderate tone (enough to hold a loose starfish-ish pose: arms out, legs apart, so limbs don't
+// sag into each other), not zero tone.
+const LIMB_ANG_DAMP = 2.2;         // limb angular damping (was 1.4)
 const FLY = {
-  armK: 5, armC: 1.6,              // arm tone while tumbling; windmill adds windK on top
-  windK: 7, windAmp: 1.7,          // windmill: AngX swing amplitude (rad) at full strength
-  legK: 4.5, legC: 1.5, headK: 5, torsoK: 10,
+  armK: 14, armC: 2.6,             // arm tone while tumbling; windmill adds windK on top
+  windK: 10, windAmp: 1.5,         // windmill: AngX swing amplitude (rad) at full strength
+  legK: 14, legC: 2.6, headK: 14, torsoK: 26,
   speed: [3.4, 4.6],               // rad/s for the windmill / slow limb drift (~0.6 Hz)
   calm: [1.3, 3.2],                // s between windmill / eagle bursts
   burst: [0.9, 1.6],               // s per burst
@@ -224,12 +226,12 @@ export class Ragdoll {
         if (mode === 'flail') {
           // loose tumble: soft, slow, well-damped targets; arms windmill (alternating big swings) only during a burst
           const t = this._flailT, s = this._flailSpeed, w = this._wind;
-          if (name.startsWith('upperArm')) this._motorSph(joint, (0.25 + FLY.windAmp * w) * Math.sin(t * s + (side > 0 ? 0 : Math.PI)), 0, side * (0.95 + 0.15 * Math.sin(t * 1.3 + side)), FLY.armK + FLY.windK * w, FLY.armC);
-          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.45 - 0.25 * Math.sin(t * 1.1 + side), FLY.armK, 1.4);
-          else if (name.startsWith('upperLeg')) this._motorSph(joint, -0.2 + 0.3 * Math.sin(t * 1.2 + (side > 0 ? 0 : Math.PI)), 0, side * 0.2, FLY.legK, FLY.legC);
-          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.35 + 0.15 * Math.sin(t * 1.0 + side), FLY.legK, 1.4);
-          else if (name === 'head') this._motorSph(joint, 0.1 * Math.sin(t * 1.7), 0.08 * Math.sin(t * 1.1), 0.08 * Math.sin(t * 1.3), FLY.headK, 1.5);
-          else this._motorSph(joint, -0.1, 0, 0.05 * Math.sin(t * 0.9), FLY.torsoK, 2.5);
+          if (name.startsWith('upperArm')) this._motorSph(joint, (0.25 + FLY.windAmp * w) * Math.sin(t * s + (side > 0 ? 0 : Math.PI)), 0, side * (1.2 + 0.12 * Math.sin(t * 1.3 + side)), FLY.armK + FLY.windK * w, FLY.armC);
+          else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.45 - 0.25 * Math.sin(t * 1.1 + side), FLY.armK * 0.7, 2);
+          else if (name.startsWith('upperLeg')) this._motorSph(joint, -0.2 + 0.25 * Math.sin(t * 1.2 + (side > 0 ? 0 : Math.PI)), 0, side * 0.6, FLY.legK, FLY.legC); // legs apart: thighs rubbing = contact jitter
+          else if (name.startsWith('lowerLeg')) joint.configureMotorPosition(0.35 + 0.15 * Math.sin(t * 1.0 + side), FLY.legK * 0.7, 2);
+          else if (name === 'head') this._motorSph(joint, 0.1 * Math.sin(t * 1.7), 0.08 * Math.sin(t * 1.1), 0.08 * Math.sin(t * 1.3), FLY.headK, 2.5);
+          else this._motorSph(joint, -0.1, 0, 0.05 * Math.sin(t * 0.9), FLY.torsoK, 3);
         } else if (mode === 'eagle') {
           if (name.startsWith('upperArm')) this._motorSph(joint, 0, 0, side * 1.45, 16, 3);
           else if (name.startsWith('lowerArm')) joint.configureMotorPosition(-0.15, 12, 2);
