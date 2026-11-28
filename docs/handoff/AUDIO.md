@@ -19,7 +19,10 @@ Everything is synthesized in real time with the Web Audio API — no sample file
 - Combustion-noise burst per firing (rasp), two fractional-delay waveguides (header + tailpipe, inverted open-end reflection, damped, length drifts with gas temperature/load), intake roar (SVF band-pass noise gated by firing envelope, throttle²), valvetrain ticks, diesel combustion clatter (resonant knock), damaged-engine rattle + misfires (`damage`), turbo whine + blow-off (diesel/boxer).
 - Backfire pops/crackles on lift-off from high rpm (budget decays ~1 s), rev limiter ignition cut (~13 Hz bounce), shift cut (`cut` param, driven by `car:shift` or detected gear change; upshifts at high rpm sometimes "brap" pop), nitro (`nitro`: more drive/intake/brightness) + separate nitro roar loop.
 - Soft saturation with load-dependent drive → brightness LP (throttle/rpm) → DC blocker. Off-throttle ≈ -8 dB.
-- Characters: `v8 i4 v6 i6 v12 boxer diesel` (spec.engine.character; cylinders from spec).
+- Characters: `v8 i4 v6 i6 v12 boxer diesel` (spec.engine.character; cylinders from spec). Each car id gets a deterministic
+  "fingerprint" (cylinder variation pattern) so a car always sounds the same, even after voice re-assignment.
+- Idle hunting (slow ±1.8 % rpm wander near idle, more when damaged), a touch of even-harmonic grit under load.
+- Cost: 6 voices ≈ 3 % of one core (measured by the offline test).
 - Per-cylinder exhaust-runner timbre (each cylinder's pulse is split between a sharp and a soft shaper) → cycle-rate grumble.
 - Pulse width is capped (≤ 0.6–1.4 ms) so idle keeps crisp individual "putts".
 - Main thread adds per-character body EQ (low shelf + 2 peaks), a straight-cut gearbox whine that follows road speed, and an
@@ -64,9 +67,14 @@ Bus events handled automatically:
 | `audio:play` `{name, opts}` | generic decoupled play request |
 Explicit `play('countdown'|'go'|...)` calls from UI/modes are deduped (0.35 s) against the automatic ones, so double triggering is harmless.
 
+## Slow-mo, pause
+- `setSlowmo(v)` (amount 0..1) overrides; otherwise the audio follows `window.__game.loop.timeScale` automatically
+  (timeScale 0.2 → full effect: pitch ×0.55 + low-pass 900 Hz on the world mix). Reset on `clearScene()`.
+
 ## Ambience
 During events (not in the menu attract race) a quiet city bed plays: distant traffic hum plus the occasional bird, dog bark or far-away
-car horn, positioned around the listener. In the menu attract race the whole world mix sits at 35 % so the music leads.
+car horn, positioned around the listener. Derby and stunt events add a looping stadium crowd murmur (rendered babble of 26 formant
+voices) and the crowd cheers when other cars get wrecked. In the menu attract race the whole world mix sits at 35 % so the music leads.
 
 ## Car state read
 `position, velocity, forward, speed, rpm, maxRpm, gear, controls.throttle, nitroActive, health, engineHealth, wrecked, airborne, scraping, wheels[i].{contact, slipLat, slipLong, spinSpeed, surface}, spec.{engine, dims.wheelRadius, mass}`, optional `onFire`/`burning`.
@@ -77,7 +85,7 @@ car horn, positioned around the listener. In the menu attract race the whole wor
 ## Music
 - Scans `getEnv().musicDir` for `.mp3 .ogg .wav .m4a .flac .aac .opus .webm` on every track change (new files show up automatically), shuffle bag without immediate repeats, 2 s crossfade, `pathToFileURL` for correct encoding (tested with spaces, å/ä/ö, `#`, `&`).
 - Title "Artist - Title" from the filename (leading track numbers stripped). Emits `audio:track {title}`, `music.nowPlaying`, `music.onTrackChange(fn)`.
-- Broken files are skipped; if everything fails or the folder is empty → **Wreckopolis Radio**: generated songs (168–204 bpm skate-punk or 138–158 rock), random key/progressions/form (intro, verses with palm-muted chugs, polka-beat choruses with open chords + square-lead hook, bridge, outro), double-tracked distorted power-chord guitars, bass, synthesized drums, joke band/song names ("Airbag Assassins - Crash Test Dummy Love").
+- Broken files are skipped; if everything fails or the folder is empty → **Wreckopolis Radio**: generated songs (168–204 bpm skate-punk or 138–158 rock), random key/progressions/form (intro, verses with palm-muted chugs, polka-beat choruses with open chords + square-lead hook, bridge, outro), double-tracked distorted power-chord guitars, bass, synthesized drums, joke band/song names ("Airbag Assassins - Crash Test Dummy Love"), and "whoa-oh!" gang vocals in most choruses.
 
 ## How to test
 ```
@@ -93,6 +101,9 @@ node_modules\electron\dist\electron.exe . --dev=audio --audioAnalyze=scratch/rec
 node_modules\electron\dist\electron.exe . --dev=audio --musicDir=some/folder       # music folder playback
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --exitAfter=20
 ```
+Robustness modes: `--dev=audio --audioFuzz` (garbage event payloads + a car full of NaN/undefined → no exceptions, voice limits hold),
+`--dev=audio --audioLeak` (30 scene load/unload cycles with 20 cars + 25 one-shots each → 0 active one-shots, 0 busy voices after).
+
 The offline test checks every engine character at 4 rpm × 2 throttle points (peak/RMS/NaN, HPS f0 must be an exact engine order → pitch tracks rpm, spectral centroid per character), renders a gear-run sweep per character (with limiter + lift-off crackle) to WAV + spectrogram PNG, every one-shot (tail decay check) and 13 s of radio. Current result: 0 problems.
 
 ## Known issues / notes
