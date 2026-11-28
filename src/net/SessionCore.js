@@ -184,6 +184,10 @@ export class SessionCore {
   /** After the transport joined a room: announce ourselves and wait for the leader's state. */
   _enterJoined() {
     this.isOnline = true;
+    // already admitted while the transport join was still settling (the leader answered our early hello): keep that
+    // state. Resetting it re-sent a hello without joinedAt, which the leader treats as a restarted client (loaded=false,
+    // car taken back by its AI until we re-report).
+    if (this.state && this._isAdmitted(this.state)) { this._sendHello(null); return; }
     this.state = null;
     this.joinedAt = Infinity;
     if (!this._self) this._makeSelfPlayer(Infinity, false);
