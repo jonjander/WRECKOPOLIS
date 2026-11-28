@@ -14,6 +14,12 @@ Branch `polish/art`. Files touched: `src/world/*` (not `stadium.js`), `src/cars/
      boardwalk 11.
    - **`track.sidewalks`**: `[{side: 'L'|'R', offset, points: Vector3[] (closed loop, about 8 m apart, on the sidewalk
      top), ts}]`.
+1b. **2D sprite pedestrians removed** (product-owner feedback; committed separately). Anyone you can drive into must be a
+   3D character, and the BLOOD MODE agent's 3D walkers and dogs now own the sidewalks and crossings. `life.js` no longer
+   has the sprite atlas, pedestrian blob shadows, panic/dive/launch logic or the `life:ped-hit` event. It keeps the
+   pigeon/seagull flocks, flag poles, steam vents and sprinklers; life CPU is now about 0.03–0.04 ms per frame. The
+   grandstand crowds behind barriers (crowd texture) are unchanged. Wherever section 2 below describes cartoon
+   pedestrians, that content is gone.
 2. **Derby spawn safety** (`arena.js`):
    - No `boom` or `propane` within 14 m of any spawn slot, or within a 32 m × 6.8 m lane in front of any slot. Such props
      are swapped for inert barrels.
