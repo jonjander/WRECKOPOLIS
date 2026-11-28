@@ -131,7 +131,7 @@ export class AIDriver {
     this._noise = 0; this._noiseT = 0;
     this._mistakeSeg = -1; this._mistakeType = 0; this._mistakeAmt = 0; this._lastBindSeg = -1;
     this._cornerSeg = -1; this._cornerMaxDev = 0; this._cornerOvershoot = false; this._cornerMaxSteer = 0; this._overCool = 0;
-    this._rb = 0; this._rbT = 0; this._blockedT = 0; this._lastSideBySide = -10; this._upY = 1; this._roll = 0; this._rollPrev = 0; this._rollRate = 0; this._rolling = false; this._rollT = 0; this._aPerp = 0; this._aReq = 0;
+    this._rb = 0; this._rbT = 0; this._blockedT = 0; this._lastSideBySide = -10; this._lastOver = 0; this._upY = 1; this._roll = 0; this._rollPrev = 0; this._rollRate = 0; this._rolling = false; this._rollT = 0; this._aPerp = 0; this._aReq = 0;
     this._startLat = null;
     // recovery
     this.state = 'drive'; this._revT = 0; this._revDur = 1.2; this._revSteer = 0; this._graceT = 1.5;
@@ -337,7 +337,12 @@ export class AIDriver {
     this._steerTo(px, pz, me, v, dt);
     // anti-roll reflex: tipping over -> unwind the wheel (it cuts lateral load) and lift
     if (this._rolling && !car.airborne) { this._rollT = 0.25; }
-    if (this._rollT > 0) { this._rollT -= dt; c.steer *= 0.15; }
+    if (this._rollT > 0) {
+      // severity: big lean or fast roll-rate -> unwind hard; mild two-wheeling -> ease off a bit
+      this._rollT -= dt;
+      const sev = Math.max(0.4, clamp((this._roll - 0.15) * 4, 0, 1), this._rollRate > 0.25 ? 1 : 0);
+      c.steer *= 1 - 0.85 * sev;
+    }
 
     // ---- target speed ----
     let vt = this._plan(me, v, autopilot);
@@ -402,7 +407,7 @@ export class AIDriver {
 
   /** Braking-distance look-ahead over the racing line -> target speed (m/s). */
   _plan(me, v, autopilot) {
-    const rl = this.rl, n = rl.n, sqrtR = rl.sqrtR, lc = rl.lcurv, dl = rl.dl, segF = this.segF, segLen = rl.segLen;
+    const rl = this.rl, n = rl.n, sqrtR = rl.sqrtR, lc = rl.lcurv, dl = rl.dl, segF = this.segF, segLen = rl.segLen, vcv = rl.vcurv;
     const rb = this._rb;
     const aLat = this.aLat * this.gripScale * this.cornerFrac * (1 + rb) * (autopilot ? 0.92 : 1);
     const aBr = Math.max(2.5, this.aBrake * this.brakeFrac);
@@ -419,7 +424,9 @@ export class AIDriver {
       const seg = (i / segLen) | 0;
       let f = segF[seg];
       if (seg === mSeg && mType === 1) f *= mAmt;
-      const vc2 = R * aLat * f;
+      let vc2 = R * aLat * f;
+      // crest inside a corner: the car goes light (less grip). Straight crests/jumps are taken flat out.
+      if (vcv[i] < -0.002 && R < 300) vc2 = vc2 / (1 - vc2 * vcv[i] / GRAV);
       const a2 = vc2 + 2 * aBr * Math.max(0, d);
       if (a2 < best2) { best2 = a2; bindI = i; bindVc2 = vc2; bindD = d; }
       if (d < nitroH && vc2 < nitro2) nitro2 = vc2;
@@ -509,6 +516,7 @@ export class AIDriver {
         this._overCool = 0.35; this._cornerOvershoot = true;
         this._adjustSegs(this._cornerStart, i, (nearWall || this._rolling) ? 0.95 : 0.97);
         this.gripScale = Math.max(0.55, this.gripScale * 0.993);
+        this._lastOver = this.time;
         if (telemetry.enabled) { telemetry.event(this, 'overshoot'); if (telemetry._traceAi === this) console.log(`[ai:over] i=${i} dev=${dev.toFixed(2)} wall=${nearWall} roll=${this._rolling} up=${this._upY.toFixed(2)} v=${v.toFixed(1)} k=${k.toFixed(4)}`); }
       }
     } else if (this._cornerSeg >= 0) {
@@ -516,7 +524,8 @@ export class AIDriver {
       if (!this._cornerOvershoot && this._cornerMaxDev < 0.7 && this._cornerMaxSteer < 0.92 && this.time - this._lastColl > 1.5) {
         const cap = 1.15 + 0.15 * this.aggression + this.personality.brakeRisk;
         this._adjustSegs(this._cornerStart, i, 1.035, cap);
-        this.gripScale = Math.min(1.5, this.gripScale * 1.008);
+        // probe upwards quickly while nothing has gone wrong for a while, slowly otherwise
+        this.gripScale = Math.min(1.5, this.gripScale * (this.time - this._lastOver > 15 ? 1.015 : 1.004));
       }
       this._cornerSeg = -1;
     }
