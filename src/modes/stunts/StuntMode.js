@@ -174,6 +174,8 @@ export class StuntMode extends Mode {
     this._autoHoldAt = 25 + Math.random() * 55;
     this._autoErr = (Math.random() - 0.5) * (Math.random() < 0.3 ? 5 : 2.5);
     this._autoToLip = Math.random() < 0.15;
+    this._autoRelD = 3 + Math.random() * 32; // only lets go (on a meter crossing) once this close to the lip
+
     this._autoTgt = null;
     this._disposeRagdoll();
     this._clearPopups();
@@ -703,7 +705,7 @@ export class StuntMode extends Mode {
     const k = this._meterT <= 1 ? this._meterT : 2 - this._meterT;
     const prev = this.aimAngle;
     this.aimAngle = min + (max - min) * k;
-    if (this.autoplay && this._aimHeld && !this._autoToLip && this._aimRealT > 0.3) {
+    if (this.autoplay && this._aimHeld && !this._autoToLip && this._aimRealT > 0.3 && this.localCar && -this.frameOf(this.localCar.position).s < this._autoRelD) {
       // let go when the meter crosses the wanted angle; the launch happens next frame at exactly the angle shown now
       const want = this._autoDesired();
       if ((prev - want) * (this.aimAngle - want) <= 0 || Math.abs(this.aimAngle - want) < 0.3) this._autoKey = false;
@@ -779,7 +781,7 @@ export class StuntMode extends Mode {
   _keyTest(realDt) {
     const T = this._kt || (this._kt = { att: 0, down: false, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, shot: false, logT: 0 });
     const key = (type) => { window.dispatchEvent(new KeyboardEvent(type, { code: 'ControlLeft', key: 'Control', ctrlKey: type === 'keydown' })); T.down = type === 'keydown'; console.log(`[keytest] ${type} ControlLeft (attempt ${this.attempt}, phase ${this.phase})`); };
-    if (T.att !== this.attempt) { if (T.down) key('keyup'); Object.assign(T, { att: this.attempt, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, logT: 0, reported: false, pressedAt: null, slowLogged: false, releaseAt: null }); }
+    if (T.att !== this.attempt) { if (T.down) key('keyup'); Object.assign(T, { att: this.attempt, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, logT: 0, reported: false, pressedAt: null, slowLogged: false, releaseAt: null, flS: 0, flN: 0, twS: 0, flLogged: false }); }
     const car = this.localCar; if (!car || !this.started) return;
     if (!T.w) { T.w = true; window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' })); } // throttle (held all test long)
     const d = -this.frameOf(car.position).s;
@@ -808,6 +810,16 @@ export class StuntMode extends Mode {
       if (T.down && this.attempt === 2) T.releaseAt = this.R.t + 0.5;
     }
     if (T.down && this.attempt === 2 && this.phase === 'flight' && this.R.t > (T.releaseAt ?? 9)) key('keyup');
+    // flail metric: mean limb angular speed relative to the torso while airborne (before touchdown)
+    if (this.phase === 'flight' && this.ragdoll?.parts && !this.R.touchdown && this.R.t > 0.3) {
+      try {
+        const tw = this.ragdoll.torso.angvel(); let sum = 0, n = 0;
+        for (const pp of this.ragdoll.parts) { if (!/Arm|Leg|head/.test(pp.name)) continue; const w = pp.body.angvel(); sum += Math.hypot(w.x - tw.x, w.y - tw.y, w.z - tw.z); n++; }
+        T.flS = (T.flS || 0) + sum / n; T.flN = (T.flN || 0) + 1;
+        const tws = Math.hypot(tw.x, tw.y, tw.z); T.twS = (T.twS || 0) + tws;
+        if (args().stuntKeyTest && this.attempt === 1 && this.R.t > 1.0 && !T.fshot && typeof args().stuntKeyTest === 'string') { T.fshot = true; const fp = args().stuntKeyTest.replace(/\.png$/, '_flight.png'); try { ipcSendSync('capture', fp); console.log(`[keytest] flight screenshot: ${fp}`); } catch {} }
+      } catch {}
+    } else if (this.phase === 'scored' && T.flN && !T.flLogged) { T.flLogged = true; console.log(`[keytest] attempt ${this.attempt} FLAIL: mean limb angvel rel. torso=${(T.flS / T.flN).toFixed(2)} rad/s, torso tumble=${(T.twS / T.flN).toFixed(2)} rad/s over ${T.flN} frames`); }
   }
 
   _logFlight(R) {
