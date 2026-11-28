@@ -53,7 +53,21 @@
     "portable": {
       "artifactName": "Wreckopolis.exe"
     },
-    "electronVersion": "45.5.0"
+    "electronVersion": "45.5.0",
+    "extraResources": [
+      {
+        "from": "music",
+        "to": "music",
+        "filter": [
+          "**/*.mp3",
+          "**/*.ogg",
+          "**/*.wav",
+          "**/*.m4a",
+          "**/*.flac",
+          "**/*.aac"
+        ]
+      }
+    ]
   },
   "dependencies": {}
 }
