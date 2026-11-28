@@ -1,4 +1,4 @@
-// STUB/BASE (owned by MODES agent): base class for all game modes (race, derby, stunts, attract/demo).
+// Base class for all game modes (race, derby, stunts, attract/demo). Owned by MODES agent.
 //
 // Lifecycle (driven by Game):
 //   const mode = createMode(eventDef, ctx)
@@ -8,16 +8,36 @@
 //   each frame:       mode.update(dt, alpha)
 //   mode.localFinished  (bool) -> Game reports session.reportResult(mode.getLocalResult())
 //   mode.isOver()       (bool, leader decides event end; mode can compute from session results + timers)
-//   mode.getHudState()  -> object consumed by UI HUD (see UI contract)
+//   mode.getHudState()  -> object consumed by UI HUD (see docs/handoff/MODES.md for the exact shape)
 //   mode.dispose()
+// Game reads: mode.localFinished, mode.cars, mode.localCar, mode.track, mode.ais, mode.def, mode.elapsed
 //
 // ctx = { game, renderer, scene, camera, cameraRig, physics, fx, debris, audio, ui, net, session, replicator, input, def, quality }
+//
+// Shared behavior implemented here (subclasses customize via hooks):
+//   - car spawning + AI creation for every car this peer owns that is not the local player's (AI / disconnected humans)
+//   - ownership changes on 'session:changed' -> replicator.setOwner + AI takeover / hand-back
+//   - countdown beeps + 'mode:go'
+//   - respawn on reset key / out of bounds / water / flipped / AI stuck, with a ~2 s ghost period (no car-car collisions)
+//   - wreck -> "WRECKED!" -> repaired respawn after ~3 s (hook: onCarWrecked)
+//   - driver ejection -> camera follows the ragdoll (local) -> respawn + car.restoreDriver()
+//   - THPS-style scoring (ScoreKeeper) + score sync for remote cars
 import * as THREE from 'three';
 import { bus, Subscriptions } from '../core/events.js';
 import { Car } from '../vehicle/Car.js';
 import { getSpec } from '../vehicle/specs.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { makeRng } from '../core/rng.js';
+import { G, groups } from '../physics/physics.js';
+import { makeChaseCam } from './cams.js';
+
+// Ghosted cars keep colliding with the world but not with other cars.
+const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER);
+const GHOST_TIME = 2.2;
+const WRECK_RESPAWN_DELAY = 3.0;
+const EJECT_RESPAWN_DELAY = 3.6;
+
+function upY(q) { return 1 - 2 * (q.x * q.x + q.z * q.z); }
 
 export class Mode {
   constructor(def, ctx) {
@@ -32,17 +52,45 @@ export class Mode {
     this.subs = new Subscriptions();
     this.rng = makeRng(def.seed || 1);
     this.elapsed = 0;            // seconds since GO
+    this.time = 0;               // seconds since load (sim time)
+    this.carState = new Map();   // carId -> per-car bookkeeping (see _cs)
+    this.scoring = null;
+    this.message = null;         // persistent HUD message (string) or null
+    this._messageUntil = 0;
+    this._resetRequested = false;
+    this._lastBeep = 99;
+    this._hud = { damage: { front: 0, rear: 0, left: 0, right: 0 } };
+    this._minimap = null;
+    this._minimapCars = [];
+    this._scoreSyncT = 0;
+    this._followOverride = null;
+    this._disposed = false;
+    this.spectating = false;
+    this.subs.on('session:changed', ({ state } = {}) => this._safe(() => this._onSessionChanged(state)));
+    this.subs.on('driver:ejected', (e) => this._safe(() => this._onDriverEjected(e)));
+    this._offRespawnEvt = null;
+    this._offScoreEvt = null;
   }
 
   get kind() { return this.def.kind; }
+  get isAttract() { return this.def.kind === 'attract' || !!this.def.attract; }
+  get localId() { return this.ctx.net.localId; }
+
+  _safe(fn) { try { return fn(); } catch (e) { console.error('[mode]', e && e.stack || e); } }
 
   async load() {}
 
+  /** Sorted, non-spectator session players (stable order on all peers). */
+  sessionPlayers() {
+    const ps = this.ctx.session?.state?.players || {};
+    return Object.values(ps).filter((p) => p && !p.spectator)
+      .sort((a, b) => ((a.isAI ? 1 : 0) - (b.isAI ? 1 : 0)) || ((a.joinedAt || 0) - (b.joinedAt || 0)) || String(a.id).localeCompare(String(b.id)));
+  }
+
   /** Create cars for all session players at the given spawn points (sorted by stable player order). */
   spawnCars(spawnPoints) {
-    const { session, net, replicator, scene, audio, fx } = this.ctx;
-    const players = Object.values(session.state.players).filter((p) => !p.spectator)
-      .sort((a, b) => (a.isAI - b.isAI) || (a.joinedAt - b.joinedAt) || a.id.localeCompare(b.id));
+    const { net, replicator, audio, fx } = this.ctx;
+    const players = this.sessionPlayers();
     players.forEach((p, i) => {
       const sp = spawnPoints[i % spawnPoints.length];
       const car = new Car({
@@ -50,80 +98,423 @@ export class Mode {
         position: sp.position, quaternion: sp.quaternion, isLocal: p.ownerId === net.localId,
       });
       this.cars.set(car.id, car);
-      replicator.addCar(car, p.ownerId);
-      audio.attachCar(car);
-      fx.attachCar(car);
-      if (p.isAI) this.ais.set(car.id, new AIDriver(car, { track: this.track, mode: this, skill: 0.5 + this.rng.next() * 0.5, aggression: this.rng.next(), rng: this.rng.fork(p.id) }));
+      try { replicator.addCar(car, p.ownerId); } catch (e) { console.error('[mode] replicator.addCar', e); }
+      try { audio.attachCar(car); } catch (e) { console.error(e); }
+      try { fx.attachCar(car); } catch (e) { console.error(e); }
+      const cs = this._cs(car); cs.ownerId = p.ownerId;
       if (p.id === net.localId) this.localCar = car;
     });
+    for (const car of this.cars.values()) this._syncAI(car, this.ctx.session?.state?.players?.[car.playerId]);
+    // remote owners tell us when they respawn a car so we can ghost it locally too
+    this._offRespawnEvt = this.ctx.replicator?.onEvent?.('mode:respawn', (d) => {
+      const car = d && this.cars.get(d.carId);
+      if (car && !car.isLocal) this.setGhost(car, GHOST_TIME);
+    }) || null;
+    this._offScoreEvt = this.ctx.replicator?.onEvent?.('mode:score', (d) => {
+      if (!this.scoring || !d || !Array.isArray(d.list)) return;
+      for (const s of d.list) this.scoring.applySnapshot(s);
+    }) || null;
+    console.log(`[mode] ${this.kind}: spawned ${this.cars.size} cars (local: ${this.localCar ? this.localCar.name : 'spectator'})`);
   }
 
-  start(startAt) { this.startAt = startAt; }
+  /** AI driver factory (subclasses tweak behavior/skill). */
+  createAI(car, player) {
+    const r = makeRng(String(this.def.seed || 1) + ':' + car.id);
+    return new AIDriver(car, { track: this.track, mode: this, skill: 0.55 + r.next() * 0.45, aggression: r.next(), rng: r });
+  }
+
+  _syncAI(car, player) {
+    if (!car) return;
+    if (car === this.localCar && car.playerId === this.localId) return; // own car (incl. debug --autodrive / post-finish AI)
+    const owned = car.isLocal;
+    const has = this.ais.has(car.id);
+    if (owned && !has) {
+      try { const ai = this.createAI(car, player); if (ai) this.ais.set(car.id, ai); } catch (e) { console.error('[mode] createAI', e); }
+    } else if (!owned && has) {
+      try { this.ais.get(car.id).dispose?.(); } catch {}
+      this.ais.delete(car.id);
+    }
+  }
+
+  _onSessionChanged(state) {
+    if (!state || !state.players || this._disposed) return;
+    for (const car of this.cars.values()) {
+      const p = state.players[car.playerId];
+      if (!p) continue;
+      const cs = this._cs(car);
+      if (p.ownerId && p.ownerId !== cs.ownerId) {
+        cs.ownerId = p.ownerId;
+        try { this.ctx.replicator.setOwner(car.id, p.ownerId); } catch (e) { console.error('[mode] setOwner', e); }
+        if (car.isLocal !== (p.ownerId === this.localId)) car.setAuthority?.(p.ownerId === this.localId);
+        console.log(`[mode] owner of ${car.name} -> ${p.ownerId === this.localId ? 'me' : p.ownerId}`);
+      }
+      this._syncAI(car, p);
+    }
+  }
+
+  _cs(car) {
+    let cs = this.carState.get(car.id);
+    if (!cs) {
+      cs = {
+        ownerId: null, ghostUntil: 0, savedGroups: null, wasWrecked: false, wreckRespawnAt: 0, ejectRespawnAt: 0,
+        flippedT: 0, waterT: 0, lastRespawn: -99, out: false, wrecks: 0, blink: false,
+      };
+      this.carState.set(car.id, cs);
+    }
+    return cs;
+  }
+
+  start(startAt) {
+    this.startAt = startAt;
+    console.log(`[mode] ${this.kind}: start scheduled in ${((startAt - this.ctx.net.time()) / 1000).toFixed(1)}s`);
+  }
+
+  /** True when the local player may drive (UI not capturing input). */
+  get inputEnabled() { return this.ctx.ui?.wantsGameInput !== false; }
 
   /** Local player input -> local car controls (respect countdown). */
   applyLocalInput(dt) {
     const car = this.localCar; if (!car || !car.isLocal) return;
+    if (this.ais.has(car.id)) { this._resetRequested = false; return; } // autodrive / post-finish autopilot
     const inp = this.ctx.input.getDriveInput(dt);
-    const go = this.started;
+    const en = this.inputEnabled;
+    const go = this.started && en;
     car.controls.throttle = go ? inp.throttle : 0;
-    car.controls.brake = go ? inp.brake : inp.brake;
-    car.controls.steer = inp.steer;
+    car.controls.brake = en ? inp.brake : 1;
+    car.controls.steer = en ? inp.steer : 0;
     car.controls.handbrake = go ? inp.handbrake : true;
     car.controls.nitro = go && inp.nitro;
-    if (inp.reset && go) this.respawnCar(car);
-    this.ctx.cameraRig.lookBack = inp.lookBack;
+    if (this._resetRequested) {
+      this._resetRequested = false;
+      const cs = this._cs(car);
+      if (go && !cs.out && !cs.wreckRespawnAt && !cs.ejectRespawnAt) this.respawnCar(car);
+    }
+    if (this.ctx.cameraRig) this.ctx.cameraRig.lookBack = en && inp.lookBack;
   }
 
-  respawnCar(car) {
-    if (!this.track) return;
+  // ------------------------------------------------------------------ respawn / ghost
+  /** Where to respawn a car (override per mode). */
+  getRespawnTransform(car) {
+    if (!this.track) return null;
     const cl = this.track.path.getClosest(car.position);
-    const r = this.track.getRespawn(cl.t);
-    car.reset(r.position, r.quaternion);
-    bus.emit('car:respawn', { car });
+    return this.track.getRespawn(cl.t);
   }
+
+  respawnCar(car, { repair = false, transform = null } = {}) {
+    if (!car || this._disposed) return;
+    const cs = this._cs(car);
+    if (this.time - cs.lastRespawn < 0.5) return;
+    let r = null;
+    try { r = transform || this.getRespawnTransform(car); } catch (e) { console.error('[mode] getRespawnTransform', e); }
+    if (!r) return;
+    cs.lastRespawn = this.time; cs.flippedT = 0; cs.waterT = 0; cs.wreckRespawnAt = 0; cs.ejectRespawnAt = 0;
+    const wasWrecked = car.wrecked;
+    try {
+      if (car.driverEjected) car.restoreDriver?.();
+      car.reset(r.position, r.quaternion, { repair: repair || wasWrecked });
+    } catch (e) { console.error('[mode] respawn', e); }
+    cs.wasWrecked = !!car.wrecked;
+    car.controls.throttle = 0; car.controls.nitro = false;
+    this.setGhost(car, GHOST_TIME);
+    const ai = this.ais.get(car.id); if (ai) { ai.wantsReset = false; ai._stuck = 0; ai._t = null; ai.onRespawn?.(); }
+    this.scoring?.bail(car, null);
+    this.onCarRespawned(car);
+    bus.emit('car:respawn', { car });
+    try { this.ctx.replicator?.sendEvent?.('mode:respawn', { carId: car.id }); } catch {}
+    if (car === this.localCar && this._followOverride) this._clearFollow();
+  }
+
+  onCarRespawned(car) {}
+
+  /** Temporarily disable car-car collisions for this car (respawn protection). */
+  setGhost(car, seconds) {
+    const cs = this._cs(car);
+    cs.ghostUntil = Math.max(cs.ghostUntil, this.time + seconds);
+    if (cs.savedGroups) return;
+    const b = car.body; if (!b) return;
+    try {
+      cs.savedGroups = [];
+      const n = b.numColliders();
+      for (let i = 0; i < n; i++) {
+        const c = b.collider(i);
+        const g = c.collisionGroups();
+        cs.savedGroups.push([c, g]);
+        const member = (g >>> 16) & 0xffff, filter = g & 0xffff;
+        c.setCollisionGroups(member & G.CAR ? GHOST_GROUPS : groups(member, filter & ~G.CAR));
+      }
+    } catch (e) { console.error('[mode] setGhost', e); cs.savedGroups = null; }
+  }
+
+  _endGhost(car, cs) {
+    cs.ghostUntil = 0;
+    if (cs.savedGroups) {
+      for (const [c, g] of cs.savedGroups) { try { c.setCollisionGroups(g); } catch {} }
+      cs.savedGroups = null;
+    }
+    if (cs.blink) { cs.blink = false; if (car.object) car.object.visible = true; }
+  }
+
+  isGhost(car) { const cs = this.carState.get(car.id); return !!cs && cs.ghostUntil > this.time; }
+
+  /** Local-authority checks that trigger an automatic respawn. */
+  _checkAutoRespawn(car, cs, dt) {
+    if (cs.out || cs.wreckRespawnAt || cs.ejectRespawnAt) return;
+    const tr = this.track;
+    const p = car.position;
+    if (tr && tr.bounds) {
+      const b = tr.bounds;
+      if (p.y < b.min.y || p.x < b.min.x || p.x > b.max.x || p.z < b.min.z || p.z > b.max.z) { this.respawnCar(car); return; }
+    }
+    if (tr && typeof tr.isInWater === 'function') {
+      let wet = false; try { wet = !!tr.isInWater(p); } catch {}
+      cs.waterT = wet ? cs.waterT + dt : 0;
+      if (cs.waterT > 0.9) {
+        if (car === this.localCar) this.flash('SPLASHDOWN!', 'The fish say hi', 'warn', 1200);
+        this.respawnCar(car); return;
+      }
+    }
+    let needs = false;
+    try { needs = typeof car.needsRespawn === 'function' ? !!car.needsRespawn() : !!car.needsRespawn; } catch {}
+    // own flip detection (stub cars have no needsRespawn)
+    const flipped = upY(car.quaternion) < 0.3 && car.velocity.lengthSq() < 9;
+    cs.flippedT = flipped ? cs.flippedT + dt : 0;
+    if (needs || cs.flippedT > 2.6) { this.respawnCar(car); return; }
+    const ai = this.ais.get(car.id);
+    if (ai && ai.wantsReset) this.respawnCar(car);
+  }
+
+  // ------------------------------------------------------------------ wreck / eject
+  /** Hook: a car's wrecked flag went up (all cars, local and remote). Default: repaired respawn after ~3 s. */
+  onCarWrecked(car) {
+    const cs = this._cs(car);
+    cs.wrecks++;
+    if (car.isLocal) cs.wreckRespawnAt = this.time + WRECK_RESPAWN_DELAY;
+    if (car === this.localCar && !this.isAttract) {
+      this.flash('WRECKED!', 'Fresh car incoming...', 'warn', 2400);
+      this.setMessage('WRECKED!', WRECK_RESPAWN_DELAY);
+      try { this.ctx.audio.play('crowd_groan', { volume: 0.6 }); } catch {}
+    }
+  }
+
+  _onDriverEjected({ car, ragdoll } = {}) {
+    if (!car || this.cars.get(car.id) !== car || this._disposed) return;
+    this.scoring?.bail(car, 'EJECTED!');
+    this.onDriverEjected(car, ragdoll);
+  }
+
+  /** Hook: driver flew out of a car (crash). Default: follow cam for local player, respawn + restore after ~3.6 s. */
+  onDriverEjected(car, ragdoll) {
+    const cs = this._cs(car);
+    if (car.isLocal) { cs.ejectRespawnAt = Math.max(cs.wreckRespawnAt, this.time + EJECT_RESPAWN_DELAY); cs.wreckRespawnAt = 0; }
+    if (car === this.localCar && !this.isAttract) {
+      this.flash('EJECTED!', 'Through the windshield!', 'warn', 2200);
+      if (ragdoll) this._followRagdoll(ragdoll);
+    }
+  }
+
+  _followRagdoll(ragdoll) {
+    const rig = this.ctx.cameraRig; if (!rig) return;
+    const getP = () => (ragdoll.getPosition ? ragdoll.getPosition() : ragdoll.position) || null;
+    const getV = () => ragdoll.velocity || null;
+    this._followOverride = makeChaseCam(getP, getV, { dist: 8, height: 3, side: 3, lerp: 3, startFrom: this.ctx.camera.position.clone() });
+    rig.setOverride(this._followOverride);
+  }
+
+  _clearFollow() {
+    if (this.ctx.cameraRig && this.ctx.cameraRig.override === this._followOverride) this.ctx.cameraRig.setOverride(null);
+    this._followOverride = null;
+  }
+
+  // ------------------------------------------------------------------ messages
+  /** Transient big text via UI ('ui:message'). */
+  flash(text, sub = undefined, style = 'big', ms = 1500) {
+    if (this.isAttract) return;
+    bus.emit('ui:message', { text, sub, style, ms });
+  }
+  /** Persistent HUD message (getHudState().message) for `seconds`. */
+  setMessage(text, seconds = 2) { this.message = text; this._messageUntil = this.time + seconds; }
+
+  // ------------------------------------------------------------------ loop
+  /** Hook for AI rubber banding (race). */
+  getRaceState() { return undefined; }
 
   fixedUpdate(dt) {
     const net = this.ctx.net;
-    if (!this.started && this.startAt !== null && net.time() >= this.startAt) { this.started = true; bus.emit('mode:go', { mode: this }); }
+    this.time += dt;
+    if (!this.started && this.startAt !== null && net.time() >= this.startAt) {
+      this.started = true;
+      console.log(`[mode] ${this.kind}: GO`);
+      if (!this.isAttract) { try { this.ctx.audio.play('go'); } catch {} bus.emit('mode:go', { mode: this }); }
+      this._safe(() => this.onGo());
+    }
     if (this.started) this.elapsed += dt;
     this.applyLocalInput(dt);
+    const raceState = this.getRaceState();
+    const world = { cars: this.cars, mode: this, raceState };
     for (const [id, ai] of this.ais) {
       const car = this.cars.get(id);
       if (!car || !car.isLocal) continue;
-      if (!this.started) { car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; continue; }
-      ai.fixedUpdate(dt, { cars: this.cars, mode: this });
-      if (ai.wantsReset) { this.respawnCar(car); ai.wantsReset = false; ai._stuck = 0; }
+      const cs = this._cs(car);
+      if (!this.started || cs.out || car.wrecked) { car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; car.controls.nitro = false; continue; }
+      try { ai.fixedUpdate(dt, world); } catch (e) { console.error('[mode] ai', e && e.stack || e); }
     }
     for (const car of this.cars.values()) {
-      car.fixedUpdate(dt);
-      if (car.isLocal && this.track && car.position.y < this.track.bounds.min.y) this.respawnCar(car);
+      try { car.fixedUpdate(dt); } catch (e) { console.error('[mode] car.fixedUpdate', e && e.stack || e); }
     }
-    this.ctx.replicator.fixedUpdate(dt);
-    this.track?.fixedUpdate(dt);
+    try { this.ctx.replicator?.fixedUpdate(dt); } catch (e) { console.error('[mode] replicator', e); }
+    try { this.track?.fixedUpdate(dt); } catch (e) { console.error('[mode] track.fixedUpdate', e); }
   }
 
-  postPhysics(dt) { for (const car of this.cars.values()) car.postPhysics(dt); }
+  onGo() {}
+
+  postPhysics(dt) {
+    for (const car of this.cars.values()) {
+      try { car.postPhysics(dt); } catch (e) { console.error('[mode] car.postPhysics', e && e.stack || e); }
+    }
+    for (const car of this.cars.values()) {
+      const cs = this._cs(car);
+      if (car.wrecked && !cs.wasWrecked) {
+        cs.wasWrecked = true;
+        this._safe(() => this.scoring?.onWrecked(car));
+        this._safe(() => this.onCarWrecked(car));
+      } else if (!car.wrecked && cs.wasWrecked) cs.wasWrecked = false;
+      if (cs.ghostUntil && this.time >= cs.ghostUntil) this._endGhost(car, cs);
+      if (!car.isLocal) continue;
+      if (cs.wreckRespawnAt && this.time >= cs.wreckRespawnAt) { this.respawnCar(car, { repair: true }); continue; }
+      if (cs.ejectRespawnAt && this.time >= cs.ejectRespawnAt) {
+        try { car.restoreDriver?.(); } catch (e) { console.error(e); }
+        this.respawnCar(car, { repair: car.wrecked });
+        continue;
+      }
+      if (this.started) this._safe(() => this._checkAutoRespawn(car, cs, dt));
+    }
+    if (this.scoring) {
+      this._safe(() => this.scoring.fixedUpdate(dt));
+      this._scoreSyncT += dt;
+      if (this._scoreSyncT > 1 && this.ctx.session?.isOnline) {
+        this._scoreSyncT = 0;
+        const list = [];
+        for (const car of this.cars.values()) if (car.isLocal) list.push(this.scoring.snapshot(car));
+        if (list.length) try { this.ctx.replicator?.sendEvent?.('mode:score', { list }); } catch {}
+      }
+    }
+  }
 
   update(dt, alpha) {
-    for (const car of this.cars.values()) car.update(dt, alpha);
-    this.track?.update(dt, this.ctx.camera);
+    const inp = this.ctx.input;
+    if (inp && this.inputEnabled && inp.pressed?.('reset')) this._resetRequested = true;
+    if (!this.started && this.startAt !== null && !this.isAttract) {
+      const secs = Math.ceil(this.countdown());
+      if (secs <= 3 && secs >= 1 && secs !== this._lastBeep) { this._lastBeep = secs; try { this.ctx.audio.play('countdown'); } catch {} }
+    }
+    if (this.message && this.time > this._messageUntil) this.message = null;
+    for (const car of this.cars.values()) {
+      try { car.update(dt, alpha); } catch (e) { console.error('[mode] car.update', e && e.stack || e); }
+      const cs = this.carState.get(car.id);
+      if (cs && cs.ghostUntil > this.time && car.object) {
+        cs.blink = true;
+        car.object.visible = (Math.floor(this.time * 14) & 1) === 0 || cs.ghostUntil - this.time < 0.15;
+      }
+    }
+    try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
   }
 
   /** Seconds left in countdown (or 0). */
   countdown() { return this.startAt === null ? 99 : Math.max(0, (this.startAt - this.ctx.net.time()) / 1000); }
 
-  getLocalResult() { return { playerId: this.ctx.net.localId }; }
+  // ------------------------------------------------------------------ results / HUD
+  getLocalResult() { return { playerId: this.localId }; }
   isOver() { return false; }
+
+  /** Report a result for a car this peer owns that is not the local player's (AI / disconnected humans). */
+  reportOwnedResult(result) {
+    try { if (!this.isAttract && this.ctx.session?.state) this.ctx.session.reportResult(result); } catch (e) { console.error('[mode] reportResult', e); }
+  }
+
+  /** Name of the car the spectator camera currently watches. */
+  spectateName() {
+    const rig = this.ctx.cameraRig;
+    const t = rig?.spectateTarget || rig?.specTarget || rig?.target;
+    return t && t.name ? t.name : null;
+  }
+
+  getMinimap() {
+    if (!this._minimap) {
+      let pts = null, bounds = null;
+      try {
+        const mm = this.track?.getMinimap?.();
+        if (Array.isArray(mm)) pts = mm;
+        else if (mm && Array.isArray(mm.points)) { pts = mm.points; bounds = mm.bounds || null; }
+      } catch (e) { console.error('[mode] getMinimap', e); }
+      if (!pts && this.track?.path?.samples) {
+        const S = this.track.path.samples; const step = Math.max(1, Math.floor(S.length / 160));
+        pts = [];
+        for (let i = 0; i < S.length; i += step) pts.push([S[i].position.x, S[i].position.z]);
+      }
+      if (!pts || !pts.length) return null;
+      pts = pts.map((p) => (Array.isArray(p) ? p : [p.x, p.z ?? p.y]));
+      if (!bounds) {
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const [x, z] of pts) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; }
+        const pad = Math.max(maxX - minX, maxZ - minZ) * 0.06 + 5;
+        bounds = { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad };
+      }
+      this._minimap = { points: pts, bounds, cars: this._minimapCars };
+    }
+    const list = this._minimapCars;
+    let i = 0;
+    for (const car of this.cars.values()) {
+      const cs = this.carState.get(car.id);
+      if (cs && cs.out) continue;
+      let o = list[i]; if (!o) { o = { x: 0, z: 0, color: '#fff', isLocal: false, id: '' }; list[i] = o; }
+      o.x = car.position.x; o.z = car.position.z; o.color = car.color; o.isLocal = car === this.localCar; o.id = car.id;
+      i++;
+    }
+    list.length = i;
+    return this._minimap;
+  }
+
+  /** Common HUD fields (subclasses add theirs). Returns a reused object. */
   getHudState() {
+    const h = this._hud;
     const c = this.localCar;
-    return { kind: this.kind, countdown: this.countdown(), started: this.started, speedKmh: c ? c.speedKmh : 0, rpm: c?.rpm, maxRpm: c?.maxRpm, gear: c?.gear, nitro: c?.nitro ?? 0, health: c?.health ?? 1 };
+    h.kind = this.kind;
+    h.countdown = this.countdown();
+    h.started = this.started;
+    if (c) {
+      h.speedKmh = c.speedKmh || 0; h.rpm = c.rpm; h.maxRpm = c.maxRpm; h.gear = c.gear;
+      h.nitro = c.nitro ?? 0; h.nitroActive = !!c.nitroActive; h.health = c.health ?? 1;
+      const d = c.damage || {};
+      h.damage.front = d.front || 0; h.damage.rear = d.rear || 0; h.damage.left = d.left || 0; h.damage.right = d.right || 0;
+    } else {
+      h.speedKmh = 0; h.rpm = 0; h.maxRpm = 1; h.gear = 0; h.nitro = 0; h.nitroActive = false; h.health = 1;
+    }
+    h.spectating = !!this.spectating || !c;
+    h.spectateName = h.spectating ? this.spectateName() : null;
+    h.combo = this.scoring && c ? this.scoring.getCombo(c) : null;
+    h.score = this.scoring && c ? this.scoring.scoreOf(c) : 0;
+    h.message = this.message;
+    return h;
   }
 
   dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+    try { if (this.ctx.game?.loop) this.ctx.game.loop.timeScale = 1; this.ctx.audio?.setSlowmo?.(0); } catch {}
+    this._clearFollow();
     this.subs.dispose();
-    for (const ai of this.ais.values()) ai.dispose();
-    for (const car of this.cars.values()) { this.ctx.audio.detachCar(car); this.ctx.fx.detachCar(car); car.dispose(); }
+    try { this._offRespawnEvt?.(); this._offScoreEvt?.(); } catch {}
+    try { this.scoring?.dispose(); } catch (e) { console.error(e); }
+    for (const ai of this.ais.values()) { try { ai.dispose?.(); } catch (e) { console.error(e); } }
+    this.ais.clear();
+    for (const car of this.cars.values()) {
+      try { this.ctx.audio.detachCar(car); } catch (e) { console.error(e); }
+      try { this.ctx.fx.detachCar(car); } catch (e) { console.error(e); }
+      try { this.ctx.replicator?.removeCar?.(car.id); } catch {}
+      try { car.dispose(); } catch (e) { console.error(e); }
+    }
     this.cars.clear();
-    this.track?.dispose();
+    this.carState.clear();
+    try { this.track?.dispose(); } catch (e) { console.error(e); }
   }
 }
