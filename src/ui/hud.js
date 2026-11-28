@@ -650,8 +650,9 @@ export class Hud {
     const rows = st.length ? st : Object.values(sess?.players || {}).map((p, i) => ({ id: p.id, name: p.name, position: i + 1, isLocal: p.id === this.game.session?.localId, isAI: p.isAI }));
     for (const s of rows.slice(0, 20)) {
       const pl = sess?.players?.[s.id];
-      const peer = this.game.net?.peers?.get?.(s.id);
-      const ping = s.isLocal ? '—' : s.isAI || pl?.isAI ? 'CPU' : peer?.rtt !== undefined ? Math.round(peer.rtt) + 'ms' : '';
+      let rtt;
+      try { const ps = this.game.session?.peerStats?.(s.id); rtt = ps?.ping ?? this.game.net?.peers?.get?.(s.id)?.rtt; } catch {}
+      const ping = s.isLocal ? '—' : s.isAI || pl?.isAI ? 'CPU' : rtt !== undefined && rtt !== null ? Math.round(rtt) + 'ms' : '';
       const pts = sess?.standings?.[s.id];
       const gap = s.finished ? 'FIN' : s.wrecked ? 'WRECKED' : s.disconnected ? 'DC' : fmtGap(s.gap);
       html += `<div class="row${s.isLocal ? ' me' : ''}"><span class="rk">${s.position || ''}</span><span class="chip" style="background:${escapeHtml(s.color || this._colorFor(s.id) || '#fff')}"></span><span>${escapeHtml(String(s.name || '?').toUpperCase())}</span><span class="num">${gap}</span><span class="num">${ping}</span><span class="num">${pts ?? ''}</span></div>`;

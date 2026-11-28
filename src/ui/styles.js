@@ -119,7 +119,7 @@ export const CSS = `
 .wk-screen.intro .wk-tagline { animation-delay: 1.1s; }
 .wk-screen.intro .wk-menu-desc span { animation-delay: 1.15s; }
 .wk-flash { position:absolute; inset:0; background: #fff8d0; opacity:0; animation: wkFlash .6s .45s ease-out both; pointer-events:none; }
-.wk-main-left { position:absolute; left:0; top:0; bottom:0; width: 44rem; background: linear-gradient(100deg, rgba(255,210,26,.0) 0%, rgba(40,20,120,.55) 0%, rgba(40,20,120,.35) 70%, rgba(40,20,120,0) 100%);
+.wk-main-left { position:absolute; left:0; top:0; bottom:0; width: 44rem; background: linear-gradient(100deg, rgba(var(--pa),.5) 0%, rgba(var(--pa),.3) 70%, rgba(var(--pa),0) 100%);
   clip-path: polygon(0 0, 100% 0, 78% 100%, 0 100%); }
 .wk-main-left::before { content:''; position:absolute; inset:0; background: ${HALFTONE}; opacity:.5; }
 .wk-logo-wrap { position:absolute; left:3.2rem; top:3.2rem; transform-origin: 30% 60%; animation: wkWobble 4s ease-in-out infinite; }
@@ -273,7 +273,7 @@ export const CSS = `
 
 /* ---------- HUD ---------- */
 .wk-hud { position:absolute; inset:0; pointer-events:none; }
-.wk-hud.dim > *:not(.wk-msgs) { opacity:.55; }
+.wk-hud.dim > *:not(.wk-msgs):not(.wk-hurt) { opacity:.55; }
 .wk-leftcol { position:absolute; left:2rem; top:1.6rem; display:flex; flex-direction:column; align-items:flex-start; gap:.7rem; }
 .wk-hud.board .wk-msgs, .wk-hud.board .wk-tricks { opacity:0; }
 .wk-pos { position:relative; display:flex; align-items:flex-end; transform: skewX(-10deg); padding-bottom:.35rem; }
