@@ -23,6 +23,8 @@ import { TAGLINES, pick, ordinal, escapeHtml } from './data.js';
 import { args } from '../core/env.js';
 import { settings } from '../core/settings.js';
 import { runUiTest, runMpUiTest } from './uitest.js';
+import { NameTags } from './nametags.js';
+import { initPlayerColors } from './playerColors.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
 const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
@@ -56,7 +58,8 @@ export class UI {
     this.toastLayer = h('div', 'wk-toasts');
     this.musicLayer = h('div', 'wk-layer');
     this.fpsEl = h('div', 'wk-fps wk-hide');
-    this.root.append(this.bgFill, this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
+    this.nameTags = new NameTags(this); // floating name tags over the other humans' cars / stunt ghosts (under the HUD)
+    this.root.append(this.bgFill, this.nameTags.el, this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
     this.toasts = [];
 
     this._onResize = () => this._resize();
@@ -66,6 +69,8 @@ export class UI {
 
     // give the camera rig access to the game (slow-mo, physics raycasts, session)
     try { game.cameraRig?.attachGame?.(game); } catch (e) { console.error(e); }
+    // humans who never picked a paint get a distinct bright colour (deterministic from playerId, de-duplicated per session)
+    try { initPlayerColors(game); } catch (e) { console.error('[ui] player colors', e); }
 
     const subs = this.subs = new Subscriptions();
     subs.on('ui:message', (m = {}) => this._uiMessage(m));
@@ -257,6 +262,7 @@ export class UI {
       try { hs = g.mode?.getHudState?.() || null; } catch (e) { if (!this._hsErr) { this._hsErr = true; console.error('[ui] getHudState threw', e); } }
       this.hud.update(dt, hs);
     }
+    try { this.nameTags.update(dt); } catch (e) { if (!this._tagErr) { this._tagErr = true; console.error('[ui] name tags failed', e && e.stack || e); } }
     // fallback backdrop when there is no scene behind a menu
     const needBg = !g.mode && !GAME_SCREENS.has(this.screen) && this.screen !== 'loading' && this.screen !== 'garage';
     if (this.bgFill._on !== needBg) { this.bgFill._on = needBg; this.bgFill.classList.toggle('wk-hide', !needBg); }
@@ -277,6 +283,7 @@ export class UI {
 
   dispose() {
     this.subs.dispose();
+    try { this.nameTags?.dispose(); } catch {}
     window.removeEventListener('resize', this._onResize);
     try { this.cur?.dispose(); } catch {}
     this.root.innerHTML = '';

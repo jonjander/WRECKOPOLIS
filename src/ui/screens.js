@@ -8,6 +8,7 @@ import { settings } from '../core/settings.js';
 import { nodeRequire, GAME_VERSION } from '../core/env.js';
 import { bus, Subscriptions } from '../core/events.js';
 import { CAR_SPECS, CAR_COLORS, getSpec } from '../vehicle/specs.js';
+import { localSessionColor } from './playerColors.js';
 import { TRACKS } from '../world/tracks.js';
 import * as MODES from '../modes/index.js';
 import { GaragePreview } from './garagePreview.js';
@@ -340,7 +341,7 @@ export class GarageScreen extends Screen {
     const specs = CAR_SPECS;
     this.menu = new Menu(ui, [
       { label: 'CAR', type: 'select', options: specs.map((s, i) => ({ value: s.id, label: `${s.name.toUpperCase()}  ${i + 1}/${specs.length}` })), get: () => settings.carId, set: (v) => { settings.carId = v; this.changed(); } },
-      { label: 'PAINT', type: 'select', options: CAR_COLORS.map((c, i) => ({ value: c, label: PAINT_NAMES[i] || `CUSTOM #${i + 1}` })), get: () => settings.carColor, set: (v) => { settings.carColor = v; this.changed(); } },
+      { label: 'PAINT', type: 'select', options: CAR_COLORS.map((c, i) => ({ value: c, label: PAINT_NAMES[i] || `CUSTOM #${i + 1}` })), get: () => settings.carColor, set: (v) => { settings.carColorPicked = true; settings.carColor = v; this.changed(); } },
       { label: 'NAME', type: 'input', maxLength: 16, placeholder: 'YOUR NAME', get: () => settings.playerName, set: (v) => { const n = String(v).trim().slice(0, 16); if (n) { settings.playerName = n; this.pushSession(); } } },
       { label: 'DONE', cls: 'go', action: () => this.back() },
     ], { onBack: () => this.back() });
@@ -349,7 +350,7 @@ export class GarageScreen extends Screen {
     this.info = h('div', 'wk-unskew'); info.appendChild(this.info);
     col.appendChild(info);
     this.sw = h('div', 'wk-swatches wk-i');
-    CAR_COLORS.forEach((c) => { const s = h('div', 'wk-sw'); s.style.background = c; s.onclick = () => { settings.carColor = c; ui.sfx('move'); this.changed(); }; s._c = c; this.sw.appendChild(s); });
+    CAR_COLORS.forEach((c) => { const s = h('div', 'wk-sw'); s.style.background = c; s.onclick = () => { settings.carColorPicked = true; settings.carColor = c; ui.sfx('move'); this.changed(); }; s._c = c; this.sw.appendChild(s); });
     col.appendChild(this.sw);
     this.el.appendChild(col);
     this.foot(['<span class="wk-key">◀ ▶</span> CHANGE', '<span class="wk-key">DRAG</span> SPIN', '<span class="wk-key">ESC</span> DONE']);
@@ -371,7 +372,7 @@ export class GarageScreen extends Screen {
     if (!silent) this.pushSession();
   }
   pushSession() {
-    try { if (this.game.session?.state) this.game.session.setLocalPlayer?.({ name: settings.playerName, carId: settings.carId, color: settings.carColor }); } catch (e) { console.error(e); }
+    try { if (this.game.session?.state) this.game.session.setLocalPlayer?.({ name: settings.playerName, carId: settings.carId, color: localSessionColor(this.game.session) }); } catch (e) { console.error(e); }
   }
   update(dt) { super.update(dt); this.preview?.update(dt); }
   back() { this.ui.show(this.data.from || (this.game.session?.isOnline ? 'lobby' : 'main')); }
