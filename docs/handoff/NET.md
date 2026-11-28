@@ -32,7 +32,9 @@ Owner: NET. Files: `src/net/*` (all public names/signatures from the original st
   it — nothing is lost if a leader dies between receiving a request and publishing.
 * Partition heal: same rule picks one leader; it adopts a newer copy of its own session (same id, higher `v`) from any
   follower and merges humans from a foreign session. A restarted client is re-admitted with a *new* `joinedAt` (keeps
-  slot/standings/car, but doesn't steal leadership back).
+  slot/standings/car, but doesn't steal leadership back). Admission is tied to a per-run nonce and leader election only
+  uses each peer's own report, so a stale record (same playerId, previous run) never counts for leadership, ownership
+  or join detection; a restarted client must load the running event again before its car is handed back.
 * All deadlines live in the state in `net.time()` ms: `state.deadline` + `state.deadlineKind`
   (`autostart|loading|countdown|event|results|podium`), `event.loadBy/startAt/endBy`, `autoStartAt`.
   UI countdown: `session.secondsLeft()` or `(state.deadline - net.time())/1000`.
