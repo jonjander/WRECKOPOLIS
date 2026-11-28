@@ -34,7 +34,9 @@ import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { bus } from '../core/events.js';
 import { getTuning, torqueCurve, SURFACES, MATERIAL_HARDNESS } from './tuning.js';
 
-export const PART_NAMES = ['bumperF', 'bumperR', 'hood', 'trunk', 'doorL', 'doorR', 'mirrorL', 'mirrorR', 'spoiler'];
+export const PART_NAMES = ['bumperF', 'bumperR', 'hood', 'trunk', 'doorL', 'doorR', 'mirrorL', 'mirrorR', 'spoiler', 'wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'];
+const WHEEL_PART = { wheelFL: 0, wheelFR: 1, wheelRL: 2, wheelRR: 3 };
+const GLASS_NAMES = { front: 'windshield', rear: 'rear', left: 'left', right: 'right' };
 const PART_BIT = Object.fromEntries(PART_NAMES.map((n, i) => [n, 1 << i]));
 const SHIRTS = ['#e8402a', '#2a7de8', '#f2c41a', '#21b04b', '#ff7f1e', '#b04ad8', '#18c4c4', '#ff4fa3'];
 
@@ -333,7 +335,7 @@ export class Car {
       const wh = this.wheels[i];
       const mw = _v1.copy(wh.mount).applyQuaternion(q).add(pos);
       ray.origin.x = mw.x; ray.origin.y = mw.y; ray.origin.z = mw.z;
-      const hit = world.castRayAndGetNormal(ray, travel + R, true, undefined, WHEEL_GROUPS, undefined, this.body);
+      const hit = wh.lost ? null : world.castRayAndGetNormal(ray, travel + R, true, undefined, WHEEL_GROUPS, undefined, this.body);
       if (hit) {
         const toi = hit.timeOfImpact ?? hit.toi;
         let len = toi - R; if (len < 0) len = 0;
@@ -805,7 +807,7 @@ export class Car {
       this.forward.set(0, 0, 1).applyQuaternion(this._curQuat);
       this._upNow.set(0, 1, 0).applyQuaternion(this._curQuat);
       const vPost = _v1.set(lv.x, lv.y, lv.z);
-      if (this.isLocal) this._resolveContacts(dt, vPost);
+      if (this.isLocal) { this._resolveContacts(dt, vPost); this._pollPendingDetach(); }
       else this._resolveRemoteContacts(dt, vPost);
       this.velocity.set(lv.x, lv.y, lv.z);
       this.speed = this.velocity.dot(this.forward); this.speedKmh = Math.abs(this.speed) * 3.6;
@@ -945,7 +947,7 @@ export class Car {
       if (Car.debug && dmg > 0.03) console.log(`[veh] hit ${this.name} dv=${dvMag.toFixed(1)} zone=${zone} fwdPre=${fwdPre.toFixed(1)} dmg=${dmg.toFixed(3)} kind=${kind}`);
       if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 && fwdPre > 19.4) this.ejectDriver();
     } else if (dvMag > 2.5) {
-      try { this.model.applyDeformation?.(lp, dvLocal, Math.min(0.3, dvMag / 30)); } catch {}
+      this._dent(lp, dvLocal, Math.min(0.3, dvMag / 30));
     }
   }
 
@@ -1006,7 +1008,7 @@ export class Car {
   _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false) {
     if (!(amount > 0) || !this.isLocal) return;
     if (this.wrecked) {
-      if (lp && dirLocal && dentStrength > 0) { try { this.model.applyDeformation?.(lp, dirLocal, dentStrength); } catch {} }
+      if (lp && dirLocal && dentStrength > 0) { this._dent(lp, dirLocal, dentStrength); }
       return;
     }
     const T = this.tune;
@@ -1022,7 +1024,7 @@ export class Car {
       if (this._steerPull === 0) this._pullSign = (hashStr(this.id + ':' + Math.floor(this._time)) & 1) ? 1 : -1;
       this._steerPull = (this._pullSign || 1) * Math.min(0.09, (z.front - 0.35) * 0.18);
     }
-    if (lp && dirLocal && dentStrength > 0) { try { this.model.applyDeformation?.(lp, dirLocal, dentStrength); } catch (e) { console.error(e); } }
+    if (lp && dirLocal && dentStrength > 0) this._dent(lp, dirLocal, dentStrength);
     if (!silent || amount > 0.01) bus.emit('car:damage', { car: this, amount, zone, health: this.health, source: source || null });
     this._checkParts(zone, amount);
     if (this.health <= 0) this._wreck();
@@ -1050,15 +1052,44 @@ export class Car {
     }
   }
 
+  /** Dent the model; glass panes the model reports as shattered by the hit get glass FX. */
+  _dent(lp, dirLocal, strength) {
+    let panes = null;
+    try { panes = this.model.applyDeformation?.(lp, dirLocal, strength); } catch (e) { console.error('[car] applyDeformation', e); }
+    if (Array.isArray(panes) && panes.length) this._glassFx(panes);
+  }
+
+  _glassFx(points) {
+    const fx = this.ctx.fx;
+    if (!fx || !fx.glass) return;
+    try { for (let i = 0; i < points.length && i < 4; i++) { const p = points[i]; fx.glass(new THREE.Vector3(p.x, p.y, p.z), new THREE.Vector3().copy(this.velocity)); } } catch {}
+  }
+
+  /** which: 'front'|'rear'|'left'|'right' (model names the front pane 'windshield'). */
   _shatter(which) {
     const key = 'glass:' + which;
     if (this.detachedParts.has(key)) return;
     this.detachedParts.add(key);
-    try { this.model.shatterGlass?.(which); } catch (e) { console.error(e); }
+    let panes = null;
+    try { panes = this.model.shatterGlass?.(GLASS_NAMES[which] || which); } catch (e) { console.error(e); }
+    if (Array.isArray(panes)) { if (panes.length) this._glassFx(panes); return; }
+    // model without pane positions: one burst at the windshield
     try {
       const p = _v7.copy(this.model.windshieldOffset || _v7.set(0, 0.6, 0)).applyQuaternion(this._curQuat).add(this._curPos);
-      this.ctx.fx?.glass?.(new THREE.Vector3().copy(p), new THREE.Vector3().copy(this.velocity));
+      this._glassFx([p]);
     } catch {}
+  }
+
+  /** Poll parts the model decided should fall off (CarModel.takePendingDetach). Wheels only come off wrecked cars. */
+  _pollPendingDetach() {
+    const md = this.model;
+    if (!md.takePendingDetach) return;
+    for (let i = 0; i < 3; i++) {
+      const name = md.takePendingDetach();
+      if (!name) break;
+      if (WHEEL_PART[name] !== undefined && !this.wrecked) continue;
+      this._detachPart(name);
+    }
   }
 
   /** Detach a body part: hand the model's detached mesh to the debris system with the car's velocity + random spin. */
@@ -1076,6 +1107,9 @@ export class Car {
         this.ctx.debris.spawn({ object: res.object, halfExtents: res.halfExtents || { x: 0.4, y: 0.06, z: 0.3 }, mass: res.mass || 12, velocity: v, angularVelocity: av, lifetime: 25 });
       } catch (e) { console.error('[car] debris spawn', e); }
     }
+    // a lost wheel takes its suspension corner with it (only ever happens to wrecks)
+    const wi = WHEEL_PART[name];
+    if (wi !== undefined && this.wheels[wi]) this.wheels[wi].lost = true;
     bus.emit('car:part', { car: this, part: name, object: res ? res.object : null });
     return res;
   }
@@ -1099,6 +1133,10 @@ export class Car {
     // blow off whatever is still attached
     for (const p of ['hood', 'trunk', 'doorL', 'doorR', 'bumperF', 'bumperR', 'spoiler']) this._detachPart(p);
     for (const g of ['front', 'rear', 'left', 'right']) this._shatter(g);
+    // two wheels fly off the husk (deterministic per car so remote peers mirror it via the part bitmask anyway)
+    const h = hashStr(String(this.id));
+    this._detachPart(['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR'][h % 4]);
+    this._detachPart(['wheelRR', 'wheelRL', 'wheelFR', 'wheelFL'][(h >> 3) % 4]);
     try { this.model.setDamageLevel?.(1); } catch {}
   }
 
@@ -1206,6 +1244,7 @@ export class Car {
       this.damage.front = 0; this.damage.rear = 0; this.damage.left = 0; this.damage.right = 0;
       this._steerPull = 0; this.lastAttacker = null;
       this.detachedParts.clear(); this._detachedMask = 0;
+      for (const w of this.wheels) w.lost = false;
       try { this.model.repair?.(); } catch (e) { console.error(e); }
       try { this.model.setDamageLevel(0); } catch {}
       this._lastDamageLevel = -1;
@@ -1264,9 +1303,17 @@ export class Car {
         }
       }
     }
+    // Full ragdolls (CARS) can spawn in the seated pose right where the driver sits and ignore car colliders while they
+    // leave the cabin -> the driver visibly goes through the windshield. Simple ragdolls spawn above the roof line instead.
+    const seated = typeof Ragdoll.prototype.setVelocity === 'function' && this.model.seatOffset;
+    if (seated) pos.copy(this.model.seatOffset).applyQuaternion(q).add(this._curPos);
+    const spin = new THREE.Vector3(4 + Math.random() * 4, (Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3).applyQuaternion(q); // head-first tumble (+X = pitch forward)
     let rd = null;
     try {
-      rd = new Ragdoll(this.ctx, { position: pos, quaternion: new THREE.Quaternion().copy(q), velocity: vel, shirtColor: this._shirt });
+      rd = new Ragdoll(this.ctx, {
+        position: pos, quaternion: new THREE.Quaternion().copy(q), velocity: vel, angularVelocity: spin,
+        shirtColor: this.model.driverShirt || this._shirt, variant: this.model.driverVariant, pose: seated ? 'seated' : 'tuck', ignoreCarsFor: 0.45,
+      });
     } catch (e) { console.error('[car] ragdoll spawn failed', e && e.stack || e); return null; }
     this.ragdoll = rd;
     this.driverEjected = true;
@@ -1397,6 +1444,7 @@ export class Car {
 
   _remoteRepair() {
     this.detachedParts.clear(); this._detachedMask = 0; this.wrecked = false; this.exploded = false;
+    for (const w of this.wheels) w.lost = false;
     try { this.model.repair?.(); } catch {}
   }
 
