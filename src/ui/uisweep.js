@@ -20,7 +20,8 @@ export const LONG_NAMES = ['WWWWWWWWWWWWWWWWWWWWWWWW', 'Bartholomew Thunderbolt'
   'Gustav Grillbumper', 'Tex Torque', 'MMMMMMMMMMMMMMMM', 'Cornelius Carburetor', 'Ann', 'Zed'];
 
 // intentional overflow (scrollers, decorative ghost text, confetti, animated bars)
-const IGNORE = ['.wk-bottom-bar .scroll', '.wk-load-ghost', '.wk-confetti', '.wk-load-band', '.wk-load-bar', '.wk-flash', '.wk-bgfill', '.shine', '.wk-hurt', '.wk-tire', '.wk-garage-bg .word'];
+const IGNORE = ['.wk-bottom-bar .scroll', '.wk-load-ghost', '.wk-confetti', '.wk-load-band', '.wk-load-bar', '.wk-flash', '.wk-bgfill', '.shine', '.wk-hurt', '.wk-tire', '.wk-garage-bg .word',
+  '.wk-chat .log']; // chat log: old lines scroll off the top by design
 
 function sel(el) {
   const parts = [];
@@ -116,7 +117,7 @@ function fakeHud(variant, t0 = performance.now()) {
   const standings = LONG_NAMES.slice(0, 20).map((name, i) => ({ id: i === 2 ? 'me' : 'p' + i, name: i === 2 ? 'Maximiliana Crashwell' : name, color: ['#d42a1e', '#1e5fd4', '#ff2fa0', '#1f9e3c', '#f07a12'][i % 5], position: i + 1, gap: i * 13.37 + (i > 6 ? 70 : 0), points: 12450 - i * 900,
     finished: i === 0, wrecked: i === 9, isLocal: i === 2, disconnected: i === 11 }));
   return {
-    def: { kind: variant === 'derby' ? 'derby' : variant === 'stunt' ? 'stunt' : 'race', trackId: 'downtown', stuntId: 'longjump' }, cars: new Map(), localCar: { id: 'me', name: 'Maximiliana Crashwell' },
+    def: { kind: variant === 'derby' ? 'derby' : variant === 'stunt' ? 'stunt' : 'race', trackId: 'boardwalk', stuntId: 'skipping' }, cars: new Map(), localCar: { id: 'me', name: 'Maximiliana Crashwell' },
     update() {}, fixedUpdate() {}, postPhysics() {}, isOver() { return false; }, dispose() {},
     getHudState() {
       const t = (performance.now() - t0) / 1000;

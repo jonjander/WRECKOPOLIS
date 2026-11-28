@@ -95,7 +95,7 @@ export const CSS = `
 .wk-item.sel .wk-slider > i { background: linear-gradient(90deg, var(--r), var(--m)); }
 .wk-check { display:inline-block; min-width: 3.4rem; text-align:center; padding: 0 .4rem; border:.12rem solid currentColor; font-size:1.1rem; }
 .wk-check.on { background: var(--g); color: var(--ink); border-color: var(--ink); }
-.wk-input { font-family: var(--ft); font-size: 1.3rem; width: 15rem; padding: .15rem .5rem; color: var(--ink); background:#fff; border: .15rem solid var(--ink); outline: none; transform: skewX(12deg); text-transform: uppercase; }
+.wk-input { font-family: var(--ft); font-size: 1.3rem; width: 19rem; /* 16-char Bungee names ("WWWW…") fit without scrolling */ padding: .15rem .5rem; color: var(--ink); background:#fff; border: .15rem solid var(--ink); outline: none; transform: skewX(12deg); text-transform: uppercase; }
 .wk-input:focus { background: #fffbe0; box-shadow: 0 0 0 .2rem var(--m); }
 
 /* footer hint bar */
@@ -124,6 +124,7 @@ export const CSS = `
 /* menus: the slide-in drops to the footer line (bottom 12rem sits on the main-menu description / left columns) */
 .wk-layer.menu .wk-music { bottom: 1.2rem; }
 .wk-layer.menu .wk-music .t { max-width: 32rem; }
+.wk-layer.menu .wk-music .t > span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:.1em; }
 
 /* ---------- main menu ---------- */
 @keyframes wkSlam { 0% { opacity:0; transform: scale(3.4) rotate(-6deg); filter: blur(6px); } 55% { opacity:1; transform: scale(.94) rotate(1deg); filter: blur(0); } 70% { transform: scale(1.04) rotate(-.5deg); } 100% { opacity:1; transform: none; } }
@@ -170,7 +171,7 @@ export const CSS = `
 .wk-l3 .tx { background: rgba(255,255,255,.96); color: var(--ink); padding: .25rem 1.3rem .2rem; }
 .wk-l3 .tx { max-width: 36rem; }
 .wk-l3 .nm { font-family: var(--ft); font-size: 1.7rem; line-height: 1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding-right:.2em; }
-.wk-l3 .cr { font-family: var(--fn); font-size: 1.4rem; letter-spacing: .08em; color: #5a4a8a; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.wk-l3 .cr { font-family: var(--fn); font-size: 1.4rem; letter-spacing: .08em; color: #5a4a8a; line-height:1.3; margin-bottom: -.2em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .wk-l3 > * > *, .wk-l3 .ps { transform: skewX(12deg); }
 .wk-l3 .ps { transform: none; }
 
@@ -456,7 +457,7 @@ export const CSS = `
 .wk-stunt-pop small { display:block; font-size: 1.6rem; color:#fff; }
 
 .wk-board.wk-panel { background: linear-gradient(135deg, rgba(var(--pa),.94), rgba(var(--pb),.92)); }
-.wk-board { position:absolute; left:50%; top: 50%; --sk: -3.5deg; transform: translate(-50%,-50%) skewX(var(--sk)); width: 52rem; padding: 1.2rem 1.8rem 1.4rem; }
+.wk-board { position:absolute; left:50%; top: 50%; --sk: -3.5deg; transform: translate(-50%,-50%) skewX(var(--sk)); width: 52rem; padding: 1.2rem 2.6rem 1.4rem; }
 /* minmax(0,1fr): a 24-char name must not widen its own row's grid (that shoved GAP/PING/PTS out of their columns) */
 .wk-board .row { display:grid; grid-template-columns: 3rem 1.2rem minmax(0,1fr) 7rem 6rem 5rem; gap:.7rem; align-items:center; padding: .18rem .8rem; font-size: 1.1rem; }
 .wk-board .row .nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
