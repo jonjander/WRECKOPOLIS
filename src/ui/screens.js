@@ -432,6 +432,7 @@ export class MultiplayerScreen extends Screen {
     try {
       const r = await this.game.hostGame();
       if (r && r.ok === false) { this.ui.toast(r.error || 'Could not host', { type: 'error' }); setText(this.status, ''); }
+      else if (this.disposed || this.ui.screen !== 'multiplayer') { this.game.leaveSession(); } // player backed out meanwhile
       else { if (r?.roomCode) settings.lastRoom = r.roomCode; this.ui.show('lobby'); }
     } catch (e) { this.ui.toast('Host failed: ' + (e.message || e), { type: 'error' }); }
     this.busy = false;
@@ -443,7 +444,12 @@ export class MultiplayerScreen extends Screen {
     setText(this.status, `JOINING ${code.toUpperCase()}…`);
     try {
       const r = await this.game.joinGame(code);
-      if (r && r.ok) { settings.lastRoom = code; if (!this.disposed) this.ui.show('lobby'); }
+      if (r && r.ok) {
+        settings.lastRoom = code;
+        // backed out of the screen while the join was pending -> don't leave a hidden session running behind the menu
+        if (this.disposed || this.ui.screen !== 'multiplayer') { if (this.ui.screen !== 'lobby' && this.ui.screen !== 'loading' && this.ui.screen !== 'hud') this.game.leaveSession(); }
+        else this.ui.show('lobby');
+      }
       else { this.ui.toast((r && r.error) || 'Could not join that room', { type: 'error' }); setText(this.status, ''); }
     } catch (e) { this.ui.toast('Join failed: ' + (e.message || e), { type: 'error' }); setText(this.status, ''); }
     this.busy = false;

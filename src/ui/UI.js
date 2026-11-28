@@ -83,7 +83,9 @@ export class UI {
     subs.on('session:leader-changed', ({ leaderId } = {}) => {
       if (!this.game.session?.isOnline) return;
       const name = this.game.session?.state?.players?.[leaderId]?.name;
-      this.toast(leaderId === this.game.session?.localId ? 'You are the new room leader ♛' : `New room leader: ${name || leaderId}`, { type: 'good' });
+      // the session already announces "<name> is the host now" (ui:message) -> only add the crown for ourselves, once
+      if (leaderId === this.game.session?.localId) this.hud?.message?.('YOU ARE THE HOST ♛', { style: 'small', ms: 1800 });
+      void name;
     });
     subs.on('session:podium', (e = {}) => { if (this.screen !== 'podium') this.show('podium', { standings: e.standings, players: e.players, deadline: e.deadline }); });
     subs.on('session:changed', ({ state } = {}) => {
@@ -112,7 +114,10 @@ export class UI {
     if (!text) return;
     // Convention: SHOUTED (all-caps) callouts are gameplay -> big HUD text ('WRECKED!', 'LAP 2/3');
     // sentence-case notices (joins/leaves/host changes from the session) -> toasts, so they never cover the action.
-    const shouted = String(text) === String(text).toUpperCase();
+    // "mostly caps" counts as shouted too ("SKIP x3!", "120 M BULLSEYE!") so gameplay callouts never spam the toast stack
+    const letters = String(text).replace(/[^A-Za-z]/g, '');
+    const upper = letters.replace(/[^A-Z]/g, '').length;
+    const shouted = style === 'big' || !letters.length || upper / letters.length >= 0.75;
     if (this.hud.visible && shouted) this.hud.message(text, { sub, style, ms: ms || 2000 });
     else this.toast(sub ? `${text} — ${sub}` : text, { type: style === 'warn' ? 'warn' : style === 'good' ? 'good' : 'info', ms: ms || 3000 });
   }

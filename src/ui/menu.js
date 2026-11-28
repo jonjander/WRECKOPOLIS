@@ -168,6 +168,8 @@ export class Menu {
   }
 
   refresh() {
+    // focused item got hidden/disabled (e.g. leadership changed in the lobby) -> move focus to a usable item
+    if (!this._enabled(this.index)) { const j = this._firstEnabled(this.index, 1); if (this._enabled(j)) this.index = j; }
     for (let i = 0; i < this.rows.length; i++) {
       const r = this.rows[i], it = r.it;
       const hidden = it.hidden ? !!it.hidden() : false;
