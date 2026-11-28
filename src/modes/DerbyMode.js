@@ -27,6 +27,7 @@ export class DerbyMode extends Mode {
     this.endAt = null;
     this.scoring = new ScoreKeeper(this);
     this._lastAliveAnnounce = this.cars.size;
+    this._offOut = this.ctx.replicator?.onEvent?.('mode:out', (d) => { const car = d && this.cars.get(d.carId); if (car && !car.isLocal) this._safe(() => this._knockOut(car, d.why || 'wrecked')); }) || null;
     if (this.localCar) this.ctx.cameraRig.setTarget(this.localCar);
     else this._spectate();
     console.log(`[mode] derby: arena=${td.id} cars=${this.cars.size} limit=${this.timeLimit}s`);
@@ -60,6 +61,7 @@ export class DerbyMode extends Mode {
     cs.out = true; cs.wreckRespawnAt = 0; cs.ejectRespawnAt = 0;
     const st = this.stats.get(car.id);
     st.outAt = this.elapsed; st.outOrder = ++this.outCount;
+    if (car.isLocal) { try { this.ctx.replicator?.sendEvent?.('mode:out', { carId: car.id, why }); } catch {} }
     const left = this.aliveCount();
     console.log(`[mode] derby: ${car.name} out (${why}), ${left} left`);
     if (car === this.localCar) {
@@ -186,5 +188,10 @@ export class DerbyMode extends Mode {
     h.standings = this._stPool;
     h.minimap = this.getMinimap();
     return h;
+  }
+
+  dispose() {
+    try { this._offOut?.(); } catch {}
+    super.dispose();
   }
 }

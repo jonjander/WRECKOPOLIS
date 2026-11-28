@@ -28,6 +28,7 @@ const SCORED_HOLD = 3.2;
 const EVENT_TIME_LIMIT = 190;
 const CAR_FLIGHT_GROUPS = groups(G.CAR, G.STATIC | G.PROP);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 
 export class StuntMode extends Mode {
   constructor(def, ctx) {
@@ -277,7 +278,8 @@ export class StuntMode extends Mode {
   }
 
   _groundY(p) {
-    const hit = this.ctx.physics.raycast({ x: p.x, y: p.y + 0.5, z: p.z }, { x: 0, y: -1, z: 0 }, 80, groups(G.WHEELRAY, G.STATIC));
+    _rayO.x = p.x; _rayO.y = p.y + 0.5; _rayO.z = p.z;
+    const hit = this.ctx.physics.raycast(_rayO, _DOWN, 80, GROUND_RAY);
     return hit ? hit.point.y : (this.stadium.groundY ?? 0);
   }
 
@@ -291,6 +293,7 @@ export class StuntMode extends Mode {
     const row = this.leader.get(this.localId);
     const prevBest = row ? row.best : null;
     if (row) { row.scores.push(res.score); row.best = row.best === null ? res.score : Math.max(row.best, res.score); }
+    this._rankFrame = -1;
     const pb = prevBest !== null && res.score > prevBest;
     this.flash(res.text, (pb ? 'NEW PERSONAL BEST!  ' : '') + (res.sub || ''), res.great || pb ? 'good' : 'big', 2800);
     try { this.ctx.audio.play(res.great ? 'crowd_cheer' : res.score > 0 ? 'score' : 'crowd_groan', { volume: 0.9 }); } catch {}
@@ -335,6 +338,7 @@ export class StuntMode extends Mode {
     const sc = Math.max(0, Number(d.score) || 0);
     if (row.scores.length < ATTEMPTS + 2) row.scores.push(sc);
     row.best = row.best === null ? sc : Math.max(row.best, sc);
+    this._rankFrame = -1;
     if (Array.isArray(d.landing)) this._addMarker(row.name, row.color, sc, +d.landing[0] || 0, +d.landing[1] || 0, false);
     if (this.localCar && this.phase !== 'flight' && this.time - (this._lastFeedAt ?? -9) > 2) {
       this._lastFeedAt = this.time;
@@ -350,6 +354,7 @@ export class StuntMode extends Mode {
       if (!row) continue;
       row.scores.push(plan.score);
       row.best = row.best === null ? plan.score : Math.max(row.best, plan.score);
+      this._rankFrame = -1;
       this._addMarker(row.name, row.color, plan.score, plan.landing[0], plan.landing[1], false);
     }
   }
@@ -463,10 +468,14 @@ export class StuntMode extends Mode {
   }
 
   update(dt, alpha) {
+    this._frameNo = (this._frameNo || 0) + 1;
     super.update(dt, alpha);
+    // out of event time: wrap up whatever we have so the result gets reported (never hold the session)
+    if (this.started && this.localCar && this.phase !== 'done' && this.elapsed > EVENT_TIME_LIMIT - 3) this._enterDone();
     if (this.ctx.game?.paused) { // offline pause: freeze real-time aim timer too
-      if (this._aimStartReal) this._aimStartReal += dt * 1000;
-      if (this._slowUntil) this._slowUntil += dt * 1000;
+      const realMs = dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1) * 1000; // update() gets time-scaled dt
+      if (this._aimStartReal) this._aimStartReal += realMs;
+      if (this._slowUntil) this._slowUntil += realMs;
       return;
     }
     const inp = this.ctx.input;
@@ -594,6 +603,7 @@ export class StuntMode extends Mode {
 
   _enterDone() {
     if (this.phase === 'done') return;
+    this._setSlowmo(1);
     this.phase = 'done'; this.phaseT = 0;
     this._disposeRagdoll();
     this.localFinished = true;
@@ -617,6 +627,9 @@ export class StuntMode extends Mode {
 
   _ranked() {
     const rows = this._rankRows || (this._rankRows = []);
+    // leaderboard rows only change on attempts; re-sort at most once per frame (HUD + record line both ask)
+    if (this._rankFrame === this._frameNo && rows.length === this.leader.size) return rows;
+    this._rankFrame = this._frameNo;
     rows.length = 0;
     for (const r of this.leader.values()) rows.push(r);
     rows.sort((a, b) => (b.best ?? -1) - (a.best ?? -1));

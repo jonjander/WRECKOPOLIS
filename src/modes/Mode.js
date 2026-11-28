@@ -120,6 +120,10 @@ export class Mode {
       const car = d && this.cars.get(d.carId);
       if (car && !car.isLocal) this.setGhost(car, GHOST_TIME);
     }) || null;
+    this._offDmgEvt = this.ctx.replicator?.onEvent?.('mode:dmg', (d) => {
+      const a = d && this.cars.get(d.attackerId);
+      if (a && a.isLocal && this.scoring) this.scoring.get(a).damageDealt += Math.max(0, Math.min(1, +d.amount || 0));
+    }) || null;
     this._offScoreEvt = this.ctx.replicator?.onEvent?.('mode:score', (d) => {
       if (!this.scoring || !d || !Array.isArray(d.list)) return;
       for (const s of d.list) this.scoring.applySnapshot(s);
@@ -148,6 +152,7 @@ export class Mode {
 
   _onSessionChanged(state) {
     if (!state || !state.players || this._disposed) return;
+    if (this.isAttract) return; // the menu demo runs on its own fake session; ignore the real lobby
     for (const car of this.cars.values()) {
       const p = state.players[car.playerId];
       if (!p) continue;
@@ -258,7 +263,7 @@ export class Mode {
     if (car === this.localCar || !this.isAttract) console.log(`[mode] respawn ${car.name}${wasWrecked ? ' (repaired)' : ''}`);
     car.controls.throttle = 0; car.controls.nitro = false;
     this.setGhost(car, GHOST_TIME);
-    const ai = this.ais.get(car.id); if (ai) { ai.wantsReset = false; ai._stuck = 0; ai._t = null; ai.onRespawn?.(); }
+    const ai = this.ais.get(car.id); if (ai) { ai.wantsReset = false; try { ai.onRespawn?.(); } catch {} }
     this.scoring?.bail(car, null);
     this.onCarRespawned(car);
     bus.emit('car:respawn', { car });
@@ -324,7 +329,7 @@ export class Mode {
     cs.flippedT = flipped ? cs.flippedT + dt : 0;
     if (needs || cs.flippedT > 2.6) { this.respawnCar(car); return; }
     const ai = this.ais.get(car.id);
-    if (ai && ai.wantsReset) this.respawnCar(car);
+    if (ai && ai.wantsReset && this.time - cs.lastRespawn > 3) this.respawnCar(car); // grace: real AIs keep their own stuck timers
   }
 
   // ------------------------------------------------------------------ wreck / eject
@@ -410,7 +415,8 @@ export class Mode {
     if (this.started) this.elapsed += dt;
     this.applyLocalInput(dt);
     const raceState = this.getRaceState();
-    const world = { cars: this.cars, mode: this, raceState };
+    const world = this._aiWorld || (this._aiWorld = { cars: this.cars, mode: this, raceState: undefined });
+    world.raceState = raceState;
     for (const [id, ai] of this.ais) {
       const car = this.cars.get(id);
       if (!car || !car.isLocal) continue;
@@ -605,7 +611,7 @@ export class Mode {
     this._clearFollow();
     if (this._testRag) { try { this._testRag.dispose(); } catch {} this._testRag = null; }
     this.subs.dispose();
-    try { this._offRespawnEvt?.(); this._offScoreEvt?.(); } catch {}
+    try { this._offRespawnEvt?.(); this._offScoreEvt?.(); this._offDmgEvt?.(); } catch {}
     try { this.scoring?.dispose(); } catch (e) { console.error(e); }
     for (const ai of this.ais.values()) { try { ai.dispose?.(); } catch (e) { console.error(e); } }
     this.ais.clear();

@@ -205,9 +205,13 @@ export class ScoreKeeper {
   }
 
   _onDamage({ car, amount = 0 }) {
-    if (!this._isOurCar(car) || !(amount > 0)) return;
+    // damage is authoritative on the victim's owner: count it there (once) and forward it to a remote attacker's owner
+    if (!this._isOurCar(car) || !(amount > 0) || !car.isLocal) return;
     const v = this.get(car);
-    if (v.lastHit && v.lastHit !== car && this.time - v.lastHitAt < 1.2) this.get(v.lastHit).damageDealt += amount;
+    const a = v.lastHit;
+    if (!a || a === car || this.time - v.lastHitAt >= 1.2) return;
+    if (a.isLocal) this.get(a).damageDealt += amount;
+    else { try { this.mode.ctx?.replicator?.sendEvent?.('mode:dmg', { attackerId: a.id, amount }); } catch {} }
   }
 
   _onPropHit({ prop, car }) {
@@ -348,7 +352,7 @@ export class ScoreKeeper {
     if (!e) return null;
     const c = this._combo;
     if (e.driftT > 0.8 && !e.comboActive) {
-      c.name = driftName(e.driftT); c.points = Math.round(e.driftT * 110); c.multiplier = 1; c.total = c.points; return c;
+      c.name = driftName(e.driftT); c.points = Math.round(e.driftT * 110); c.multiplier = 1; c.total = c.points; c.timeLeft = null; return c;
     }
     if (!e.comboActive) return null;
     c.name = e.driftT > 0.8 ? driftName(e.driftT) : e.lastName;

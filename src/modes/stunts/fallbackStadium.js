@@ -100,7 +100,7 @@ export async function buildFallbackStadium(ctx, { seed = 1, timeOfDay = 'day', v
   const chevGeo = D.add(new THREE.PlaneGeometry(9, 4.5)); chevGeo.rotateX(-Math.PI / 2);
   const chev = new THREE.InstancedMesh(chevGeo, chevMat, 6);
   for (let i = 0; i < 6; i++) chev.setMatrixAt(i, mat(0, 0.03, RUNWAY - 80 + i * 13));
-  group.add(chev);
+  group.add(chev); D.add(chev);
 
   // side barriers along the runway (red/white blocks) + tire stacks; colliders keep the car honest
   const barrierParts = [];

@@ -218,6 +218,19 @@ export class RaceMode extends Mode {
     return this._resultFor(this.localCar);
   }
 
+  _deadlinePassed() { return this.elapsed >= this.timeLimit || (this.dnfDeadline !== null && this.elapsed >= this.dnfDeadline); }
+
+  update(dt, alpha) {
+    super.update(dt, alpha);
+    // every peer (not just the leader) reports a DNF result when the clock runs out
+    if (this.progress && this.started && this.localCar && !this.localFinished && !this.isAttract && this._deadlinePassed()) {
+      this.localFinished = true;
+      const pr = this.progress.get(this.localCar.id); if (pr) pr.dnf = true;
+      this.flash('TIME!', 'Did not finish. The scrapyard awaits.', 'warn', 2500);
+      this._enterSpectator();
+    }
+  }
+
   _playerGone(car) {
     const p = this.ctx.session?.state?.players?.[car.playerId];
     return !!p && p.connected === false && !p.isAI;
@@ -226,7 +239,7 @@ export class RaceMode extends Mode {
   isOver() {
     if (this.isAttract || !this.progress) return false;
     if (!this.started) return false;
-    let over = this.elapsed >= this.timeLimit || (this.dnfDeadline !== null && this.elapsed >= this.dnfDeadline);
+    let over = this._deadlinePassed();
     if (!over) {
       over = true;
       for (const car of this.cars.values()) {
@@ -241,6 +254,8 @@ export class RaceMode extends Mode {
         const pr = this.progress.get(car.id);
         if (!pr.finished) pr.dnf = true;
         if (car.isLocal && car !== this.localCar && !this._reportedOwned.has(car.id)) { this._reportedOwned.add(car.id); this.reportOwnedResult(this._resultFor(car)); }
+        // leader: make sure every remote car that never reported (lagging/dropped peer) still gets a result
+        else if (!car.isLocal && this.ctx.session?.isLeader && !(this.ctx.session.state?.results || []).some((r) => r && r.playerId === car.playerId)) this.reportOwnedResult(this._resultFor(car));
       }
       console.log(`[mode] race: over (elapsed ${this.elapsed.toFixed(1)}s)`);
     }
