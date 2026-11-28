@@ -793,6 +793,7 @@ export class BloodSystem {
           this.crowd.allowCross = this.gore;
           if (this._test) this._bloodTest(dt);
           if (args().bloodPose) this._bloodPose();
+          if (args().bloodRevisit) this._bloodRevisit();
           this.crowd.update(dt, this.T, this.ctx.camera?.position, this.carList);
         }
       }
@@ -817,6 +818,7 @@ export class BloodSystem {
         const cr = this.crowd;
         console.log(`[blood] frame ${(st.msFrame / st.n).toFixed(3)}ms fixed ${(st.msFixed / st.n).toFixed(3)}ms alive=${cr?.count || 0} spawned=${cr?.spawnedTotal || 0} rags=${this.rags.length} corpses=${this.corpses.length} hits=${st.hits} dogs=${st.dogs} dismember=${st.dismember} heads=${st.heads} squish=${st.squish} bloodyWheels=${st.bloodyWheels} dead=${cr?.deadIds.size || 0} roster=${cr?.aliveRoster || 0}/${cr?.rosterSize || 0} deadSpawnViolations=${cr?.violations || 0} decals=${this.decals?.count || 0}`);
         this._statT = 0; st.msFrame = 0; st.msFixed = 0; st.n = 0;
+        if (cr && cr.deadIds.size && (this._statN = (this._statN || 0) + 1) % 5 === 0) console.log(`[blood] dead ids: ${[...cr.deadIds].sort((a, b) => a - b).join(',')}`);
       }
     }
   }
@@ -841,6 +843,24 @@ export class BloodSystem {
       const pulse = 0.6 + 0.6 * Math.max(0, Math.sin(s.t * 20));
       try { fx.bloodSpurt?.(_p, _d, pulse * (1 - s.t / s.life * 0.5)); } catch {}
     }
+  }
+
+  /** --bloodRevisit=<lap>: once the local car is on that lap, park a camera for 10 s on the oldest corpse killed on an
+   *  earlier lap (FIX-NORESPAWN proof screenshots: the lap-1 victim still lies there, blood and all). */
+  _bloodRevisit() {
+    const want = parseInt(args().bloodRevisit, 10) || 2;
+    if (this._revisitDone || this._curLap() < want || !this.corpses.length) {
+      if (this._revisitT && this.time > this._revisitT) { this._revisitT = 0; try { this.mode.ctx.cameraRig?.setOverride(null); } catch {} }
+      return;
+    }
+    const c = this.corpses.find((k) => k.lap < want);
+    if (!c) return;
+    this._revisitDone = true; this._revisitT = this.time + 10;
+    const target = new THREE.Vector3(c.x, c.y, c.z);
+    console.log(`[blood] REVISIT corpse id=${c.id} killed on lap ${c.lap} at t=${c.born.toFixed(1)}s, now lap ${this._curLap()} t=${this.time.toFixed(1)}s (age ${(this.time - c.born).toFixed(0)} s) @${c.x.toFixed(1)},${c.z.toFixed(1)}`);
+    import('../modes/cams.js').then(({ makeChaseCam }) => {
+      this.mode.ctx.cameraRig?.setOverride(makeChaseCam(() => target, null, { dist: 5.5, height: 2.6, side: 2.5, lerp: 30, fov: 55 }));
+    }).catch(() => {});
   }
 
   /** --bloodPose: during the countdown drop a broken person + dog right in front of the local car (close-up check). */
@@ -896,6 +916,7 @@ export class BloodSystem {
   }
 
   dispose() {
+    if (this._log && this.crowd) { try { this._logLap('end'); } catch {} }
     this.subs.dispose();
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs.length = 0;

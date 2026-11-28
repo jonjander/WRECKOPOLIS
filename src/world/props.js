@@ -230,7 +230,7 @@ export class PropSystem {
     this._offs = [];
     this.placeStats = { added: 0, rejected: 0, staticNudged: 0, staticDropped: 0, postPropOverlaps: 0, postStaticOverlaps: 0 };
     this.runStats = { separations: 0, clamps: 0, stalls: 0, ghosted: 0, remoteBreaks: 0, sentBreaks: 0 };
-    this._sepList = [];          // props separated this step (post-step speed clamp)
+    this._sepRR = 0;             // round-robin cursor of _separate
     this._ghosts = [];           // {p, until} light props temporarily transparent to cars
     this._carTrack = new Map();  // car -> {x, y, z, stall}
     this._outBreaks = [];        // prop indices broken locally this step (net)
@@ -473,6 +473,7 @@ export class PropSystem {
     for (const p of this.props) p.fp = this._footprint(p.type, p.x, p.y, p.z, p.yaw);
     let st = null;
     try { st = OLD_PLACE ? this._collectStatics() : this._fixStaticOverlaps(); } catch (e) { console.error('[props] static overlap fix failed', e); }
+    this._meshHandles = new Set((st?.meshes || []).map((c) => c.handle)); // ground trimeshes (skipped by _separate)
     for (let i = 0; i < this.props.length; i++) this.props[i].gi = i; // stable index (net sync: same on every peer)
     const scan = !!(cliArgs().propScan || cliArgs().stats);
     if (scan) {
@@ -543,16 +544,21 @@ export class PropSystem {
   /** Pre-step: awake props that interpenetrate another prop or a wall by > SEP_DEPTH are moved apart kinematically
    *  (a few cm per step) and flagged for the post-step speed clamp. */
   _separate() {
-    const ph = this.ctx.physics, world = ph.world, UD = ph.userData;
-    const sep = this._sepList; sep.length = 0;
-    for (let i = 0; i < this.active.length; i++) {
-      const p = this.active[i];
+    const ph = this.ctx.physics, world = ph.world, UD = ph.userData, meshes = this._meshHandles;
+    // bounded cost: a round-robin slice of the awake props per call (a deep overlap persists, so it is caught within a
+    // few calls); props already separating are always re-checked
+    const A = this.active, nA = A.length, budget = Math.min(nA, 10);
+    const i0 = (this._sepRR = ((this._sepRR || 0) + budget) % Math.max(1, nA));
+    for (let n = 0; n < nA; n++) {
+      const p = A[(i0 + n) % nA];
+      if (n >= budget && !(p.sepUntil > this.time)) continue;
       if (p.broken || !p.body || !p.collider) continue;
       let best = 0, nx = 0, nz = 0, other = null;
       try {
         world.contactPairsWith(p.collider, (c2) => {
           const u = UD.get(c2.handle);
           if (!u || (u.kind !== 'static' && u.kind !== 'prop')) return;
+          if (meshes && meshes.has(c2.handle)) return; // ground trimesh: Rapier handles resting contacts fine
           world.contactPair(p.collider, c2, (m, flipped) => {
             const n = m.numContacts(); if (!n) return;
             let d = 0; for (let k = 0; k < n; k++) { const cd = m.contactDist(k); if (-cd > d) d = -cd; }
@@ -570,10 +576,10 @@ export class PropSystem {
       if (other && other.body && !other.broken) {
         if (p.light === other.light) { mp = 0.5; mo = 0.5; } else if (p.light) { mp = 1; mo = 0; } else { mp = 0; mo = 1; }
       }
-      const step = Math.min(SEP_STEP, best);
+      const step = Math.min(SEP_STEP * 2, best); // runs every 2nd step
       try {
-        if (mp) { const t = p.body.translation(); p.body.setTranslation({ x: t.x - nx * step * mp, y: t.y, z: t.z - nz * step * mp }, true); sep.push(p); }
-        if (mo) { const o = other.body.translation(); other.body.setTranslation({ x: o.x + nx * step * mo, y: o.y, z: o.z + nz * step * mo }, true); if (!other.awake) this._activate(other); sep.push(other); }
+        if (mp) { const t = p.body.translation(); p.body.setTranslation({ x: t.x - nx * step * mp, y: t.y, z: t.z - nz * step * mp }, true); if (!(p.sepUntil > this.time)) { const v0 = p.body.linvel(); p.sepSpeed = Math.hypot(v0.x, v0.y, v0.z); } p.sepUntil = this.time + 0.35; }
+        if (mo) { const o = other.body.translation(); other.body.setTranslation({ x: o.x + nx * step * mo, y: o.y, z: o.z + nz * step * mo }, true); if (!other.awake) this._activate(other); if (!(other.sepUntil > this.time)) { const v1 = other.body.linvel(); other.sepSpeed = Math.hypot(v1.x, v1.y, v1.z); } other.sepUntil = this.time + 0.35; }
       } catch { continue; }
       this.runStats.separations++;
     }
@@ -581,17 +587,23 @@ export class PropSystem {
 
   /** Post-step: props that were deep in something must not be launched by the solver's depenetration. */
   _postStep() {
-    const sep = this._sepList;
-    for (let i = 0; i < sep.length; i++) {
-      const p = sep[i];
-      if (p.broken || !p.body) continue;
-      if (this.time - p.lastHit < 0.3 || this.time - (p.blastT ?? -9) < 0.4) continue; // a real smack / blast: keep it
+    const A = this.active, now = this.time;
+    for (let i = 0; i < A.length; i++) {
+      const p = A[i];
+      if (!(p.sepUntil > now) || p.broken || !p.body) continue;
+      if (now - p.lastHit < 0.3 || now - (p.blastT ?? -9) < 0.4) continue; // a real smack / blast: keep it
       try {
         const v = p.body.linvel(), s = Math.hypot(v.x, v.y, v.z);
-        if (s > SEP_VMAX) { const k = SEP_VMAX / s; p.body.setLinvel({ x: v.x * k, y: v.y * k, z: v.z * k }, true); const w = p.body.angvel(); p.body.setAngvel({ x: w.x * 0.5, y: w.y * 0.5, z: w.z * 0.5 }, true); this.runStats.clamps++; }
+        // only a sudden kick (depenetration launch) is clamped; a prop that was already moving keeps its speed
+        const prev = p.sepSpeed ?? 0;
+        if (s > SEP_VMAX && s > prev + 1.5) {
+          const lim = Math.max(SEP_VMAX, prev), k = lim / s;
+          p.body.setLinvel({ x: v.x * k, y: v.y * k, z: v.z * k }, true);
+          const w = p.body.angvel(); p.body.setAngvel({ x: w.x * 0.5, y: w.y * 0.5, z: w.z * 0.5 }, true);
+          p.sepSpeed = lim; this.runStats.clamps++;
+        } else p.sepSpeed = s;
       } catch {}
     }
-    sep.length = 0;
   }
 
   /** Make light prop p transparent to cars for `secs` (still collides with the world, props and ragdolls). */
@@ -876,15 +888,18 @@ export class PropSystem {
     // a light prop smacked once must be smackable again (another car, or the same one later): Car.js only calls carHit
     // for !popped props, and a knocked cone left lying in the road otherwise CCD-stalls every car that runs into it
     for (let i = 0; i < this.active.length; i++) { const p = this.active[i]; if (p.popped && this.time - (p.poppedT ?? 0) > 0.5) p.popped = false; }
-    try { if (this.active.length) this._separate(); } catch (e) { console.error('[props] separate failed', e); }
+    const tNet0 = performance.now();
+    try { if (this.active.length && (this._stepN & 1) === 0) this._separate(); } catch (e) { console.error('[props] separate failed', e); }
+    const tNet1 = performance.now(); this.runStats.msSep = (this.runStats.msSep || 0) + tNet1 - tNet0;
     try { this._unpinCars(); } catch (e) { console.error('[props] unpin failed', e); }
+    this.runStats.ms = (this.runStats.ms || 0) + performance.now() - tNet0; this.runStats.steps = (this.runStats.steps || 0) + 1;
     if (this._outBreaks.length) {
       const l = this._outBreaks; this._outBreaks = [];
       if (this._netOn) { try { this.ctx.replicator.sendEvent('prop:brk', { e: this._evKey, l }); this.runStats.sentBreaks += l.length; } catch (e) { console.error('[props] send breaks', e); } }
     }
     if ((cliArgs().propScan || cliArgs().stats) && this._stepN % 1800 === 0) {
       const R = this.runStats;
-      console.log(`[props] runtime: broken=${this.props.reduce((a, p) => a + (p.broken ? 1 : 0), 0)} active=${this.active.length} separations=${R.separations} speedClamps=${R.clamps} carStalls=${R.stalls} ghosted=${R.ghosted} crawlRuns=${R.stallRuns || 0} crawlSteps=${R.stallSteps || 0} crawlMax=${R.stallMax || 0} sentBreaks=${R.sentBreaks} remoteBreaks=${R.remoteBreaks}`);
+      console.log(`[props] runtime: broken=${this.props.reduce((a, p) => a + (p.broken ? 1 : 0), 0)} active=${this.active.length} separations=${R.separations} speedClamps=${R.clamps} carStalls=${R.stalls} ghosted=${R.ghosted} crawlRuns=${R.stallRuns || 0} crawlSteps=${R.stallSteps || 0} crawlMax=${R.stallMax || 0} sentBreaks=${R.sentBreaks} remoteBreaks=${R.remoteBreaks} safetyNetMs/step=${((R.ms || 0) / Math.max(1, R.steps || 0)).toFixed(3)} (separate ${((R.msSep || 0) / Math.max(1, R.steps || 0)).toFixed(3)})`);
     }
   }
 
@@ -944,7 +959,7 @@ export class PropSystem {
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs = [];
     try { const ps = this.ctx.debris?.postStep; const i = ps ? ps.indexOf(this._post) : -1; if (i >= 0) ps.splice(i, 1); } catch {}
-    this._ghosts.length = 0; this._carTrack.clear(); this._sepList.length = 0; this._outBreaks.length = 0;
+    this._ghosts.length = 0; this._carTrack.clear(); this._outBreaks.length = 0;
     const physics = this.ctx.physics;
     for (const p of this.props) if (p.body) { physics.removeBody(p.body); p.body = null; }
     for (const e of this.byType.values()) { e.mesh.parent?.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.dispose?.(); }

@@ -23,7 +23,7 @@ const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quatern
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 const _c = new THREE.Color();
 const POOL = { low: 140, medium: 260, high: 420 };
-const RUBBLE = { low: 450, medium: 900, high: 1500 };
+const RUBBLE = { low: 1500, medium: 2500, high: 4000 }; // static instances only (12 tris each, no bodies, uploaded on change)
 
 export class DebrisSystem {
   constructor(ctx, { maxPieces } = {}) {
@@ -59,7 +59,7 @@ export class DebrisSystem {
     if (this.maxRubble > 0) {
       this.rmesh = new THREE.InstancedMesh(geo, this.mat, this.maxRubble);
       this.rmesh.name = 'debrisRubble';
-      this.rmesh.castShadow = true; this.rmesh.receiveShadow = false; this.rmesh.frustumCulled = false;
+      this.rmesh.castShadow = q === 'high'; this.rmesh.receiveShadow = false; this.rmesh.frustumCulled = false;
       for (let i = 0; i < this.maxRubble; i++) { this.rmesh.setMatrixAt(i, _zero); this.rmesh.setColorAt(i, _c.set(0xffffff)); this.rubbleFree.push(this.maxRubble - 1 - i); }
       this.rmesh.count = 0;
       ctx.scene?.add(this.rmesh);
