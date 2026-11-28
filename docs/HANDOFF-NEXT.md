@@ -1,0 +1,47 @@
+# WRECKOPOLIS — överlämning (2026-11-28 08:20)
+
+Läs först `docs/ARCHITECTURE.md` (konventioner, modulägare, eventkatalog) och `docs/handoff/*.md` (en per modul).
+Testflaggor står överst i `src/game/debug.js`. Bygg med `node build.mjs`, kör med `node_modules\electron\dist\electron.exe . <flaggor>`.
+
+## Läget
+- `main` (commit `0e3fb9b`) är spelbar: 4 racebanor + derbyarena, 6 stuntgrenar, WRECK CUP, multiplayer (LAN/WebRTC/ip), meny/HUD, ljud, effekter.
+- `release/Wreckopolis.exe` är byggd 05:18 från ett ÄLDRE main (före polish/feel, polish/flow och derbyfixen). Den måste byggas om.
+- Två polish-grenar är INTE ihopslagna. Agenterna dog av spend limit kl ~06:15, arbetet är ogranskat av mig:
+  - `polish/art` (worktree `C:\Git\wreck-wt\p-art`, HEAD `21df3a2`, rent träd, 12 commits). NaN-fixen i nitroflammans shader, fotgängar-sprites och fågelflockar, flaggor, ångventiler, tunnpyramider i kurvor, kraftigare explosionskast, docks-ljus, kvalitetsnivåer för bilar. Handoff: `docs/handoff/POLISH-ART.md` på grenen.
+  - `polish/stunts` (worktree `C:\Git\wreck-wt\p-stunts`, HEAD `52699b8`, 8 commits + OCOMMITTADE ändringar i `src/modes/stunts/StuntMode.js` och `events.js`). Stadionshow, flygkamera, poängpopups, balans. Agenten var mitt i ett steg; granska diffen innan commit.
+
+## Kvar att göra, i ordning
+1. Granska och slå ihop `polish/art`: `git merge --no-ff polish/art`. Möjlig konflikt i `src/fx/post.js` (jag lade in sanitize-passet på main, art ändrade samma pass).
+2. Granska den ocommittade diffen i p-stunts, committa eller kasta, slå ihop `polish/stunts`. Kör alla 6: `--quick=stunt --stunt=longjump|highjump|bowling|darts|hoops|skipping --autodrive`.
+3. Regressionstest efter merge: race med `--ai=19 --autodrive` på downtown/suburbs/docks/boardwalk, derby, `--uiTest`, `--quick=cup`, `node src/net/test/*.mjs`, `src/net/test/multi.ps1`.
+4. Kända öppna buggar:
+   - Derby (scrapbowl): tunnrader kedjeexploderar direkt efter start och vänder bilar. Flytta/glesa tunnor nära spawnringen (`src/world`).
+   - Hoppramper saknar sidokanter; halvträff välter bilen (`src/world`).
+   - Downtown har få explosiva tunnor nära racinglinjen (kan vara löst i polish/art).
+   - `mode.start()` anropas två gånger per event (ofarligt, dubbel logg).
+   - `--dev=vehicle --route=5` börjar med att backa.
+   - Chatt och rumskod kräver tangentbord (ej handkontroll).
+   - Ljudet är aldrig avlyssnat av någon, bara mätt. Behöver en mänsklig lyssning.
+   - Internet-spel bakom två strikta NAT:er kan misslyckas (ingen TURN).
+5. Bygg slutlig exe: `node build.mjs --prod` och `npx electron-builder --win dir portable` (sätt `$env:CSC_IDENTITY_AUTO_DISCOVERY='false'`). Röktesta `release\Wreckopolis.exe --quick=race --autodrive --exitAfter=12 --timeout=60`.
+6. Rensa testinställningar så första starten blir ren: ta bort `%APPDATA%\wreckopolis\settings.json` (och `%APPDATA%\Wreckopolis\instance-*`). Just nu ligger testvärden där (bil, namn m.m.).
+7. Städa worktrees. VARNING: kör `cmd /c rmdir C:\Git\wreck-wt\p-X\node_modules` FÖRST, sedan `git worktree remove`. Annars raderas huvudprojektets `node_modules` via junction (hände i natt).
+
+## NY FEATURE (beställd av användaren 08:15): "Blood mode"
+En inställning (Options) som slår på fotgängare och hundar som rör sig på banorna och går över vägen.
+- De ska gå sönder stegvis när man kör på dem: första träffen bryter armar/ben (slappa, felvinklade lemmar), nästa träff kan slita loss en lem.
+- Däcken ska lämna blodspår efter att man kört över dem.
+- Av som standard? Inte bestämt; fråga användaren. `settings.gore` finns redan (styr blodstänk på ragdolls).
+Byggstenar som redan finns:
+- `src/ragdoll/Ragdoll.js` + `character.js`: 11 kroppar med leder; `rd.joints` kan tas bort för att lossa lemmar. Klarar ~10 samtidiga, så använd billiga sprite/kinematiska gångare tills de träffas och byt då till ragdoll (pool).
+- `polish/art` har redan fotgängar-sprites som springer undan (ambient life); de kan bli gångarnas "levande" läge.
+- `src/fx`: `fx.blood()`, blod-decals och `skidmarks.js` (band per hjul; lägg till röd färg/"blodiga däck"-timer per hjul).
+- Eventen `ragdoll:impact` ger redan ljud (grymtningar) och blod.
+- Hund: finns ingen modell; behöver egen enkel ragdoll (kropp, huvud, 4 ben, svans).
+- Banans mittlinje/bredd: `track.path.sample(t)` → position, right, width; använd för övergångsställen (seedad RNG, `makeRng`).
+- Multiplayer: gångare måste vara deterministiska per seed eller ägas av ledaren; träffar bör skickas som `replicator.sendEvent`.
+- Lägg inställningen i `src/core/settings.js` (DEFAULTS) och Options-skärmen i `src/ui/screens.js`.
+
+## Övrigt
+- Användarens krav finns i `docs/ARCHITECTURE.md` under "USER HARD REQUIREMENTS" (ljust, tryckvågor, aldrig fastna i multiplayer).
+- `release/Wreckopolis.zip` och `.7z` (08:13–08:17) är inte skapade av mig.
