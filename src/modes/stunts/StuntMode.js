@@ -441,7 +441,7 @@ export class StuntMode extends Mode {
       const err = K.A.distanceTo(K.C);
       let stop = false;
       if ((rag.lastImpulse || 0) > 140 || rag.sinceImpact < 0.05) stop = true;          // hit something for real
-      else if (K.A.y - gy < 1.7 && K.V.y < 0) stop = true;                                 // about to land: physics takes over
+      else if (K.A.y - gy < 1.15 && K.V.y < 0) stop = true;                                 // about to land: physics takes over
       else if (err > 3) stop = true;                                                       // something is pushing us around
       else { try { if (this.event.carryStop?.(K.A)) stop = true; } catch {} }
       if (stop) { K.on = false; return; }

@@ -355,7 +355,7 @@ function createDarts(mode) {
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
-    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.3 }; },
+    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 5, y: 0.3 }; },
     liveLabel(R) { if (!R.touchdown) return null; const f = mode.frameOf(R.touchdown); const d = dartScore(f.s - S_C, f.lat); return d.score ? d.label : 'MISS!'; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
