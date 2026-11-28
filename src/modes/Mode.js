@@ -188,6 +188,7 @@ export class Mode {
     }
     const en = this.inputEnabled;
     const go = this.started && en;
+    this._startTiming(car, en ? inp.throttle : 0);
     car.controls.throttle = go ? inp.throttle : 0;
     car.controls.brake = en ? inp.brake : 1;
     car.controls.steer = en ? inp.steer : 0;
@@ -199,6 +200,28 @@ export class Mode {
       if (go && !cs.out && !cs.wreckRespawnAt && !cs.ejectRespawnAt) this.respawnCar(car);
     }
     if (this.ctx.cameraRig) this.ctx.cameraRig.lookBack = en && inp.lookBack;
+  }
+
+  /** FlatOut-style launch mini-game: hit the throttle in the last ~0.5 s before GO for a PERFECT START (nitro). */
+  _startTiming(car, throttle) {
+    if (this.isAttract || this.kind === 'stunt' || this._startJudged) return;
+    if (this.startAt === null) return;
+    const cd = this.countdown();
+    const on = throttle > 0.5;
+    if (!this.started) {
+      if (on && this._throttleSince === undefined) this._throttleSince = cd;
+      if (!on) this._throttleSince = undefined;
+      return;
+    }
+    this._startJudged = true;
+    const since = this._throttleSince; // countdown value when the throttle went down (undefined = not pressed)
+    if (since === undefined) return;
+    if (since <= 0.55) {
+      car.addNitro?.(0.25);
+      this.flash('PERFECT START!', '+NITRO', 'good', 1400);
+      this.scoring?.award(car, 'PERFECT START', 250, 'start');
+      try { this.ctx.audio.play('nitro_pickup'); } catch {}
+    } else if (since > 1.6) this.flash('JUMPED THE GUN!', 'Easy, tiger', 'small', 1000);
   }
 
   // ------------------------------------------------------------------ respawn / ghost

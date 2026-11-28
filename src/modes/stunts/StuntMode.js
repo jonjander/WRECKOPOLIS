@@ -116,7 +116,13 @@ export class StuntMode extends Mode {
   }
 
   _planAI(players) {
-    const ais = Object.values(players).filter((p) => p && p.isAI && !p.spectator).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    let ais = Object.values(players).filter((p) => p && p.isAI && !p.spectator).sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    if (!ais.length && !this.ctx.session?.isOnline) {
+      // solo stunt with no CPU players in the session: invite the house stunt crew (leaderboard only, not session results)
+      const crew = [['Daredevil Dale', '#ff9500'], ['Kamikaze Kate', '#ff2d92'], ['Barrel Roll Bob', '#34c759'], ['Hang-Time Hannah', '#00c7be'], ['Ramp Champ Rick', '#af52de']];
+      ais = crew.map(([name, color], i) => ({ id: 'house' + i, name, color, isAI: true, house: true }));
+      for (const p of ais) this.leader.set(p.id, { id: p.id, name: p.name, color: p.color, isAI: true, isLocal: false, house: true, scores: [], best: null });
+    }
     for (const p of ais) {
       const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${p.id}`);
       const skill = 0.35 + rng.next() * 0.6;

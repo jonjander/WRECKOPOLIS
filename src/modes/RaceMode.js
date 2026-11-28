@@ -113,7 +113,14 @@ export class RaceMode extends Mode {
       if (ww && !pr.wrongWay && car === this.localCar) this.flash('WRONG WAY!', 'Turn it around, hotshot', 'warn', 1800);
       pr.wrongWay = ww;
     }
-    if (this.started) this._sortStandings();
+    if (this.started) {
+      this._sortStandings();
+      const lc = this.localCar;
+      if (lc && this.order[0] === lc && this._leaderWas !== lc && this.elapsed > 8 && !this.progress.get(lc.id).finished && this.time - (this._leadMsgAt ?? -99) > 8) {
+        this._leadMsgAt = this.time; this.flash('TAKING THE LEAD!', null, 'small', 1200);
+      }
+      this._leaderWas = this.order[0];
+    }
   }
 
   _onCheckpoint(car, pr, k) {
@@ -142,7 +149,10 @@ export class RaceMode extends Mode {
   }
 
   _finish(car, pr) {
+    const prevFinish = this._lastFinishTime;
     pr.finished = true; pr.finishTime = this.elapsed; pr.finishOrder = ++this.finishOrder;
+    this._lastFinishTime = this.elapsed;
+    const photo = prevFinish !== undefined && this.elapsed - prevFinish < 0.3;
     if (this.firstFinishAt === null) { this.firstFinishAt = this.elapsed; this.dnfDeadline = this.elapsed + DNF_TIME; }
     this._sortStandings();
     const position = this.positionOf(car);
@@ -151,7 +161,7 @@ export class RaceMode extends Mode {
     if (car === this.localCar) {
       this.localFinished = true;
       try { this.ctx.audio.play('finish'); this.ctx.audio.play(position <= 3 ? 'crowd_cheer' : 'crowd_groan', { volume: 0.7 }); } catch {}
-      this.flash(position === 1 ? 'WINNER!' : `${ORD(position)} PLACE`, position === 1 ? 'Champagne & scrap metal for everyone!' : `Time ${fmtTime(pr.finishTime)}`, position <= 3 ? 'good' : 'big', 3500);
+      this.flash(position === 1 ? 'WINNER!' : `${ORD(position)} PLACE`, photo ? 'PHOTO FINISH!' : position === 1 ? 'Champagne & scrap metal for everyone!' : `Time ${fmtTime(pr.finishTime)}`, position <= 3 ? 'good' : 'big', 3500);
       this._enterSpectator();
       // autopilot cruises the car off the line (FlatOut style)
       if (!this.ais.has(car.id) && car.isLocal) {

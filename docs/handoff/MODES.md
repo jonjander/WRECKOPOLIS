@@ -72,6 +72,7 @@ Key transitions are logged with `[mode] ...`.
 - **UI**: HUD shape above. Stunt aim meter = `stunt.aimAngle` within `[aimMin, aimMax]` during `phase === 'aim'`; show `stunt.canEject`/`distanceToRamp` during runup ("PRESS E TO EJECT"); leaderboard = `stunt.leaderboard`. Combo panel = `combo` (live while drifting too).
 - **NET/Session**: results for AI and disconnected players are reported by the peer that owns their car (`session.reportResult` with their `playerId`). **Re-rank stunt and derby results by `score` desc** at the end (players report as soon as they are done/out, with the rank they had at that moment; derby: a `detail.survived` last-car-standing winner first). Late joiners must be marked `spectator: true` in `state.players` (modes give them no car and a spectator cam).
 - **AUDIO**: please add a `splash` one-shot (skipping / water).
+- **LEAD/UI**: `game.startStunt()` / `--quick=stunt` start stunts with `aiCount: 0`. Offline with no CPU players, StuntMode invites a local "house crew" (5 seeded CPU stuntmen, leaderboard only — not in session results). Pass an `aiCount` if CPU players should appear on the results screen too.
 
 ## Known issues / limits
 - Remote cars' trick scores come only from their owners via `mode:score` (1 Hz) — standings/derby points of remote cars lag ≤1 s.
