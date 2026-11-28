@@ -86,7 +86,8 @@ export class Hud {
     this.dA = this.derby.querySelector('.a'); this.dT = this.derby.querySelector('.t'); this.dP = this.derby.querySelector('.p');
     // stunt
     this.stunt = h('div', 'wk-stunt wk-hide', '<div class="ttl"></div><div class="att"></div><div class="ph"></div><div class="sc"></div><div class="lb"></div>');
-    this.stNm = this.stunt.querySelector('.ttl'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
+    this.stNm = this.stunt.querySelector('.ttl');
+    this.stPrompt = h('div', 'wk-stunt-prompt wk-hide'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
     this.stSc = this.stunt.querySelector('.sc'); this.stLb = this.stunt.querySelector('.lb');
     this.aim = h('div', 'wk-aim wk-hide');
     this.aim.innerHTML = `<svg viewBox="-110 -110 220 220">
@@ -106,8 +107,8 @@ export class Hud {
     this.count = h('div', 'wk-count wk-hide');
     this.wrong = h('div', 'wk-wrong wk-hide', '<div class="wk-msg warn">WRONG WAY!</div>');
     this.dnf = h('div', 'wk-dnf wk-hide');
-    this.tricks = h('div', 'wk-tricks wk-hide', '<div class="names"></div><div class="pts"></div>');
-    this.trNames = this.tricks.querySelector('.names'); this.trPts = this.tricks.querySelector('.pts');
+    this.tricks = h('div', 'wk-tricks wk-hide', '<div class="names"></div><div class="pts"></div><div class="tl"><i></i></div>');
+    this.trNames = this.tricks.querySelector('.names'); this.trPts = this.tricks.querySelector('.pts'); this.trTl = this.tricks.querySelector('.tl'); this.trTlBar = this.trTl.firstChild;
     this.stPop = null;
     // scoreboard
     this.board = h('div', 'wk-board wk-panel wk-hide');
@@ -116,7 +117,7 @@ export class Hud {
 
     this.leftCol = h('div', 'wk-leftcol');
     this.leftCol.append(this.tv, this.pos, this.lapBox, this.stand);
-    el.append(this.hurtEl, this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
+    el.append(this.stPrompt, this.hurtEl, this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
       this.spec, this.count, this.wrong, this.dnf, this.tricks, this.msgBox, this.board);
     this.resize();
   }
@@ -174,8 +175,11 @@ export class Hud {
     this.trickHideAt = this.t + 3.2;
   }
 
-  comboEnd({ total } = {}) {
-    if (!total) { this.trickHideAt = this.t + 0.8; return; }
+  comboEnd({ total, bailed } = {}) {
+    if (!total || bailed) {
+      if (bailed && this.trickNames.length) { setHtml(this.trPts, '<span class="bail">BAILED!</span>'); }
+      this.trickNames.length = 0; this._trickSum = 0; this.trickHideAt = this.t + (bailed ? 1.1 : 0.8); return;
+    }
     toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
     setHtml(this.trNames, this.trickNames.map((t) => `<span>${escapeHtml(t.name)}</span>`).join(' + '));
     setHtml(this.trPts, `<span class="total">+${fmtNum(total)}</span>`);
@@ -233,10 +237,7 @@ export class Hud {
       setText(this.lapTxt, `LAP ${lap}/${hs.laps}`);
       const final = lap === hs.laps && hs.laps > 1;
       toggleCls(this.lap, 'final', final);
-      if (p.lap && lap > p.lap && hs.started) {
-        if (final) { this.message('FINAL LAP!', { style: 'warn', ms: 2200 }); this.ui.sfx('lap'); }
-        else this.message(`LAP ${lap}`, { style: 'small', ms: 1400 });
-      }
+      if (p.lap && lap > p.lap && hs.started) { this.lap.classList.remove('bump'); void this.lap.offsetWidth; this.lap.classList.add('bump'); }
       p.lap = lap;
     }
     if (hs.raceTime !== undefined) setHtml(this.tRace, `<span class="k">TIME</span>${fmtTime(hs.raceTime)}`);
@@ -246,7 +247,7 @@ export class Hud {
     toggleCls(this.tBest, 'wk-hide', !hs.bestLap);
     if (hs.bestLap) {
       setHtml(this.tBest, `<span class="k">BEST</span>${fmtTime(hs.bestLap)}`);
-      if (p.bestLap && hs.bestLap < p.bestLap - 0.001) this.message('NEW BEST LAP!', { style: 'good', sub: fmtTime(hs.bestLap), ms: 2000 });
+      if (p.bestLap && hs.bestLap < p.bestLap - 0.001) { this.tBest.classList.remove('bump'); void this.tBest.offsetWidth; this.tBest.classList.add('bump'); }
       p.bestLap = hs.bestLap;
     }
 
@@ -321,14 +322,17 @@ export class Hud {
         setHtml(this.trPts, `${fmtNum(hs.combo.points)}<em>× ${hs.combo.multiplier || 1}</em>`);
         this.trickHideAt = this.t + 3;
       }
-    }
+      const tl = hs.combo.timeLeft;
+      toggleCls(this.trTl, 'wk-hide', !(tl > 0));
+      if (tl > 0) { const w = Math.round(Math.min(1, tl / 2.5) * 100); if (p.comboTl !== w) { p.comboTl = w; this.trTlBar.style.width = w + '%'; } this.trickHideAt = Math.max(this.trickHideAt, this.t + 0.4); }
+    } else if (p.combo) { p.combo = null; toggleCls(this.trTl, 'wk-hide', true); }
     if (this.trickHideAt && this.t > this.trickHideAt) { this.trickHideAt = 0; this.tricks.classList.add('fade'); this._trickSum = 0; this.trickNames.length = 0; }
 
     // --- derby
     const dby = hs.derby;
     toggleCls(this.derby, 'wk-hide', !dby || spectating && kind !== 'derby');
     if (dby) {
-      setText(this.dA, dby.alive ?? '-');
+      setText(this.dA, dby.total ? `${dby.alive ?? '-'}/${dby.total}` : (dby.alive ?? '-'));
       const tl = dby.timeLeft;
       setText(this.dT, tl !== undefined && tl !== null ? fmtTime(tl, 0).replace(/\.$/, '') : '--');
       toggleCls(this.dT, 'low', tl !== undefined && tl < 15);
@@ -573,7 +577,6 @@ export class Hud {
       toggleCls(this.count, 'go', show === 'GO');
       toggleCls(this.count, 'ready', show === 'READY');
       this.count.innerHTML = show === 'READY' ? '<span>GET READY…</span>' : (show === 'GO' ? "<span>WRECK 'EM!</span>" : `<span>${show}</span>`) + '<i class="burst"></i>';
-      if (show === 'GO') this.ui.sfx('go'); else if (show !== 'READY') this.ui.sfx('countdown');
     }
   }
 
@@ -582,7 +585,7 @@ export class Hud {
     const on = !!(s && hs.kind === 'stunt');
     toggleCls(this.stunt, 'wk-hide', !on);
     const p = this.prev;
-    if (!on) { toggleCls(this.aim, 'wk-hide', true); return; }
+    if (!on) { toggleCls(this.aim, 'wk-hide', true); toggleCls(this.stPrompt, 'wk-hide', true); return; }
     setText(this.stNm, String(s.name || 'STUNT').toUpperCase());
     const att = s.attempts || 3, cur = Math.max(1, s.attempt || 1);
     const ak = att + '|' + cur + '|' + s.phase;
@@ -593,7 +596,14 @@ export class Hud {
       this.stAtt.innerHTML = html + `<span>ATTEMPT ${Math.min(cur, att)}/${att}</span>`;
     }
     const PH = { runup: 'BUILD SPEED!', aim: 'AIM & LAUNCH!', flight: 'AIRBORNE!', scored: 'SCORED!', done: 'FINISHED' };
-    setText(this.stPh, PH[s.phase] || String(s.phase || '').toUpperCase());
+    let ph = s.label || PH[s.phase] || String(s.phase || '').toUpperCase();
+    if (s.phase === 'runup' && s.distanceToRamp > 0) ph += ` · RAMP ${Math.round(s.distanceToRamp)} M`;
+    if (s.attemptTimeLeft > 0 && s.phase === 'runup') ph += ` · ${Math.ceil(s.attemptTimeLeft)}s`;
+    setText(this.stPh, String(ph).toUpperCase());
+    const prompt = s.phase === 'runup' && s.canEject ? 'PRESS E TO EJECT!' : (s.hint && s.phase !== 'flight' ? String(s.hint).toUpperCase() : '');
+    toggleCls(this.stPrompt, 'wk-hide', !prompt);
+    toggleCls(this.stPrompt, 'hot', s.phase === 'runup' && !!s.canEject);
+    if (prompt) setText(this.stPrompt, prompt);
     const unit = s.unit ? ' ' + s.unit : '';
     const fmt = (v) => (v === undefined || v === null ? '—' : (typeof v === 'number' ? (Math.abs(v) < 100 && v % 1 ? v.toFixed(1) : fmtNum(v)) : v) + unit);
     setHtml(this.stSc, `<b>LAST</b> ${escapeHtml(fmt(s.lastScore))}<br><b>BEST</b> ${escapeHtml(fmt(s.best))}`);
@@ -607,7 +617,7 @@ export class Hud {
     // score popup
     if (s.lastScore !== undefined && s.lastScore !== null && p.stLast !== undefined && s.lastScore !== p.stLast) {
       this.stPop?.remove();
-      this.stPop = h('div', 'wk-stunt-pop', `${escapeHtml(fmt(s.lastScore))}${s.best === s.lastScore ? '<small>NEW PERSONAL BEST!</small>' : ''}`);
+      this.stPop = h('div', 'wk-stunt-pop', `${escapeHtml(fmt(s.lastScore))}${s.lastText ? `<small>${escapeHtml(String(s.lastText).toUpperCase())}</small>` : s.best === s.lastScore ? '<small>NEW PERSONAL BEST!</small>' : ''}`);
       this.el.appendChild(this.stPop);
       const pop = this.stPop; setTimeout(() => { if (pop === this.stPop) { pop.remove(); this.stPop = null; } }, 2400);
       this.ui.sfx('score');

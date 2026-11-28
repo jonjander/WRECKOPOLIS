@@ -348,6 +348,12 @@ export const CSS = `
 .wk-tricks .pts em { font-style:normal; color: var(--c); margin-left:.5rem; }
 .wk-tricks .total { font-family: var(--ft); font-size: 3.4rem; color: var(--g); text-shadow: .05em .05em 0 var(--m), .1em .1em 0 var(--ink); animation: wkPop .45s cubic-bezier(.2,1.4,.4,1) both; transform: skewX(-10deg); }
 .wk-tricks.fade { transition: opacity .5s; opacity:0; }
+.wk-tricks .tl { width: 16rem; height: .45rem; background: rgba(21,18,31,.5); transform: skewX(-20deg); margin-top:.2rem; }
+.wk-tricks .tl i { display:block; height:100%; width:100%; background: linear-gradient(90deg, var(--y), var(--r)); }
+.wk-tricks .bail { color: var(--r); text-shadow: .05em .05em 0 #fff, .1em .1em 0 var(--ink); }
+.wk-lap.bump, .wk-times .best.bump { animation: wkPop .35s ease-out; }
+.wk-stunt-prompt { position:absolute; left:50%; bottom: 16%; transform: translateX(-50%) skewX(-10deg); font-family: var(--ft); font-size: 2rem; color: #fff; background: rgba(var(--pa),.8); padding: .2rem 1.4rem; box-shadow: .3rem .3rem 0 var(--ink); white-space:nowrap; }
+.wk-stunt-prompt.hot { background: var(--r); font-size: 2.8rem; animation: wkPulse .5s ease-in-out infinite; }
 .wk-spec { position:absolute; left:50%; bottom: 2.2rem; transform: translateX(-50%); display:flex; align-items:stretch; box-shadow: .35rem .35rem 0 rgba(21,18,31,.7); }
 .wk-spec > div { transform: skewX(-12deg); display:flex; align-items:center; padding: .2rem 1rem; }
 .wk-spec > div > * { transform: skewX(12deg); }

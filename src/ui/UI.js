@@ -77,10 +77,9 @@ export class UI {
       this.hud.message('FINISHED!', { style: 'good', sub: pos ? `${pos}${ordinal(pos)} PLACE` : '', ms: 3500 });
       this.sfx('finish');
     });
-    subs.on('car:wrecked', (e = {}) => { if (this._isLocal(e.car) && this.screen === 'hud') this.hud.message('WRECKED!', { style: 'warn', ms: 2600 }); });
     subs.on('car:damage', (e = {}) => { if (this.screen === 'hud' && e.car && this._isLocal(e.car) && e.amount > 0.03) this.hud.hurt(Math.min(1, e.amount * 4)); });
     subs.on('driver:ejected', (e = {}) => {
-      if (this.screen !== 'hud' || !e.car || !this._isLocal(e.car) || this.game.mode?.def?.kind === 'stunt') return;
+      if (this.screen !== 'hud' || !e.car || e.stunt || !this._isLocal(e.car) || this.game.mode?.def?.kind === 'stunt') return;
       this.hud.message(pick(EJECT_LINES), { style: 'warn', sub: pick(EJECT_SUBS), ms: 2600 });
     });
     subs.on('audio:track', (e = {}) => this.musicToast(e.title));
@@ -90,6 +89,7 @@ export class UI {
       const name = this.game.session?.state?.players?.[leaderId]?.name;
       this.toast(leaderId === this.game.session?.localId ? 'You are the new room leader ♛' : `New room leader: ${name || leaderId}`, { type: 'good' });
     });
+    subs.on('session:podium', (e = {}) => { if (this.screen !== 'podium') this.show('podium', { standings: e.standings, players: e.players, deadline: e.deadline }); });
     subs.on('session:changed', ({ state } = {}) => {
       if (state?.phase === 'podium' && (this.screen === 'results' || this.screen === 'hud')) this.show('podium', { standings: state.standings });
     });

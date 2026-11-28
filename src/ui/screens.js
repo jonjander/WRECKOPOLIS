@@ -371,7 +371,7 @@ export class LobbyScreen extends Screen {
     this.code = String(code);
     const codeEl = head.querySelector('.wk-code'); codeEl.classList.add('wk-i'); codeEl.style.cursor = 'pointer'; codeEl.title = 'Click to copy'; codeEl.onclick = () => this.copyCode();
     const col = h('div', 'wk-col-left'); col.style.top = '10.5rem'; col.style.width = '33rem';
-    const kindsOpts = [{ value: 'all', label: 'EVERYTHING' }, { value: 'race', label: 'RACES ONLY' }, { value: 'race,derby', label: 'NO STUNTS' }, { value: 'derby,stunt', label: 'CARNAGE ONLY' }];
+    const kindsOpts = [{ value: 'all', label: 'EVERYTHING' }, { value: 'race', label: 'RACES ONLY' }, { value: 'derby,race', label: 'NO STUNTS' }, { value: 'derby,stunt', label: 'CARNAGE ONLY' }, { value: 'race,stunt', label: 'NO DERBY' }];
     this.menu = new Menu(ui, [
       { label: 'READY', type: 'toggle', on: 'READY!', off: 'NOT READY', hidden: () => isLeader() && false, get: () => !!this.state()?.players?.[sess?.localId]?.ready, set: (v) => { try { sess?.setReady?.(v); } catch (e) { console.error(e); } } },
       { label: 'START TOURNAMENT', cls: 'go', hidden: () => !isLeader(), action: () => { if (this.fake) return; this.game.startTournament(); } },
@@ -379,7 +379,8 @@ export class LobbyScreen extends Screen {
       { label: 'EVENTS', type: 'select', hidden: () => !isLeader(), options: [3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })), get: () => opts().tournamentLength ?? 5, set: (v) => this.setOpt({ tournamentLength: v }) },
       { label: 'CPU FILL', type: 'select', hidden: () => !isLeader(), options: Array.from({ length: 20 }, (_, i) => ({ value: i, label: i ? String(i) : 'NONE' })), get: () => opts().aiCount ?? 0, set: (v) => this.setOpt({ aiCount: v }) },
       { label: 'LAPS', type: 'select', hidden: () => !isLeader(), options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) })), get: () => opts().laps ?? 3, set: (v) => this.setOpt({ laps: v }) },
-      { label: 'EVENT MIX', type: 'select', hidden: () => !isLeader(), options: kindsOpts, get: () => (Array.isArray(opts().kinds) ? opts().kinds.join(',') : opts().kinds || 'all'), set: (v) => this.setOpt({ kinds: v === 'all' ? null : v.split(',') }) },
+      { label: 'EVENT MIX', type: 'select', hidden: () => !isLeader(), options: kindsOpts, get: () => { const k = opts().allowedKinds; if (!Array.isArray(k) || k.length >= 3) return 'all'; const j = [...k].sort().join(','); return kindsOpts.some((o) => o.value === j) ? j : 'all'; },
+        set: (v) => this.setOpt({ allowedKinds: v === 'all' ? ['race', 'derby', 'stunt'] : v.split(',') }) },
       { label: 'COPY ROOM CODE', cls: 'small', sub: () => (this._copied ? 'COPIED!' : ''), action: () => this.copyCode() },
       { label: 'GARAGE', cls: 'small', action: () => ui.show('garage', { from: 'lobby' }) },
       { label: 'CHAT', cls: 'small', sub: 'T', action: () => this.chatIn.focus() },
@@ -392,6 +393,17 @@ export class LobbyScreen extends Screen {
     const pu = h('div', 'wk-unskew'); pp.appendChild(pu); pl.appendChild(pp); this.el.appendChild(pl);
     pu.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><div class="wk-tag" style="background:var(--y);color:var(--ink)">DRIVERS</div><div class="wk-hint cnt"></div></div><div class="wk-list" style="margin-top:.7rem"></div><div class="wk-hint auto" style="margin-top:.6rem;color:var(--y)"></div>';
     this.plist = pu.querySelector('.wk-list'); this.cnt = pu.querySelector('.cnt'); this.auto = pu.querySelector('.auto');
+    // leader: click a human player twice to kick them
+    this.plist.classList.add('wk-i');
+    this.plist.addEventListener('click', (e) => {
+      const row = e.target.closest?.('.wk-prow'); const id = row?.dataset?.id;
+      const sess2 = this.game.session; const st2 = this.state();
+      if (!id || this.fake || !sess2?.isLeader || !sess2.isOnline || id === sess2.localId || st2?.players?.[id]?.isAI) return;
+      const name = st2?.players?.[id]?.name || id;
+      if (this._kickArm === id) { this._kickArm = null; try { sess2.kick?.(id); } catch (err) { console.error(err); } this._dirty = true; return; }
+      this._kickArm = id; this.ui.toast(`Click ${name} again to kick them`, { type: 'warn', ms: 2000 });
+      clearTimeout(this._kickT); this._kickT = setTimeout(() => { this._kickArm = null; }, 2500);
+    });
     // chat
     const chat = h('div', 'wk-chat wk-panel wk-i');
     chat.innerHTML = '<div class="wk-unskew" style="display:flex;flex-direction:column;height:100%"><div class="wk-tag" style="align-self:flex-start">TRASH TALK</div><div class="log"></div><input class="wk-input" maxlength="120" placeholder="Press T to talk trash…"></div>';
@@ -421,7 +433,7 @@ export class LobbyScreen extends Screen {
     this._copied = ok; clearTimeout(this._copyT); this._copyT = setTimeout(() => { this._copied = false; this.menu.refresh(); }, 2500);
     this.menu.refresh();
   }
-  dispose() { super.dispose(); clearTimeout(this._copyT); }
+  dispose() { super.dispose(); clearTimeout(this._copyT); clearTimeout(this._kickT); }
   setOpt(patch) {
     if (this.fake) { Object.assign(this._fs.options, patch); return; }
     const s = this.game.session;
@@ -455,11 +467,13 @@ export class LobbyScreen extends Screen {
     const humans = players.filter((p) => !p.isAI).length;
     setText(this.cnt, `${humans} HUMAN${humans === 1 ? '' : 'S'} · ${players.length - humans} CPU · MAX ${st.options?.maxPlayers ?? 20}`);
     const html = players.slice(0, 20).map((p, i) => {
-      const peer = peers?.get?.(p.id) || p._peer;
-      const ping = p.id === localId ? 'YOU' : p.isAI ? 'CPU' : peer ? `${Math.round(peer.rtt ?? 0)}MS · ${String(peer.via || '').toUpperCase()}` : (p.connected === false ? 'LOST' : '');
+      let peer = p._peer || null;
+      try { if (!peer && this.game.session?.peerStats) { const ps = this.game.session.peerStats(p.id); if (ps && ps.ping !== null && ps.ping !== undefined) peer = { rtt: ps.ping, via: ps.via }; } } catch {}
+      if (!peer) { const np = peers?.get?.(p.id); if (np) peer = np; }
+      const ping = p.id === localId ? 'YOU' : p.isAI ? 'CPU' : p.connected === false ? 'LOST' : peer ? `${Math.round(peer.rtt ?? 0)}MS · ${String(peer.via || '').toUpperCase()}` : '…';
       const car = getSpec(p.carId)?.name || '';
       const cls = (p.id === localId ? ' local' : '') + (p.isAI ? ' cpu' : '') + (p.connected === false ? ' gone' : '');
-      return `<div class="wk-prow${cls}" style="--i:${i}"><span class="chip" style="background:${escapeHtml(p.color || '#fff')}"></span>${p.id === st.leaderId ? '<span class="crown">♛</span>' : ''}<span class="nm">${escapeHtml(String(p.name || '?').toUpperCase())}</span><span class="sm">${escapeHtml(car.toUpperCase())}</span><span class="sm" style="min-width:6.5rem;text-align:right">${escapeHtml(ping)}</span>${p.isAI ? '' : `<span class="rdy${p.ready ? ' on' : ''}">${p.ready ? 'READY' : 'WAIT'}</span>`}</div>`;
+      return `<div class="wk-prow${cls}" data-id="${escapeHtml(p.id)}" style="--i:${i}"><span class="chip" style="background:${escapeHtml(p.color || '#fff')}"></span>${p.id === st.leaderId ? '<span class="crown">♛</span>' : ''}<span class="nm">${escapeHtml(String(p.name || '?').toUpperCase())}</span><span class="sm">${escapeHtml(car.toUpperCase())}</span><span class="sm" style="min-width:6.5rem;text-align:right">${escapeHtml(ping)}</span>${p.isAI ? '' : `<span class="rdy${p.ready ? ' on' : ''}">${p.ready ? 'READY' : 'WAIT'}</span>`}</div>`;
     }).join('');
     // only animate rows on first render; afterwards replace without animation
     this.plist.innerHTML = html;
@@ -474,9 +488,9 @@ export class LobbyScreen extends Screen {
     if (!this.fake && !this.game.session?.state) { this.ui.show('main'); return; }
     // auto-start countdown (if the session exposes one)
     const st = this.state();
-    const at = st?.autoStartAt ?? st?.lobbyStartAt ?? st?.countdownAt ?? null;
+    const at = st?.autoStartAt ?? null;
     let txt = '';
-    if (at && this.game.net?.time) { const s = Math.ceil((at - this.game.net.time()) / 1000); if (s > 0) txt = `AUTO-START IN ${s}…`; }
+    if (at && this.game.net?.time) { const s = Math.ceil((at - this.game.net.time()) / 1000); if (s > 0) txt = `EVERYONE IS READY! AUTO-START IN ${s}…`; }
     else if (this.fake) txt = 'WAITING FOR THE LEADER TO START…';
     else if (!this.game.session.isLeader) txt = 'WAITING FOR THE LEADER TO START…';
     setText(this.auto, txt);
@@ -551,14 +565,17 @@ export class ResultsScreen extends Screen {
     const wrap = h('div', 'wk-res');
     const rows = [...results].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
     const localId = this.fakePlayers ? 'me' : g.session?.localId;
-    const nameOf = (id) => this.fakePlayers?.[id]?.name || playerName(g, id);
+    const byId = Object.fromEntries(results.map((r) => [r.playerId, r]));
+    const nameOf = (id) => this.fakePlayers?.[id]?.name || sess?.players?.[id]?.name || byId[id]?.name || playerName(g, id);
     const colorOf = (id) => this.fakePlayers?.[id]?.color || sess?.players?.[id]?.color || '#fff';
     const carOf = (id) => getSpec(this.fakePlayers?.[id]?.carId || sess?.players?.[id]?.carId)?.name || '';
     const valHdr = kind === 'race' ? 'TIME' : kind === 'stunt' ? 'BEST' : 'SCORE';
     let html = `<div class="hdr"><span>POS</span><span></span><span>DRIVER</span><span style="text-align:right">${valHdr}</span><span style="text-align:right">PTS</span><span style="text-align:right">TOTAL</span></div>`;
     rows.slice(0, 20).forEach((r, i) => {
       const rank = r.rank ?? i + 1;
-      let val = r.dnf ? 'DNF' : kind === 'race' ? fmtTime(r.time) : fmtNum(r.score ?? r.detail?.score ?? 0);
+      const unit = r.detail?.unit;
+      const sc = r.score ?? r.detail?.score ?? 0;
+      let val = r.dnf ? 'DNF' : kind === 'race' ? fmtTime(r.time) : unit === 'm' ? `${Number(sc).toFixed(1)} M` : fmtNum(sc);
       if (r.dnf && r.wrecks) val = 'WRECKED';
       const pts = r.points ?? r.pointsGained;
       const tot = standings?.[r.playerId];
@@ -581,11 +598,14 @@ export class ResultsScreen extends Screen {
     const g = this.game, sess = g.session;
     const online = !!sess?.isOnline;
     const st = sess?.state;
-    const deadline = st?.nextAt ?? st?.resultsUntil ?? st?.phaseEndsAt ?? null;
+    const canAdvance = !online || !!sess.isLeader;
+    let left = null;
+    try { left = st?.deadline ? sess.secondsLeft?.() ?? Math.max(0, (st.deadline - g.net.time()) / 1000) : null; } catch {}
+    const nextWhat = this.tournament && !this.lastEvent ? 'NEXT EVENT' : this.tournament ? 'PODIUM' : 'LOBBY';
     let txt;
-    const canAdvance = !online || sess.isLeader;
-    if (deadline && g.net?.time) { const s = Math.ceil((deadline - g.net.time()) / 1000); txt = s > 0 ? `NEXT UP IN ${s}…` : 'GET READY…'; }
-    else if (this.tournament && !this.lastEvent) txt = canAdvance && !online ? '<span class="wk-key">ENTER</span> NEXT EVENT' : 'NEXT EVENT COMING UP…';
+    if (left !== null && left !== undefined) txt = `${nextWhat} IN ${Math.ceil(left)}…` + (canAdvance ? '  <span class="wk-key">ENTER</span> SKIP' : '');
+    else if (this.tournament && !this.lastEvent) txt = canAdvance ? '<span class="wk-key">ENTER</span> NEXT EVENT' : 'NEXT EVENT COMING UP…';
+    else if (this.tournament) txt = canAdvance ? '<span class="wk-key">ENTER</span> TO THE PODIUM' : 'WAITING FOR THE LEADER…';
     else txt = canAdvance ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…';
     if (this.escArmed > 0) { this.escArmed -= dt; txt = 'PRESS <span class="wk-key">ESC</span> AGAIN TO LEAVE THE SESSION'; }
     setHtml(this.hintTxt, txt);
@@ -596,13 +616,17 @@ export class ResultsScreen extends Screen {
   }
   confirm() {
     if (this.t < 0.6) return;
-    const g = this.game, sess = g.session, st = sess?.state, online = !!sess?.isOnline;
-    const deadline = st?.nextAt ?? st?.resultsUntil ?? st?.phaseEndsAt ?? null;
+    const g = this.game, sess = g.session, online = !!sess?.isOnline;
     this.ui.sfx('select');
-    if (deadline || (this.tournament && !this.lastEvent && online)) return; // session moves on by itself
-    if (this.tournament && this.lastEvent) { this.ui.show('podium', { standings: st?.standings }); return; }
-    if (!online) { if (this.tournament && !this.lastEvent) { try { sess.nextEvent?.(); } catch (e) { console.error(e); } return; } g.returnToMenu(); return; }
-    if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
+    if (online && !sess.isLeader) return; // the session moves on by itself
+    if (!online && !this.tournament) { g.returnToMenu(); return; }
+    try {
+      if (typeof sess?.advance === 'function') { sess.advance(); return; }
+      // stub sessions without advance()
+      if (this.tournament && this.lastEvent) { this.ui.show('podium', { standings: sess?.state?.standings }); return; }
+      if (!online) { g.returnToMenu(); return; }
+      sess.returnToLobby?.();
+    } catch (e) { console.error(e); if (!online) g.returnToMenu(); }
   }
   back() {
     const g = this.game;
@@ -618,7 +642,7 @@ export class PodiumScreen extends Screen {
     super(ui, data);
     const g = this.game;
     let standings = data.standings || g.session?.state?.standings;
-    let players = g.session?.state?.players || {};
+    let players = data.players || g.session?.state?.players || {};
     if (!standings || !Object.keys(standings).length) { const f = fakeStandings(); standings = f.standings; players = f.players; }
     const order = Object.entries(standings).sort((a, b) => b[1] - a[1]);
     this.title('CHAMPIONS', 'TOURNAMENT OVER');
@@ -656,7 +680,10 @@ export class PodiumScreen extends Screen {
   update(dt) {
     this.t += dt;
     const g = this.game, sess = g.session, online = !!sess?.isOnline;
-    setHtml(this.hintTxt, !online || sess.isLeader ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…');
+    let left = null;
+    try { left = sess?.state?.deadline ? sess.secondsLeft?.() : null; } catch {}
+    const lead = !online || sess.isLeader;
+    setHtml(this.hintTxt, left !== null && left !== undefined ? `BACK TO THE LOBBY IN ${Math.ceil(left)}…${lead ? '  <span class="wk-key">ENTER</span> SKIP' : ''}` : lead ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…');
     if (this.t < 1) return;
     if (g.input.pressed('confirm')) this.confirm();
     else if (g.input.pressed('back')) this.back();
@@ -666,7 +693,7 @@ export class PodiumScreen extends Screen {
     const g = this.game, sess = g.session;
     this.ui.sfx('select');
     if (!sess?.isOnline) g.returnToMenu();
-    else if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
+    else if (sess.isLeader) { try { if (typeof sess.advance === 'function') sess.advance(); else sess.returnToLobby?.(); } catch (e) { console.error(e); } }
   }
   back() { const g = this.game; if (!g.session?.isOnline) g.returnToMenu(); else g.leaveSession(); }
 }
