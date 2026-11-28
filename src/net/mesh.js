@@ -395,7 +395,7 @@ export class NetCore {
     // 'to' (~17 B) is only needed when the packet may land elsewhere: relayed, sprayed, or on a route we haven't heard
     // from lately (the address may belong to someone else by now). On a connected peer's live direct route it's omitted
     // ('' = for whoever receives it; every build accepts that).
-    const to = p.connected && !route.spray && route.via !== 'relay' && now - route.r.lastHeard < 1000 ? '' : p.id;
+    const to = p.connected && !route.spray && route.via !== 'relay' && now - route.r.lastHeard < 1000 && !this.alwaysTo ? '' : p.id;
     const bytes = encodePacket({
       type: T_DATA, hop: 0, room: this.room, from: this.localId, to, epoch: this.epoch,
       lflags: pkt.lflags, seq: pkt.seq, myLink: pkt.myLink, yourLink: pkt.yourLink, acks: pkt.acks, msgs: pkt.msgs,

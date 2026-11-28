@@ -177,6 +177,31 @@ const tests = [
     assert(both.bytesPerMsg < mixed.bytesPerMsg * 0.8, 'v2 smaller');
   }],
 
+  ['sender hitches: catch-up steps are stamped with step time, the remote car stays smooth', () => {
+    const net = new SimNet({ seed: 3, loss: 0, latency: 30, jitter: 5 });
+    const A = net.addNode('A', 'alice'), B = net.addNode('B', 'bob');
+    A.core.caps = { sv: 2 }; B.core.caps = { sv: 2 };
+    for (const n of [A, B]) n.core.setRoom('ROOMH');
+    B.core.addProbe(B.transport, 'A', 'lan');
+    net.run(2000);
+    const sess = { state: { players: { c: { ownerId: 'alice' } } } };
+    const ra = new Replicator(netApi(A), sess), rb = new Replicator(netApi(B), sess);
+    const ca = new FakeCar('c'), cb = new FakeCar('c');
+    ra.addCar(ca, 'alice'); rb.addCar(cb, 'alice');
+    let step = 0, owed = 0, maxJump = 0, last = null;
+    net.run(9000, 1000 / 60, () => {
+      step++;
+      // owner: a 120 ms hitch every 1.5 s, then the loop catches up (7 steps in one frame)
+      if (step % 90 < 7) owed++;
+      else { for (let i = 0; i <= owed; i++) { ca.step(1 / 60); ra.fixedUpdate(1 / 60); } owed = 0; }
+      rb.fixedUpdate(1 / 60); cb.step(1 / 60);
+      if (step > 240 && cb.target) { if (last !== null) maxJump = Math.max(maxJump, Math.abs(cb.position.x - last)); last = cb.position.x; }
+    });
+    ra.dispose(); rb.dispose();
+    console.log(`       owner hitches 120 ms every 1.5 s: remote max per-step move ${maxJump.toFixed(3)} m (smooth = ${(10 / 60).toFixed(3)} m)`);
+    assert(maxJump < 10 / 60 * 2.5, 'remote judders after owner hitches: ' + maxJump.toFixed(3) + ' m/step');
+  }],
+
   ['timelines survive clock jumps (first sync after a late load / big correction / sender restart)', () => {
     // FIX-NETVIS root cause #1: the timeline used net.time(), which jumps by the PCs' clock difference at the first sync.
     // A receiver whose clock jumped back 20 s dropped every snapshot and froze all remote cars for ~19 s.

@@ -84,7 +84,9 @@ export class Net {
       emit: (t, p) => this._onCoreEvent(t, p),
       log: (...a) => console.warn('[net]', ...a),
     });
-    this.core.caps = { sv: SNAP_VERSION }; // peers send us compact v2 car snapshots only once every peer advertises sv>=2
+    // peers send us compact v2 car snapshots only once every peer advertises sv>=2. --netCompat (test): behave like an
+    // older build on the wire (no caps -> everyone sends v1 snapshots; 'to' always set)
+    if (!a.netCompat) this.core.caps = { sv: SNAP_VERSION }; else { this.core.alwaysTo = true; console.warn('[net] TEST compat wire format (v1 snapshots, full headers)'); }
     this.core.clock.onJump = (d, why) => console.log(`[net] clock ${why}: ${d >= 0 ? '+' : ''}${Math.round(d)} ms (master ${this.core.clock.masterId})`);
     this.peers = this.core.peers;
     this.handlers = this.core.handlers;

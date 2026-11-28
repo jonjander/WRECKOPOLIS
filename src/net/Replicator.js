@@ -139,14 +139,13 @@ export class Replicator {
     try {
       const now = this._now();
       const online = this.net.inRoom && this.session && this.session.isOnline !== false; // attract/demo sessions never send
-      if (online) {
-        this._acc += dt;
-        if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(now); }
-      }
-      // Playout clock for remote cars: advances one fixed step per call (catch-up steps of one render frame sample
-      // consecutive times instead of the same wall-clock instant: no heading/position judder at low fps or after a
-      // hitch), never ahead of the wall clock, never more than 5 steps behind it; lag beyond 2 steps (left by slow-mo or
-      // by the loop dropping time after a long stall) is slewed away gently.
+      // Step clock: advances one fixed step per call (catch-up steps of one render frame get consecutive times instead of
+      // the same wall-clock instant), never ahead of the wall clock, never more than 5 steps behind it; lag beyond 2 steps
+      // (left by slow-mo or by the loop dropping time after a long stall) is slewed away gently.
+      // Used as the playout clock for remote cars (no heading/position judder at low fps or after a hitch) AND as the
+      // stamp of the snapshots we send: after a hitch on OUR side the loop runs several steps at once, and stamping
+      // those snapshots with the wall clock made them look simultaneous to every peer (positions 40 ms apart with ~0 ms
+      // between them -> stutter on their screens).
       const dms = dt * 1000;
       let pt = this._playT;
       if (!(pt > now - 250 && pt <= now + 250)) pt = now;
@@ -156,6 +155,19 @@ export class Replicator {
         if (pt > now) pt = now; else if (pt < now - 5 * dms) pt = now - 5 * dms;
       }
       this._playT = pt;
+      if (online) {
+        // snapshot stamp clock: same idea with a wider window (catch-up after hitches up to 250 ms keeps exact step spacing)
+        let st = this._stampT;
+        if (!(st > now - 400 && st <= now)) st = now;
+        else {
+          st += dms;
+          if (st < now - 2 * dms) st += (now - 2 * dms - st) * 0.02;
+          if (st > now) st = now; else if (st < now - 250) st = now - 250;
+        }
+        this._stampT = st;
+        this._acc += dt;
+        if (this._acc >= 1 / this.hz) { this._acc %= 1 / this.hz; this._send(st); }
+      }
       for (const e of this.cars.values()) {
         if (e.ownerId === this.localId || !e.buf.length) continue;
         // jitter-buffer changes are time-stretched instead of jumping the sample time: the buffer grows at half playback
