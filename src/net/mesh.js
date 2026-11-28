@@ -412,6 +412,11 @@ export class NetCore {
         this._queue(p, '~p', { t: now, n: this.name }, false);
       }
       if (gossip && p.connected) this._queue(p, '~g', gossip, false);
+      // while relaying, keep knocking on known direct routes so we switch back as soon as the path recovers
+      if (p.connected && p.via === 'relay' && p.routes.size && now - (p.lastDirectProbe || 0) > 1000) {
+        p.lastDirectProbe = now;
+        for (const r of p.routes.values()) if (now - r.lastHeard < 60000) this._sendProbe(r.t, r.addr, p.id, now);
+      }
       // candidate routes (addresses learned via gossip): punch until heard
       if (p.candidates.size) {
         for (const [key, c] of p.candidates) {

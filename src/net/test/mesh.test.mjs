@@ -123,6 +123,25 @@ const tests = [
     assert(A.core.peers.get('carol').via === 'lan', 'direct after heal: ' + A.core.peers.get('carol').via);
   }],
 
+  ['one-way link failure -> relay, then back to direct when it recovers', () => {
+    const net = new SimNet({ seed: 23, loss: 0.02, latency: 15, jitter: 10 });
+    const A = net.addNode('A', 'alice'), B = net.addNode('B', 'bob'), C = net.addNode('C', 'carol');
+    connect(net, [B, A, C]);
+    net.run(5000);
+    assert(A.core.peers.get('carol').via === 'lan', 'direct first');
+    net.block('A', 'C', false); // A's packets no longer reach C (C -> A still works)
+    net.run(6000);
+    assert(A.core.isConnected('carol') && C.core.isConnected('alice'), 'still connected');
+    assert(A.core.peers.get('carol').via === 'relay', 'A relays to C: ' + A.core.peers.get('carol').via);
+    const got = collect(C, ['m']);
+    for (let i = 0; i < 20; i++) A.core.send('carol', 'm', { i }, { reliable: true });
+    net.run(3000);
+    assert(got.m.length === 20, 'delivered via relay ' + got.m.length);
+    net.heal();
+    net.run(6000);
+    assert(A.core.peers.get('carol').via === 'lan', 'back to direct: ' + A.core.peers.get('carol').via);
+  }],
+
   ['mesh completion via gossip (joiner only knows host)', () => {
     const net = new SimNet({ seed: 13, latency: 10, jitter: 10 });
     const nodes = ['H', 'P1', 'P2', 'P3', 'P4'].map((a) => net.addNode(a, 'id' + a));
