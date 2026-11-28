@@ -35,6 +35,7 @@ to 0.
     away from the road, and some make comic **dives**. A car that hits one **launches** them spinning through the air; they
     bounce, lie flat, get up and walk back. Explosions launch or scare everyone in about 1.8x the blast radius. Each hit emits
     `life:ped-hit {car, position}` (nobody listens yet).
+    They have blob shadows on the ground and are tinted by the track's sun colour, so they sit in each track's light.
     Counts: 320 high, 180 medium, 70 low.
   - **Pigeon flocks** (seagulls on docks and boardwalk): instanced low-poly birds with vertex-shader wing flaps, pecking on
     the sidewalks. They **burst into the air** when a car comes within 16 m or something explodes, and pop back later.
@@ -72,8 +73,22 @@ to 0.
 
 ## 4. Performance / quality / memory
 - Measured uncapped on this machine (`--no-vsync`, downtown, 20 cars) before other agents loaded the GPU: high about
-  377 fps (p99 7.3 ms, 477 draws, 510k tris); low about 757 fps (97 draws, 230k tris). Results of the end-of-pass sweep are
-  below.
+  377 fps (p99 7.3 ms, 477 draws, 510k tris); low about 757 fps (97 draws, 230k tris).
+- **The machine was shared with other agents' game instances** (up to 50 electron processes, 91% CPU), so absolute fps
+  in a single run is noisy. I therefore ran an **interleaved A/B against the pre-polish baseline** (commit `3b2323c`, built
+  to `scratch/game_base.js`), 20 cars, high, two rounds each:
+
+  | Track | Baseline avg fps (p99 ms) | This branch avg fps (p99 ms) |
+  |---|---|---|
+  | boardwalk | 59.8 (24.6), 59.9 (24.5) | 59.2 (24.6), 59.6 (26.1) |
+  | downtown | 60.0 (17.5), 59.8 (21.1) | 59.5 (24.2), 59.9 (18.0) |
+
+  This branch matches the baseline within noise. Life system CPU (`--stats` prints `[life]`) is 0.15–0.3 ms per frame.
+- **Final sweep** (`scratch/sweep.sh`: 20-car race on every circuit, derby with 20, main menu): **0 console errors**
+  everywhere.
+  - Avg fps under the remaining background load: downtown 46.5, suburbs 55.6, docks 47.4, boardwalk 56.6, derby 58.6,
+    menu 58.6.
+  - Uncapped suburbs (also under load): low 163, medium 140.5, high 81.
 - Presets (all already wired): **low** has no shadows, pixel ratio 0.75, no MSAA, no bloom, no sanitize pass, 1.4k+1k
   particles, debris pool 140, life 70/48/160. **Medium** has a 1024 shadow map over a 60 m frustum, pixel ratio up to 1.25,
   2x MSAA, bloom at 0.6 resolution, 2.8k+2k particles, debris 260, life 180/110. **High** has a 2048 shadow map over 75 m,

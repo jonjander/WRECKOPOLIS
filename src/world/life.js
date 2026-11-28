@@ -82,7 +82,7 @@ function pedTexture() {
 }
 
 function makePedMaterial() {
-  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null }, uBright: { value: 1.0 } }]);
+  const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null }, uBright: { value: 1.0 }, uTint: { value: new THREE.Color(1, 1, 1) } }]);
   uniforms.uMap.value = pedTexture();
   return new THREE.ShaderMaterial({
     uniforms, fog: true, side: THREE.DoubleSide, transparent: false,
@@ -104,15 +104,34 @@ function makePedMaterial() {
         #include <fog_vertex>
       }`,
     fragmentShader: /* glsl */`
-      uniform sampler2D uMap; uniform float uBright;
+      uniform sampler2D uMap; uniform float uBright; uniform vec3 uTint;
       varying vec2 vUv;
       #include <fog_pars_fragment>
       void main() {
         vec4 t = texture2D(uMap, vUv);
         if (t.a < 0.5) discard;
-        gl_FragColor = vec4(t.rgb * uBright, 1.0);
+        gl_FragColor = vec4(t.rgb * uTint * uBright, 1.0);
         #include <fog_fragment>
       }`,
+  });
+}
+
+// blob shadows under the pedestrian sprites (ground them; one instanced draw)
+function makeBlobMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { uMap: { value: puffTexture() } }, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    vertexShader: /* glsl */`
+      attribute vec4 iShadow; // x, groundY, z, size
+      varying vec2 vUv; varying float vA;
+      void main() {
+        vUv = uv; vA = clamp(iShadow.w / 0.9, 0.0, 1.0);
+        vec3 wp = vec3(iShadow.x + position.x * iShadow.w, iShadow.y, iShadow.z + position.y * iShadow.w * 0.75);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uMap; varying vec2 vUv; varying float vA;
+      void main() { float a = texture2D(uMap, vUv).a * 0.42 * vA; if (a < 0.01) discard; gl_FragColor = vec4(0.05, 0.04, 0.08, a); }`,
   });
 }
 
@@ -333,6 +352,16 @@ export class LifeSystem {
       this.pedMesh = new THREE.Mesh(g, this.pedMat);
       this.pedMesh.frustumCulled = false; this.pedMesh.name = 'life:peds';
       group.add(this.pedMesh);
+      const sb = new THREE.PlaneGeometry(1, 1);
+      const sg = new THREE.InstancedBufferGeometry();
+      sg.index = sb.index; sg.setAttribute('position', sb.attributes.position); sg.setAttribute('uv', sb.attributes.uv);
+      this.pedShadow = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4); this.pedShadow.setUsage(THREE.DynamicDrawUsage);
+      sg.setAttribute('iShadow', this.pedShadow); sg.instanceCount = n;
+      this.blobGeo = sg; this._blobBase = sb; this.blobMat = makeBlobMaterial();
+      this.blobMesh = new THREE.Mesh(sg, this.blobMat); this.blobMesh.frustumCulled = false; this.blobMesh.renderOrder = 1; this.blobMesh.name = 'life:pedShadows';
+      group.add(this.blobMesh);
+      const sun = this.track.environment?.preset?.sun;
+      if (sun !== undefined) { const c = new THREE.Color(sun); this.pedMat.uniforms.uTint.value.setRGB(0.72 + 0.28 * c.r, 0.72 + 0.28 * c.g, 0.72 + 0.28 * c.b); }
     }
     if (this.birds.length) {
       this.birdGeo = birdGeometry();
@@ -399,7 +428,7 @@ export class LifeSystem {
 
   _writeAll() {
     for (let i = 0; i < this.peds.length; i++) this._writePed(i);
-    if (this.pedPos) { this.pedPos.needsUpdate = true; this.pedData.needsUpdate = true; }
+    if (this.pedPos) { this.pedPos.needsUpdate = true; this.pedData.needsUpdate = true; this.pedShadow.needsUpdate = true; }
     for (let i = 0; i < this.birds.length; i++) this._writeBird(i);
     if (this.birdMesh) { this.birdMesh.instanceMatrix.needsUpdate = true; this.birdFlap.needsUpdate = true; }
   }
@@ -409,6 +438,8 @@ export class LifeSystem {
     a[i * 4] = p.x; a[i * 4 + 1] = p.y; a[i * 4 + 2] = p.z; a[i * 4 + 3] = p.scale;
     const frame = p.frame || 0;
     d[i * 4] = (p.ch % 2) * 4 + frame; d[i * 4 + 1] = p.ch >> 1; d[i * 4 + 2] = p.roll; d[i * 4 + 3] = p.mirror;
+    const s = this.pedShadow.array, h = Math.max(0, p.y - p.gy);
+    s[i * 4] = p.x; s[i * 4 + 1] = p.gy + 0.03; s[i * 4 + 2] = p.z; s[i * 4 + 3] = (Math.abs(p.roll) > 1 ? 1.5 : 0.95) / (1 + h * 0.35);
   }
 
   _writeBird(i) {
@@ -546,7 +577,7 @@ export class LifeSystem {
         dirty = true; this._writePed(i); continue;
       }
     }
-    if (dirty) { this.pedPos.needsUpdate = true; this.pedData.needsUpdate = true; }
+    if (dirty) { this.pedPos.needsUpdate = true; this.pedData.needsUpdate = true; this.pedShadow.needsUpdate = true; }
   }
 
   _launch(p, vx, vy, vz) {
@@ -647,8 +678,9 @@ export class LifeSystem {
   dispose() {
     try { this._sub?.(); } catch {}
     if (typeof this._sub === 'object') try { bus.off?.('explosion', this._sub); } catch {}
-    for (const m of [this.pedMesh, this.birdMesh]) if (m) m.parent?.remove(m);
+    for (const m of [this.pedMesh, this.birdMesh, this.blobMesh]) if (m) m.parent?.remove(m);
     this._pedBase?.dispose(); this.pedGeo?.dispose(); this.pedMat?.dispose();
+    this._blobBase?.dispose(); this.blobGeo?.dispose(); this.blobMat?.dispose();
     this.birdGeo?.dispose(); this.birdMat?.dispose(); this.birdMesh?.dispose?.();
     if (this.puffMesh) this.puffMesh.parent?.remove(this.puffMesh);
     for (const m of [this.poleMesh, this.flagMesh]) if (m) { m.parent?.remove(m); m.dispose?.(); }
