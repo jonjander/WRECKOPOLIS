@@ -501,7 +501,7 @@ export class AIDriver {
       const as = Math.abs(this.car.controls.steer); if (as > this._cornerMaxSteer) this._cornerMaxSteer = as;
       const lim = this._limAt(i);
       const nearWall = -me.lat * sgn(k) > lim + 0.3; // beyond usable width on the outside
-      if ((dev > 1.4 + (1 - this.skill) * 1.2 || nearWall || this._rolling) && v > 12 && this._overCool <= 0 && this.time - this._lastColl > 1.0 && this.time - this._lastSideBySide > 0.6) {
+      if ((dev > 1.4 + (1 - this.skill) * 1.2 || nearWall || this._rolling) && v > 12 && this._overCool <= 0 && this.time - this._lastColl > 1.0 && this.time - this._lastSideBySide > 0.6 && Math.abs(this.laneOff) < 1.2 && this._passUntil < this.time && !this._ramCar) {
         this._overCool = 0.35; this._cornerOvershoot = true;
         this._adjustSegs(this._cornerStart, i, (nearWall || this._rolling) ? 0.95 : 0.97);
         this.gripScale = Math.max(0.55, this.gripScale * 0.993);
