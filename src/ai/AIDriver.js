@@ -142,7 +142,7 @@ export class AIDriver {
     this._lapS = null; this._lapStart = null; this._laps = 0;
     this._angToTarget = 0; this._bindR = 1e4; this._bindI = 0; this._nitroClear = 0; this._noiseTarget = 0; this._lastAttacker = null;
     // derby
-    this._target = null; this._targetT = 0; this._derbyRev = 0;
+    this._target = null; this._targetT = 0; this._derbyRev = 0; this._targetDist = Infinity;
     // stunt run-up line
     this._lineO = { x: 0, y: 0, z: 0 }; this._lineD = { x: 0, y: 0, z: 1 }; this._hasLine = false;
 
@@ -572,7 +572,7 @@ export class AIDriver {
     const v = Math.max(0, car.speed);
     const look = 12 + v * 1.6;
     const near = this._near; near.length = 0;
-    let block = null, blockT = Infinity, blockDS = 0;
+    let block = null, blockT = Infinity, blockDS = 0, draft = null, draftDS = Infinity;
     const myPlanLat = (i) => clamp(rl.off[i] * this.lineScale + this.laneOff, -this._limAt(i), this._limAt(i));
     for (const o of cars.values()) {
       if (o === car || !o) continue;
@@ -604,6 +604,8 @@ export class AIDriver {
       // spun/perpendicular car ahead: wreckers T-bone it, everyone else avoids
       const crossways = Math.abs(e.hx * rl.tx[e.i] + e.hz * rl.tz[e.i]) < 0.5 && e.speed < 15;
       if (crossways && !autopilot && !this._ramCar && this._ramCooldown <= 0 && dS < 30 && elapsed > 6 && this.aggression > 0.6 && this.rng.next() < this.aggression * 0.5 * dtScan) { this._startRam(o); continue; }
+      // slipstream candidate: a fast car straight ahead we're not (yet) closing on
+      if (dS > 6 && dS < 30 && dS < draftDS && e.speed > 15 && Math.abs(dLat) < 3 && closing > -2 && closing < 3) { draft = e; draftDS = dS; }
       if (Math.abs(e.lat - pl) < gapW) {
         const ttc = (dS - this.halfL - e.halfL) / Math.max(0.1, closing);
         if ((closing > 0.3 && ttc < 3.0) || dS < this.halfL + e.halfL + 3) {
@@ -634,6 +636,12 @@ export class AIDriver {
         return;
       }
     }
+    // seek the tow on straights (the pass logic pulls out once we start closing in)
+    if (!block && draft && !autopilot && this._nitroClear > v * 1.15 + 5 && elapsed > 6) {
+      const L = this._limAt(draft.i);
+      this.laneTarget = clamp(draft.lat, -L, L) - rl.off[draft.i] * this.lineScale;
+      this._passUntil = time + 0.3; this._drafting = true;
+    } else this._drafting = false;
     if (block) {
       const isCar = block.halfW !== undefined;
       const bi = isCar ? block.i : this._indexAtS(block.s);
@@ -765,11 +773,13 @@ export class AIDriver {
     // stuck against something while trying to drive
     if (this.state === 'drive') {
       const trying = c.throttle > 0.3 && !car.airborne;
-      if (trying && spd < 1.3 && this._graceT <= 0) this._stuckT += dt; else this._stuckT = Math.max(0, this._stuckT - dt * 2);
+      // derby: shoving the target is the point -> only back off after a few seconds of pushing
+      const pushing = this.behavior === 'derby' && this._targetDist < this.halfL * 2 + 2.5;
+      if (trying && spd < 1.3 && this._graceT <= 0) this._stuckT += dt * (pushing ? 0.3 : 1); else this._stuckT = Math.max(0, this._stuckT - dt * 2);
       this._stuckWindow -= dt; if (this._stuckWindow <= 0) this._stuckCount = 0;
       if (this._stuckT > 0.8) {
         this._stuckT = 0; this._stuckCount++; this._stuckWindow = 12;
-        if (this._stuckCount >= 4) { this._requestReset('stuck'); return; }
+        if (this._stuckCount >= (this.behavior === 'derby' ? 7 : 4)) { this._requestReset('stuck'); return; }
         this.state = 'reverse'; this._revT = 0; this._revDur = 0.9 + this.rng.next() * 0.6;
         // reverse with opposite lock so the nose swings towards where we want to go
         const want = Math.abs(this._angToTarget || 0) > 0.05 ? sgn(this._angToTarget) : (this.rng.next() < 0.5 ? -1 : 1);
@@ -831,6 +841,7 @@ export class AIDriver {
   // ------------------------------------------------------------------ derby
   _derby(dt, world, me) {
     const car = this.car, c = car.controls, rl = this.rl, P = this.personality;
+    this._targetDist = Infinity;
     const cars = world.cars || this.mode?.cars;
     const time = this.time;
     const stamp = car.ctx?.physics?.time ?? this._steps;
@@ -878,6 +889,7 @@ export class AIDriver {
     if (ax === undefined && this._target) {
       const e = carState(this._target, rl, stamp);
       const dx = e.x - me.x, dz = e.z - me.z, dist = Math.hypot(dx, dz);
+      this._targetDist = dist;
       // predictive intercept
       const closing = Math.max(8, Math.max(0, v) + 4);
       const tHit = clamp(dist / closing, 0, 1.5) * (0.5 + 0.5 * this.skill);
