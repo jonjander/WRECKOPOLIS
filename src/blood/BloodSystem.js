@@ -73,7 +73,7 @@ export class BloodSystem {
     this._testT = 2;
     this.subs = new Subscriptions();
     this.subs.on('ragdoll:impact', (e) => { try { this._onRagImpact(e); } catch (err) { console.error('[blood]', err); } });
-    this.subs.on('explosion', (e) => { try { if (this.crowd && e?.position) this.crowd.panic(e.position.x, e.position.z, (e.radius || 10) * 2.2); } catch {} });
+    this.subs.on('explosion', (e) => { try { this._onExplosion(e); } catch (err) { console.error('[blood] explosion', err); } });
     console.log(`[blood] blood mode ready (${this.quality}) on ${this.track?.def?.id || '?'}`);
   }
 
@@ -254,6 +254,68 @@ export class BloodSystem {
     if (lv && this.time - lv.t < 1.6) lv.t = this.time;
     if (this._cam && !this._camRag && this.time - (this._camT || -9) > 4) { this._camRag = rag; this._camT = this.time; try { this.mode._followRagdoll(rd); } catch {} }
     if (this._log) console.log(`[blood] HIT ${rag.kind} by ${car.name || car.id} at ${(sp * 3.6).toFixed(0)} km/h (${name}) spawn ${(performance.now() - rag.t0).toFixed(2)} ms`);
+  }
+
+  /** Shockwaves: walkers near the blast become flying ragdolls (radial + up kick), live ragdolls get thrown again. */
+  _onExplosion(e) {
+    const p = e?.position; if (!p) return;
+    const R = e.radius || 10, F = e.force || 14;
+    const crowd = this.crowd;
+    if (crowd && this.enabled) {
+      let n = 0;
+      for (let i = crowd.count - 1; i >= 0 && n < 5; i--) {
+        const w = crowd.walkers[i];
+        const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz);
+        if (d > R * 0.8) continue;
+        const k = F * 1.25 * Math.sqrt(Math.max(0, 1 - d / R)) + 3;
+        const ix = d > 0.01 ? dx / d : Math.random() - 0.5, iz = d > 0.01 ? dz / d : Math.random() - 0.5;
+        _v.set(ix * k, k * 0.85 + 4, iz * k);
+        this._launchWalker(w, _v, k, e.car && e.car.isLocal !== undefined ? e.car : null, 'blast');
+        n++;
+      }
+      crowd.panic(p.x, p.z, R * 2.2);
+    }
+    for (const r of this.rags) {
+      const t = r.rd.torso.translation();
+      const dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz);
+      if (d > R) continue;
+      const k = F * Math.sqrt(1 - d / R), m = r.rd.mass;
+      r.rd.applyImpulse({ x: (dx / (d || 1)) * k * m, y: (k * 0.8 + 3) * m, z: (dz / (d || 1)) * k * m });
+      if (this.gore && d < R * 0.4 && Math.random() < 0.6) this._dismember(r, null, 30, 1);
+    }
+  }
+
+  /** Turn a walker into a flying ragdoll with an explicit launch velocity (explosions). */
+  _launchWalker(w, vel, severity, car, cause) {
+    const crowd = this.crowd, ctx = this.ctx;
+    crowd.pelvisTransform(w, _p, _q);
+    const dog = w.kind === 'dog';
+    _av.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 10);
+    let rd = null;
+    try {
+      if (dog) rd = new DogRagdoll(ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), breed: w.type, ignoreCarsFor: 0.2 });
+      else { const T = crowd.types[w.type]; rd = new Ragdoll(ctx, { position: _p.clone(), quaternion: _q.clone(), velocity: vel.clone(), angularVelocity: _av.clone(), variant: T.variant, shirtColor: T.shirt, ignoreCarsFor: 0.2, pose: 'stand' }); }
+    } catch (e) { console.error('[blood] ragdoll spawn failed', e); }
+    crowd.kill(w);
+    if (!rd) return;
+    if (!this.gore) rd.noBlood = true;
+    for (const pp of rd.parts) if (!/^(pelvis|torso|head)$/.test(pp.name)) pp.mesh.castShadow = false;
+    while (this.rags.length >= this.Q.rags) this._freeze(this._oldestRag());
+    const rag = { rd, kind: dog ? 'dog' : 'person', hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 };
+    this.rags.push(rag);
+    this.stats.hits++; if (dog) this.stats.dogs++;
+    if (this.gore) {
+      if (dog) rd.breakLimb(pick(DOG_DETACH), 1);
+      else { rd.breakLimb(pick(PERSON_LIMBS_BREAK), 1); rd.breakLimb(pick(PERSON_LIMBS_BREAK), 1); }
+      if (severity > 18 && Math.random() < 0.5) this._dismember(rag, car, severity, 1);
+    }
+    try {
+      if (dog) ctx.audio.play('yelp', { position: _p, volume: 1, pitch: 1 + Math.random() * 0.3 });
+      else ctx.audio.play('scream', { position: _p, volume: 1, pitch: 1 + Math.random() * 0.3 });
+    } catch {}
+    bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity, position: _p.clone(), cause });
+    if (car) this._award(car, dog ? 'FLYING FIDO' : 'HUMAN CANNONBALL', 300);
+    if (this._log) console.log(`[blood] BLAST ${rag.kind} launched at ${severity.toFixed(1)} m/s`);
   }
 
   _panicScream(pos) {
