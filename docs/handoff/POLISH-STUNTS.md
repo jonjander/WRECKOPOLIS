@@ -35,9 +35,9 @@ Scope: `src/modes/stunts/*`, `src/ragdoll/*`, `src/world/stadium.js`. No files o
 | **AIR MAIL** (long jump) | Autoplay lands 135–148 m. CPU spread raised to 85+55·skill±12 (top CPUs ~140); perfect play ~150. "TO BEAT" line kept. |
 | **SKY SCRAPER** (high jump) | Bar is a dynamic body on pegs (BONK knocks it off). Autoplay aims at varied heights; runs scored e.g. 17.9 → 29.3 → 39.5 m. CPU heights are 14+24·skill±5. "OVER THE TOP!" plus confetti on a clear. |
 | **STRIKE KING** (bowling) | Pins lighter (16 kg, restitution 0.45) so they scatter. Autoplay knocks 3–8 pins; strikes need a good line. Wide impact cam. |
-| **BULLSEYE BLAST** (darts) | The dart now **sticks** (THUNK! plus a heavily damped slide). Calibrated autoplay hits bullseyes and singles. |
-| **SLAM DUNK** (hoops) | Rim moved to s=88 m, y=9 m, r=4.5 m. The old shallow pass over a horizontal rim at 64 m was nearly impossible (about ±0.35 m vertical window); the flyer now descends into the rim at ~19°. Detection is a COM plane crossing inside the rim. Runs: 3/3 dunks and 2/3 (incl. NOTHING BUT NET). |
-| **STONE COLD SKIP** (water) | Skip retention depends on entry angle (`0.97 − 0.013·angle`; flatter entries keep more speed, "BUTTER SMOOTH!"), replacing the old fixed 6 skips. The carrier hands over 2 m above the water. Results 7–9 skips, about 830–1000 pts. Uses the existing `water` sound. |
+| **BULLSEYE BLAST** (darts) | The dart now **sticks** (THUNK! plus a heavily damped slide). Calibrated autoplay spreads over singles, outer bull and bullseye. |
+| **SLAM DUNK** (hoops) | Rim moved to s=88 m, y=9 m, r=4.5 m. The old shallow pass over a horizontal rim at 64 m was nearly impossible (about ±0.35 m vertical window); the flyer now descends into the rim at ~19°. Detection is a COM plane crossing inside the rim. Runs range from 1/3 to 3/3 dunks (incl. NOTHING BUT NET). |
+| **STONE COLD SKIP** (water) | Skip retention depends on entry angle (`0.97 − 0.013·angle`; flatter entries keep more speed, "BUTTER SMOOTH!"), replacing the old fixed 6 skips. The carrier hands over 2 m above the water. Results 7–9 skips, about 870–1020 pts. Uses the existing `water` sound. |
 
 Never hangs: the flight timeout (14 s) is kept, and a new "stuck" end fires when the ragdoll rests above the ground (tower top, backboard) for 1.5 s.
 
