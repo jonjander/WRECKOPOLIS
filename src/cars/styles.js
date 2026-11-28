@@ -231,15 +231,18 @@ export const STYLES = {
     const fo = 1.0, zF = d.wheelbase / 2 + fo, zR = -(d.length - d.wheelbase - fo) - d.wheelbase / 2;
     const belt = y0 + 0.74, roof = roofY - 0.01;
     const keys = [
+      // knife nose rising into raised front fenders (the tyres need ~0.75 m of fender), hood dips between them
       hoodKey(zF, 'nose', { yb: yb + 0.06, W: hw - 0.14, belt: y0 + 0.40, top: y0 + 0.405, crown: 0, flat: 0.6 }),
-      hoodKey(zF - 0.05, 'hood', { yb: yb + 0.03, W: hw - 0.07, belt: y0 + 0.44, top: y0 + 0.445, flat: 0.6 }),
-      hoodKey(d.wheelbase / 2, 'hood', { yb, W: hw - 0.01, belt: y0 + 0.58, top: y0 + 0.585, flat: 0.62 }),
-      hoodKey(0.50, 'wind', { yb, W: hw, belt: y0 + 0.70, top: y0 + 0.705, flat: 0.62 }),
-      cabKey(-0.42, 'roof', { yb, W: hw, belt, roof, gW: hw - 0.15, roofW: hw - 0.34, rail: 0.04 }),
-      cabKey(-0.82, 'back', { yb, W: hw, belt, roof: roof - 0.01, gW: hw - 0.15, roofW: hw - 0.34, rail: 0.04 }),
-      hoodKey(-1.12, 'deck', { yb, W: hw, belt: belt + 0.01, top: belt + 0.06, flat: 0.62, gIn: 0.12 }),
-      hoodKey(zR + 0.06, 'tail', { yb: yb + 0.03, W: hw - 0.02, belt: belt - 0.04, top: belt - 0.01, flat: 0.65, crown: 0 }),
-      hoodKey(zR, 'tail', { yb: yb + 0.06, W: hw - 0.05, belt: belt - 0.08, top: belt - 0.06, crown: 0, flat: 0.65 }),
+      hoodKey(zF - 0.05, 'hood', { yb: yb + 0.03, W: hw - 0.07, belt: y0 + 0.45, top: y0 + 0.445, flat: 0.6 }),
+      hoodKey(zF - 0.45, 'hood', { yb, W: hw - 0.02, belt: y0 + 0.64, top: y0 + 0.58, flat: 0.5 }),
+      hoodKey(d.wheelbase / 2, 'hood', { yb, W: hw - 0.005, belt: y0 + 0.79, top: y0 + 0.69, flat: 0.45 }),
+      hoodKey(0.50, 'wind', { yb, W: hw, belt: y0 + 0.78, top: y0 + 0.73, flat: 0.5 }),
+      cabKey(-0.42, 'roof', { yb, W: hw, belt: belt + 0.03, roof, gW: hw - 0.15, roofW: hw - 0.34, rail: 0.04 }),
+      cabKey(-0.82, 'back', { yb, W: hw, belt: belt + 0.04, roof: roof - 0.01, gW: hw - 0.15, roofW: hw - 0.34, rail: 0.04 }),
+      hoodKey(-1.12, 'deck', { yb, W: hw, belt: y0 + 0.81, top: y0 + 0.83, flat: 0.62, gIn: 0.12 }),
+      hoodKey(-1.65, 'deck', { yb, W: hw, belt: y0 + 0.82, top: y0 + 0.82, flat: 0.62, gIn: 0.12 }),
+      hoodKey(zR + 0.06, 'tail', { yb: yb + 0.03, W: hw - 0.02, belt: y0 + 0.78, top: y0 + 0.79, flat: 0.65, crown: 0 }),
+      hoodKey(zR, 'tail', { yb: yb + 0.06, W: hw - 0.05, belt: y0 + 0.73, top: y0 + 0.73, crown: 0, flat: 0.65 }),
     ];
     return {
       keys, zF, zR, belt, shoulder: 0.03, sill: 0.06, flare: 0.0, archGap: 0.05,

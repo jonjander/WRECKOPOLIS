@@ -1129,7 +1129,7 @@ export class CarModel {
     this.lights.brake = brake; this.lights.reverse = reverse;
     this.tailMat.emissiveIntensity = brake ? 4.5 : 0.9;
     this.revMat.emissiveIntensity = reverse ? 2.8 : 0.0;
-    this.headMat.emissiveIntensity = this.lights.head ? 2.6 : 0.15;
+    this.headMat.emissiveIntensity = this.lights.head ? 1.9 : 0.15;
   }
 
   /** Real SpotLights for the local car's headlights (expensive, off by default). */
