@@ -61,6 +61,8 @@ const R = {
   BLOOD: defineRamp([[0, '#ffffff', 1, 1, 0.6], [0.1, '#ffffff', 1, 1, 1], [0.85, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 0.9]]),
   STAR: defineRamp([[0, '#ffffff', 1.6, 1, 0.2], [0.15, '#ffffff', 1.6, 1, 1.15], [0.75, '#ffffff', 1.4, 1, 1], [1, '#ffffff', 1.2, 0, 0.5]]),
   DECAL: defineRamp([[0, '#ffffff', 1, 0, 0.7], [0.01, '#ffffff', 1, 1, 1], [0.8, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 1]]),
+  COMIC: defineRamp([[0, '#ffffff', 0.8, 1, 0.35], [0.18, '#ffffff', 0.8, 1, 1.05], [0.7, '#ffffff', 0.75, 1, 1.0], [1, '#ffffff', 0.7, 0, 1.15]]),
+  BAKED: defineRamp([[0, '#ffffff', 0.85, 1, 1], [0.85, '#ffffff', 0.85, 1, 1], [1, '#ffffff', 0.85, 0, 0.8]]),
   CONFETTI: defineRamp([[0, '#ffffff', 1.25, 1, 1], [0.85, '#ffffff', 1.25, 1, 1], [1, '#ffffff', 1.25, 0, 1]]),
 };
 
@@ -94,6 +96,11 @@ const P = {
   SPLAT: { pool: 'a', frame: F.SPLAT, life: [0.7, 1.2], size: [0.16, 0.32], ramp: R.BLOOD, grav: 1, drag: 0.5, spin: 6 },
   CONFETTI: { pool: 'a', frame: F.CONFETTI, life: [3.0, 5.0], size: [0.22, 0.32], ramp: R.CONFETTI, grav: 0.3, drag: 1.6, spin: 11, flutter: true },
   STAR: { pool: 'a', frame: F.STAR, life: [0.8, 1.2], size: [0.4, 0.6], ramp: R.STAR, grav: -0.05, drag: 2.6, spin: 5 },
+  COMIC: { pool: 'a', frame: F.COMIC, life: [0.22, 0.28], size: [1.7, 2.1], ramp: R.COMIC, spin: 1.5 },
+  METAL_BIT: { pool: 'a', frame: F.NUT, frames: 4, life: [1.3, 2.1], size: [0.15, 0.26], ramp: R.BAKED, grav: 1, drag: 0.25, spin: 14, bounce: 0.42 },
+  TIRE_BIT: { pool: 'a', frame: F.TIRE, life: [1.4, 2.2], size: [0.2, 0.34], ramp: R.BAKED, grav: 1, drag: 0.3, spin: 10, bounce: 0.5 },
+  TOOTH: { pool: 'a', frame: F.TOOTH, life: [1.6, 2.4], size: [0.13, 0.17], ramp: R.BAKED, grav: 1, drag: 0.2, spin: 16, bounce: 0.55 },
+  OIL_DECAL: { pool: 'd', frame: F.OILDECAL, mode: 2, life: [40, 45], size: [2.2, 3.0], ramp: R.DECAL },
   PAINT: { pool: 'a', frame: F.CHUNK0, frames: 2, life: [1.0, 1.8], size: [0.06, 0.13], ramp: R.SOLID, grav: 1, drag: 0.4, spin: 18, bounce: 0.3 },
   PLASTIC: { pool: 'a', frame: F.PLASTIC, life: [1.4, 2.4], size: [0.14, 0.3], ramp: R.SOLID, grav: 1, drag: 0.3, spin: 14, bounce: 0.35 },
   NITRO_OUTER: { pool: 'b', frame: F.FLAME, mode: 1, life: [0.08, 0.14], size: [0.36, 0.5], ramp: R.NITRO_OUTER, rot: false },
@@ -119,6 +126,7 @@ const GROUND_FILTER = groups(G.WHEELRAY, G.STATIC);
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _up = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _impP = new THREE.Vector3(), _impN = new THREE.Vector3();
 const _c = new THREE.Color();
 const _down = { x: 0, y: -1, z: 0 };
 const _orig = { x: 0, y: 0, z: 0 };
@@ -145,6 +153,7 @@ export class FX {
     this._autoFocus = true;
     this._boost = 0; this._dmgFlash = 0;
     this._recentExplosions = [];
+    this._lastComic = -10;
     this.disposed = false;
 
     this.atlas = createAtlasTexture();
@@ -723,6 +732,8 @@ export class FX {
       st.wreckBurst = true;
       this._enginePos(car, _v);
       for (let i = 0; i < 14; i++) this._emit(P.BLACK_SMOKE, _v.x + sym(1), _v.y + rnd(0, 1), _v.z + sym(1), sym(2), rnd(1, 4), sym(2), 1.3, 1);
+      const gy = this._groundY(car.position.x, car.position.y, car.position.z, 3);
+      this._emit(P.OIL_DECAL, car.position.x, gy + 0.03, car.position.z, 0, 0, 0, 1);
     } else if (!car.wrecked && st.wreckBurst) st.wreckBurst = false;
 
     // ---- metal scraping sparks
@@ -917,7 +928,12 @@ export class FX {
     const s = this.subs;
     s.on('car:impact', (e) => this._onImpact(e));
     s.on('explosion', (e) => { if (e?.position) this.explosion(e.position, clamp((e.radius || 6) / 6, 0.5, 2.5)); });
-    s.on('car:explode', (e) => { const p = e?.position || e?.car?.position; if (p) this.explosion(p, 1.35); });
+    s.on('car:explode', (e) => {
+      const p = e?.position || e?.car?.position; if (!p) return;
+      this.explosion(p, 1.35);
+      this.debrisBurst(p, '#ffffff', 10, P.METAL_BIT);
+      this.debrisBurst(p, '#ffffff', 5, P.TIRE_BIT);
+    });
     s.on('prop:broken', (e) => this._onPropBroken(e));
     s.on('driver:ejected', (e) => this._onEjected(e));
     s.on('ragdoll:impact', (e) => this._onRagdollImpact(e));
@@ -933,6 +949,8 @@ export class FX {
       if (!_v.lengthSq()) _v.copy(e.car.position);
       this.sparks(_v, null, 0.6);
       this.debrisBurst(_v, e.car.color || '#888888', 8, P.PAINT);
+      this.debrisBurst(_v, '#ffffff', 5, P.METAL_BIT);
+      if (String(e.part || '').toLowerCase().includes('wheel')) this.debrisBurst(_v, '#ffffff', 4, P.TIRE_BIT);
     });
     s.on('race:finish', (e) => {
       const focus = this._currentFocus || this.focusCar;
@@ -958,17 +976,32 @@ export class FX {
     if (k < 0.05) return;
     const mat = e.material || (e.otherKind === 'car' ? 'metal' : 'concrete');
     const p = e.point;
-    if (mat !== 'flesh' && mat !== 'water') this.sparks(p, e.normal, k);
+    // outward direction (car center -> contact); orient the contact normal so sparks fly away from the car
+    _v2.set(p.x - car.position.x, 0, p.z - car.position.z);
+    const ol = _v2.length();
+    if (ol > 1e-3) _v2.multiplyScalar(1 / ol); else _v2.set(0, 0, 0);
+    _v3.set(e.normal?.x ?? _v2.x, e.normal?.y ?? 0.3, e.normal?.z ?? _v2.z);
+    if (_v3.x * _v2.x + _v3.z * _v2.z < 0) _v3.multiplyScalar(-1);
+    _impN.copy(_v3);
+    // puffs/bursts start outside the body so they don't clip through the car
+    _impP.set(p.x + _v2.x * 0.6, p.y, p.z + _v2.z * 0.6);
+    const q = _impP;
+    if (mat !== 'flesh' && mat !== 'water') this.sparks(p, _impN, k);
     if (k > 0.35) {
-      this.debrisBurst(p, car.color || '#999999', Math.round(4 + k * 8), P.PAINT); // paint chips
-      if (mat === 'concrete' || e.otherKind === 'static') this.dust(p, k * 0.8, '#c8c0b0');
+      this.debrisBurst(q, car.color || '#999999', Math.round(4 + k * 8), P.PAINT); // paint chips
+      if (mat === 'concrete' || e.otherKind === 'static') this.dust(q, k * 0.8, '#c8c0b0');
     }
-    if (mat === 'wood') this.debrisBurst(p, '#c89a5a', Math.round(4 + k * 10), P.SPLINTER);
-    else if (mat === 'glass') this.glass(p, car.velocity);
+    if (k > 0.6 && (e.otherKind === 'car' || mat === 'metal' || mat === 'concrete')) this.debrisBurst(q, '#ffffff', Math.round(1 + k * 3), P.METAL_BIT); // nuts, bolts, gears, springs
+    if (k > 1.1 && this.time - this._lastComic > 0.6) { // cartoon "POW" on the really big hits
+      this._lastComic = this.time;
+      this._emit(P.COMIC, q.x + _v2.x * 0.4, q.y + 0.5, q.z + _v2.z * 0.4, 0, 0.5, 0, Math.min(1.6, 0.7 + k * 0.4));
+    }
+    if (mat === 'wood') this.debrisBurst(q, '#c89a5a', Math.round(4 + k * 10), P.SPLINTER);
+    else if (mat === 'glass') this.glass(q, car.velocity);
     if (k > 1.0) {
-      this.glass(p, car.velocity);
+      this.glass(q, car.velocity);
       this._emit(P.GLOW, p.x, p.y, p.z, 0, 0, 0, 0.35 * k);
-      this._emit(P.DMG_SMOKE, p.x, p.y, p.z, sym(1), 1.5, sym(1), 1.2, 1, -1e9, 0, 0.8, 0.8, 0.8);
+      this._emit(P.DMG_SMOKE, q.x, q.y, q.z, _v2.x * 2 + sym(0.5), 1.5, _v2.z * 2 + sym(0.5), 1.0, 0.8, -1e9, 0, 0.8, 0.8, 0.8);
     }
   }
 
@@ -1033,6 +1066,11 @@ export class FX {
     if (amt < 0.25) return;
     this.blood(e.point, null, amt);
     if (settings.gore !== false && amt > 0.8) this._stars(e.point, 3);
+    if (amt > 0.9 && Math.random() < 0.45) { // cartoon teeth fly out
+      const floor = this._groundY(e.point.x, e.point.y, e.point.z, 3);
+      const n = 1 + (Math.random() < 0.4 ? 1 : 0);
+      for (let i = 0; i < n; i++) this._emit(P.TOOTH, e.point.x, e.point.y + 0.2, e.point.z, sym(3), rnd(4, 7), sym(3), 1, 1, floor + 0.04);
+    }
   }
 
   _onLand(e) {

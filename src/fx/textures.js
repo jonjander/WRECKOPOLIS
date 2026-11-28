@@ -2,17 +2,19 @@
 // at module level (the canvases are reused by every FX instance; each FX creates/disposes its own
 // THREE textures from them).
 //
-// Particle atlas: 8 x 4 cells of 128 px (1024 x 512). Frames are greyscale+alpha (tinted in the shader)
+// Particle atlas: 8 x 6 cells of 128 px (1024 x 768). Frames are greyscale+alpha (tinted in the shader)
 // unless noted. Frame ids are exported as F.*.
 import * as THREE from 'three';
 
-export const ATLAS_COLS = 8, ATLAS_ROWS = 4, CELL = 128;
+export const ATLAS_COLS = 8, ATLAS_ROWS = 6, CELL = 128;
 
 export const F = {
   SMOKE0: 0, SMOKE1: 1, SMOKE2: 2, SMOKE3: 3, DUST: 4, GLOW: 5, RING: 6, FLASH: 7,
   FIRE0: 8, FIRE1: 9, FIRE2: 10, FIRE3: 11, SPARK: 12, EMBER: 13, FLAME: 14, STAR: 15,
   CHUNK0: 16, CHUNK1: 17, SPLINTER0: 18, SPLINTER1: 19, LEAF: 20, PAPER: 21, GLASS: 22, DROP: 23,
   BLOOD0: 24, BLOOD1: 25, BLOOD2: 26, CONFETTI: 27, PLASTIC: 28, SPLAT: 29, SCORCH: 30, BLOODDECAL: 31,
+  // cartoon extras (colors baked in: use white tint)
+  COMIC: 32, NUT: 33, GEAR: 34, SPRING: 35, BOLT: 36, TIRE: 37, TOOTH: 38, OILDECAL: 39,
 };
 
 // ------------------------------------------------------------------ noise helpers
@@ -313,6 +315,88 @@ function paintAtlas() {
       let a = 1 - smooth(edge - 0.03, edge + 0.01, r);
       for (const [dx, dy, dr] of drops) { const d = Math.hypot(u - dx, v - dy); if (d < dr) a = 1; }
       o[0] = o[1] = o[2] = 0.7 + 0.3 * N.fbm(u * 5, v * 5, 3); o[3] = a;
+    });
+  }
+  // ---- cartoon extras (baked colors) ----
+  // comic "POW" burst: spiky yellow star with orange core, red + dark outline
+  {
+    const c = cellCtx(ctx, F.COMIC);
+    const spikes = (r0, r1, n, jitter) => { const pts = []; for (let i = 0; i < n * 2; i++) { const a = i / (n * 2) * Math.PI * 2 + 0.2; const rr = (i % 2 ? r0 : r1) * (1 + (((i * 37) % 7) / 7 - 0.5) * jitter); pts.push([Math.cos(a) * rr, Math.sin(a) * rr]); } return pts; };
+    drawPoly(c, spikes(28, 50, 11, 0.3), '#ffe14d', '#1a1a1a', 7);
+    drawPoly(c, spikes(15, 30, 9, 0.3), '#ff8a1c', null);
+    drawPoly(c, spikes(8, 18, 7, 0.2), '#fff6c8', null);
+    c.restore();
+  }
+  // hex nut
+  {
+    const c = cellCtx(ctx, F.NUT);
+    const pts = []; for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; pts.push([Math.cos(a) * 46, Math.sin(a) * 46]); }
+    drawPoly(c, pts, '#b8bcc4', '#2a2a2e', 6);
+    c.beginPath(); c.arc(0, 0, 18, 0, Math.PI * 2); c.fillStyle = '#4a4c52'; c.fill(); c.lineWidth = 4; c.strokeStyle = '#2a2a2e'; c.stroke();
+    c.beginPath(); c.moveTo(-30, -26); c.lineTo(0, -40); c.lineWidth = 6; c.strokeStyle = '#ffffff'; c.stroke();
+    c.restore();
+  }
+  // gear
+  {
+    const c = cellCtx(ctx, F.GEAR);
+    const pts = []; const n = 10;
+    for (let i = 0; i < n * 4; i++) { const a = i / (n * 4) * Math.PI * 2; const rr = (i % 4 < 2) ? 52 : 38; pts.push([Math.cos(a) * rr, Math.sin(a) * rr]); }
+    drawPoly(c, pts, '#d8a838', '#3a2a10', 5);
+    c.beginPath(); c.arc(0, 0, 14, 0, Math.PI * 2); c.fillStyle = '#3a2a10'; c.fill();
+    c.beginPath(); c.arc(0, 0, 28, Math.PI * 1.1, Math.PI * 1.6); c.lineWidth = 5; c.strokeStyle = '#fff2b0'; c.stroke();
+    c.restore();
+  }
+  // coil spring
+  {
+    const c = cellCtx(ctx, F.SPRING);
+    c.rotate(-0.6);
+    c.lineCap = 'round';
+    for (const [w, col] of [[14, '#2a2a2e'], [8, '#c8ccd4']]) {
+      c.beginPath();
+      for (let i = 0; i <= 60; i++) { const t = i / 60; const x = -50 + t * 100; const y = Math.sin(t * Math.PI * 12) * 22; if (!i) c.moveTo(x, y); else c.lineTo(x, y); }
+      c.lineWidth = w; c.strokeStyle = col; c.stroke();
+    }
+    c.restore();
+  }
+  // bolt
+  {
+    const c = cellCtx(ctx, F.BOLT);
+    c.rotate(0.7);
+    drawPoly(c, [[-12, -50], [12, -50], [12, 36], [-12, 36]], '#b8bcc4', '#2a2a2e', 5);
+    c.strokeStyle = '#6a6c72'; c.lineWidth = 3;
+    for (let y = -40; y < 30; y += 9) { c.beginPath(); c.moveTo(-12, y); c.lineTo(12, y + 5); c.stroke(); }
+    drawPoly(c, [[-26, 30], [26, 30], [26, 52], [-26, 52]], '#c8ccd4', '#2a2a2e', 5);
+    c.restore();
+  }
+  // tire chunk (rubber)
+  {
+    const c = cellCtx(ctx, F.TIRE);
+    drawPoly(c, [[-46, -18], [-20, -40], [30, -36], [48, -6], [36, 30], [-10, 40], [-44, 18]], '#2c2c30', '#0e0e10', 5);
+    c.fillStyle = '#4a4a50';
+    for (let i = -2; i <= 2; i++) c.fillRect(i * 16 - 5, -26, 9, 52);
+    c.restore();
+  }
+  // cartoon tooth
+  {
+    const c = cellCtx(ctx, F.TOOTH);
+    c.beginPath();
+    c.moveTo(-34, -30); c.quadraticCurveTo(0, -52, 34, -30); c.quadraticCurveTo(40, 0, 26, 22);
+    c.quadraticCurveTo(20, 50, 10, 48); c.quadraticCurveTo(4, 20, 0, 18); c.quadraticCurveTo(-4, 20, -10, 48);
+    c.quadraticCurveTo(-20, 50, -26, 22); c.quadraticCurveTo(-40, 0, -34, -30); c.closePath();
+    c.fillStyle = '#fffdf0'; c.fill(); c.lineWidth = 6; c.strokeStyle = '#2a2a2a'; c.stroke();
+    c.beginPath(); c.ellipse(-14, -24, 9, 5, -0.4, 0, Math.PI * 2); c.fillStyle = '#ffffff'; c.fill();
+    c.restore();
+  }
+  // oil / scorch-lite decal (dark glossy puddle)
+  {
+    const N = makeNoise(71);
+    const col = F.OILDECAL % ATLAS_COLS, row = Math.floor(F.OILDECAL / ATLAS_COLS);
+    paintCell(ctx, col, row, (u, v, o) => {
+      const r = Math.sqrt(u * u + v * v), ang = Math.atan2(v, u);
+      const edge = 0.55 + 0.18 * N.noise(ang * 2 + 4, 2) + 0.1 * N.noise(ang * 5 + 9, 7);
+      const a = 1 - smooth(edge - 0.06, edge, r);
+      const hl = Math.exp(-((u + 0.2) ** 2 + (v - 0.15) ** 2) * 14) * 0.5;
+      o[0] = o[1] = o[2] = 0.06 + hl; o[3] = a * 0.9;
     });
   }
   return canvas;

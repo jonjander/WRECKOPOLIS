@@ -89,7 +89,7 @@ void main() {
   gl_Position = projectionMatrix * vp;
   float col = mod(frame, 8.0), row = floor(frame / 8.0 + 0.001);
   vec2 q = vec2(uv.x, 1.0 - uv.y) * 0.984 + 0.008;
-  vUv = (vec2(col, row) + q) / vec2(8.0, 4.0);
+  vUv = (vec2(col, row) + q) / vec2(8.0, 6.0);
   float nearF = mode == 2 ? 1.0 : smoothstep(uNearFade * 0.25, uNearFade, -vp.z);
   vCol = vec4(iB.rgb, iB.a * nearF);
   vShade = iD.z;
