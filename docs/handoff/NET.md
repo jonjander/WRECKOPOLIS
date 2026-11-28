@@ -67,7 +67,8 @@ scheduled, so a missing mode can't produce a broken event.
 ## How to test
 
 ```
-node src/net/test/mesh.test.mjs        # reliability (20% loss, 150 ms jitter, reordering), restart resync, relay, gossip mesh, clock, version mismatch
+node src/net/test/mesh.test.mjs        # reliability (20% loss, 150 ms jitter, reordering), restart resync, relay (+ one-way links), gossip mesh,
+                                       # clock, version mismatch, 10-minute soak (bounded internal state)
 node src/net/test/session.test.mjs     # election, leader kill mid-race/countdown, drop+rejoin, spectators, never-stuck timeouts, split-brain heal,
                                        # new leader adopting a newer follower copy, chaos (15% loss, 120 ms jitter, leader crashes, rejoins,
                                        # partitions; CHAOS_SEED=n to vary), room full, 20 players (~160 kbps/peer session+heartbeat), offline path

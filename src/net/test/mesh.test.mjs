@@ -179,6 +179,33 @@ const tests = [
     assert(A.core.time() - before > 4900, 'time kept flowing');
   }],
 
+  ['soak: 10 simulated minutes of traffic under loss -> bounded internal state', () => {
+    const net = new SimNet({ seed: 31, loss: 0.1, latency: 30, jitter: 60 });
+    const nodes = ['A', 'B', 'C'].map((a) => net.addNode(a, 'id' + a));
+    connect(net, nodes);
+    net.run(3000);
+    let k = 0;
+    net.run(600000, 20, () => {
+      k++;
+      for (const n of nodes) {
+        n.core.broadcast('snap', new Uint8Array(60));
+        if (k % 10 === 0) n.core.broadcast('ev', { k, pad: 'x'.repeat(200) }, { reliable: true });
+        if (k % 500 === 0) n.core.broadcast('big', { k, pad: 'y'.repeat(9000) }, { reliable: true });
+      }
+    });
+    net.run(10000);
+    for (const n of nodes) {
+      assert(n.core.connectedPeerIds().length === 2, n.id + ' connected');
+      for (const p of n.core._peers.values()) {
+        const L = p.link;
+        assert(L.unacked.size < 50 && L.ackQueue.length < 200 && L.unrel.length === 0 && L.fragIn.size < 4, n.id + ' link bounded: unacked=' + L.unacked.size + ' frag=' + L.fragIn.size);
+        for (const ch of L.chanIn.values()) assert(ch.buf.size === 0 && !ch.partial, 'no stuck reorder buffers');
+        assert(p.routes.size <= 4 && p.candidates.size <= 6, 'routes bounded');
+      }
+      assert(n.core.probes.size === 0 && n.core._peers.size === 2, 'no leftovers');
+    }
+  }],
+
   ['protocol mismatch is reported', () => {
     const net = new SimNet({ seed: 19 });
     const ev = [];
