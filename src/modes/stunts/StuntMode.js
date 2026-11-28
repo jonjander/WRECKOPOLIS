@@ -155,7 +155,7 @@ export class StuntMode extends Mode {
   _beginAttempt(first = false) {
     this.phase = 'runup'; this.phaseT = 0; this.attemptT = 0;
     this.aimAngle = this.stunt.aim.def;
-    this._ejectReq = false; this._launchReq = false; this._zoneShown = false;
+    this._ejectReq = false; this._launchReq = false; this._zoneShown = false; this._nowShown = false;
     this._autoAngle = this.stunt.autoAngle[0] + Math.random() * (this.stunt.autoAngle[1] - this.stunt.autoAngle[0]);
     this._disposeRagdoll();
     this._clearPopups();
@@ -180,10 +180,13 @@ export class StuntMode extends Mode {
   _enterAim(reason) {
     if (this.phase !== 'runup') return;
     this.phase = 'aim'; this.phaseT = 0;
+    this._aimReason = reason;
+    this._ejectLipD = this.localCar ? -this.frameOf(this.localCar.position).s : 99;
     this._aimStartReal = performance.now();
     this._setSlowmo(AIM_SLOWMO);
     if (reason === 'time') this.flash('TIME!', 'Launching anyway!', 'warn', 1000);
-    else this.flash('AIM!', 'UP / DOWN = angle   EJECT = launch', 'small', 1400);
+    else if (reason === 'lip') this.flash('AUTO-EJECT!', 'Press E earlier for PERFECT TIMING', 'small', 1200);
+    else this.flash(this._ejectLipD < PERFECT_EJECT ? 'PERFECT! AIM!' : 'AIM!', 'UP / DOWN = angle   EJECT = launch', 'small', 1400);
     const car = this.localCar;
     this._aimCam = makeChaseCam(() => car.position, () => car.velocity, { dist: 9, height: 4.5, side: 3.5, lerp: 6, fov: 60, startFrom: this.ctx.camera.position.clone() });
     this.ctx.cameraRig.setOverride(this._aimCam);
@@ -198,8 +201,8 @@ export class StuntMode extends Mode {
     const hs = _v.length();
     if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
     const carSpeed = Math.max(hs, car.velocity.length());
-    const lipD = -this.frameOf(car.position).s;
-    this._perfect = lipD < PERFECT_EJECT && lipD > -12;
+    const lipD = this._ejectLipD ?? 99;
+    this._perfect = this._aimReason === 'button' && lipD < PERFECT_EJECT && lipD > -3;
     const speed = THREE.MathUtils.clamp(22 + carSpeed * 0.4, 22, 42) + (this._perfect ? 2.5 : 0);
     if (this.autoplay) {
       // autoplay aims at the event's target (with a little human error) so tests exercise the scoring paths
@@ -370,7 +373,7 @@ export class StuntMode extends Mode {
     const cloth = new THREE.Mesh(this._clothGeo, fm); cloth.castShadow = true; grp.add(cloth);
     const unit = this.stunt.unit === 'm' ? ' M' : '';
     const label = makeLabelSprite([String(name).slice(0, 14).toUpperCase(), `${fmtScore(score, this.stunt.unit)}${unit}`], isLocal ? { color, scale: 7.5 } : { color, scale: 6, width: 320, height: 100 });
-    label.sprite.position.set(0, 9.6, 0);
+    label.sprite.position.set(0, 9.6 + (this.markers.length % 4) * 2.3, 0);
     grp.add(label.sprite);
     this.ctx.scene.add(grp);
     this.markers.push({ grp, label });
@@ -518,11 +521,12 @@ export class StuntMode extends Mode {
         st.orbit += st.orbitSpeed * dt;
         const flying = st.mode === 'flight';
         const sp = this.R.vel.length();
-        const back = flying ? 6.5 + Math.min(3, sp * 0.06) : st.mode === 'impact' ? 7.5 : 12;
+        const wide = this.stunt.id === 'bowling';
+        const back = flying ? 6.5 + Math.min(3, sp * 0.06) : st.mode === 'impact' ? (wide ? 15 : 7.5) : (wide ? 18 : 12);
         const lat = flying ? 2.8 : 5;
         const bx = -L.dir.x * back + L.right.x * side * lat, bz = -L.dir.z * back + L.right.z * side * lat;
         const c = Math.cos(st.orbit), s = Math.sin(st.orbit);
-        st.want.set(bx * c - bz * s, flying ? 1.9 + Math.min(2.5, Math.max(0, this.R.vel.y) * 0.1) : st.mode === 'impact' ? 2.8 : 5, bx * s + bz * c);
+        st.want.set(bx * c - bz * s, flying ? 1.9 + Math.min(2.5, Math.max(0, this.R.vel.y) * 0.1) : st.mode === 'impact' ? (wide ? 8 : 2.8) : (wide ? 10 : 5), bx * s + bz * c);
         if (!st.init) { st.off.copy(cam.position).sub(p); st.look.copy(p); st.init = true; }
         st.off.lerp(st.want, 1 - Math.exp(-dt * (flying ? 2.2 : 1.6)));
         st.pos.copy(p).add(st.off);
@@ -612,6 +616,7 @@ export class StuntMode extends Mode {
       this.attemptT += dt;
       const f = this.frameOf(car.position);
       const canEject = f.s > -90; // within ~90 m of the lip
+      if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', style: 'good', ms: 600 }); }
       if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: 'Press E / RB to launch yourself', style: 'small', ms: 1500 }); }
       if (this.attemptT < 0.5) this._ejectReq = false; // fresh attempt: ignore stale requests
       if (this._ejectReq && canEject) this._enterAim('button');
@@ -638,6 +643,7 @@ export class StuntMode extends Mode {
       const gy = this._groundY(R.pos);
       if (R.pos.y - gy < 0.95 && R.vel.y < 1) {
         R.touchdown = this._touch.copy(R.pos); R.touchdownT = R.t;
+        if (R.vel.y < -1) { const th = Math.min(0.3, Math.max(0, R.pos.y - gy - 0.25) / -R.vel.y); R.touchdown.x += R.vel.x * th; R.touchdown.z += R.vel.z * th; R.touchdown.y = gy + 0.25; }
         const tf = this.frameOf(R.pos);
         console.log(`[mode] stunt: touchdown s=${tf.s.toFixed(1)} lat=${tf.lat.toFixed(1)} t=${R.t.toFixed(2)} v=${R.vel.length().toFixed(1)}`);
         this._setSlowmo(0.3, 0.8);
@@ -654,6 +660,7 @@ export class StuntMode extends Mode {
     try { done = !!this.event.done(R); } catch (e) { console.error(e); }
     if (done) this._finishAttempt('event');
     else if (R.touchdown && R.restT > 1.0) this._finishAttempt('rest');
+    else if (!R.touchdown && R.restT > 1.5 && R.t > 2) this._finishAttempt('stuck');
     else if (R.t > FLIGHT_TIMEOUT) this._finishAttempt('timeout');
     else if (R.pos.y < -30) this._finishAttempt('fell');
   }
@@ -707,6 +714,7 @@ export class StuntMode extends Mode {
         try { this._beginAttempt(); } catch (e) { console.error('[stunt] beginAttempt failed', e && e.stack || e); this._enterDone(); }
       }
     }
+    if (this.phase === 'done' && this.phaseT > 3 && this._popups.length) this._clearPopups();
     if (this.started) this._revealAI(this.localFinished && this.phaseT > 1);
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
     try { this.stadium?.update(dt, this.ctx.camera); } catch (e) { console.error('[stunt] stadium.update', e); }
