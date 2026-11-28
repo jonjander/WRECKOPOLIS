@@ -16,7 +16,7 @@ Fonts: may be fetched once from Google Fonts GitHub (OFL) into `assets/fonts/` a
 - **Explosions make shockwaves**: explosive barrels, gas tanks, and wrecked cars that explode emit `explosion` events that blast props,
   debris, cars and ragdolls flying (radial impulse + upward kick), with a visible shockwave ring/dust burst, camera shake and a big boom.
   Chain reactions (barrel → barrel → car) are encouraged.
-- FlatOut-2-like feel for handling, nitro (boost reduces grip / affects road holding), destruction tied to health and driving style.
+- FlatOut-2-like feel for handling, nitro (owner update 2026-11-28: the car must stay planted and steerable while boosting; light props never deflect the car; explosions lift a car max 2 m and do little damage), destruction tied to health and driving style.
 - 20-player P2P multiplayer that never gets stuck in an un-startable state; anyone leaving must not end the game.
 - Feels like a finished 90s AAA game with humor and cartoon violence. Simple, snappy UI. A competitor is building a rival game — ours must be better.
 
