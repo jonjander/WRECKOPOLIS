@@ -1415,7 +1415,10 @@ export class Car {
       const err2 = dx * dx + dy * dy + dz * dz;
       const tq = _q1.set(s.q[0], s.q[1], s.q[2], s.q[3]);
       if (tq.lengthSq() < 0.5) tq.identity(); else tq.normalize();
-      const qErr = _q2.copy(tq).multiply(_q2.copy(this._q).invert());
+      // rotation error (world frame) from the proxy's current orientation to the target: qErr = tq * q^-1.
+      // (Must not reuse one scratch quaternion for both operands: `_q2.copy(tq).multiply(_q2.copy(q).invert())` evaluates
+      // the argument first and yields q^-2 — target ignored, proxies locked to the world ±Z axis.)
+      const qErr = _q2.copy(this._q).invert().premultiply(tq);
       if (qErr.w < 0) { qErr.x = -qErr.x; qErr.y = -qErr.y; qErr.z = -qErr.z; qErr.w = -qErr.w; }
       const ang = 2 * Math.acos(clamp(qErr.w, -1, 1));
       let sv = s.v || Z3, sw = s.w || Z3;
