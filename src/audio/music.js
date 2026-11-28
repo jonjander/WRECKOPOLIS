@@ -255,7 +255,8 @@ class Radio {
     const bpm = R() < 0.75 ? 168 + Math.floor(R() * 36) : 138 + Math.floor(R() * 20);
     const key = 40 + Math.floor(R() * 8); // E2..B2 power chord roots
     const verseP = pick(PROGS), chorusP = pick(PROGS), bridgeP = pick(PROGS);
-    const form = [['intro', 4], ['verse', 8], ['chorus', 8], ['verse', 8], ['chorus', 8], ['bridge', 4 + 4 * Math.floor(R() * 2)], ['chorus', 8], ['chorus', 8], ['outro', 2]];
+    let form = [['intro', 4], ['verse', 8], ['chorus', 8], ['verse', 8], ['chorus', 8], ['bridge', 4 + 4 * Math.floor(R() * 2)], ['chorus', 8], ['chorus', 8], ['outro', 2]];
+    if (getEnv().args.radioShort) form = [['chorus', 3], ['outro', 2]]; // test: very short songs
     const bars = [];
     for (const [sec, n] of form) {
       const prog = sec === 'verse' ? verseP : sec === 'bridge' ? bridgeP : sec === 'intro' ? chorusP : chorusP;

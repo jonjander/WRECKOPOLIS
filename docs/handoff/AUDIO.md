@@ -85,7 +85,8 @@ voices) and the crowd cheers when other cars get wrecked. In the menu attract ra
 ## Music
 - Scans `getEnv().musicDir` for `.mp3 .ogg .wav .m4a .flac .aac .opus .webm` on every track change (new files show up automatically), shuffle bag without immediate repeats, 2 s crossfade, `pathToFileURL` for correct encoding (tested with spaces, å/ä/ö, `#`, `&`).
 - Title "Artist - Title" from the filename (leading track numbers stripped). Emits `audio:track {title}`, `music.nowPlaying`, `music.onTrackChange(fn)`.
-- Broken files are skipped; if everything fails or the folder is empty → **Wreckopolis Radio**: generated songs (168–204 bpm skate-punk or 138–158 rock), random key/progressions/form (intro, verses with palm-muted chugs, polka-beat choruses with open chords + square-lead hook, bridge, outro), double-tracked distorted power-chord guitars, bass, synthesized drums, joke band/song names ("Airbag Assassins - Crash Test Dummy Love"), and "whoa-oh!" gang vocals in most choruses.
+- Broken files are skipped; if everything fails or the folder is empty → **Wreckopolis Radio**: generated songs (168–204 bpm skate-punk or 138–158 rock), random key/progressions/form (intro, verses with palm-muted chugs, polka-beat choruses with open chords + square-lead hook, bridge, outro), double-tracked distorted power-chord guitars, bass, synthesized drums, joke band/song names ("Airbag Assassins - Crash Test Dummy Love"), and "whoa-oh!" gang vocals in most choruses. Between songs a cheesy sung station ID ("Wreck-o-po-lis Ra-di-o!" choir + brass stab)
+  plays. `--radioShort` makes songs ~10 s long to test transitions.
 
 ## How to test
 ```
