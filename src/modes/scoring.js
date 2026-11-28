@@ -87,6 +87,7 @@ export class ScoreKeeper {
 
   /** Add a trick to the car's running combo. */
   award(car, name, points, kind) {
+    if (!car || (this.mode && this.mode.started === false)) return; // nothing scores before GO (props settling, spawn bumps)
     const e = this.get(car);
     points = Math.max(1, Math.round(points));
     if (!e.comboActive) { e.comboActive = true; e.pending = 0; e.kinds.clear(); e.count = 0; e.props = 0; e.spreeLevel = 0; e.trickN = 0; }

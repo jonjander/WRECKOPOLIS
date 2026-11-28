@@ -103,7 +103,9 @@ export class DerbyMode extends Mode {
 
   postPhysics(dt) {
     // rising stakes: damage ramps up over the 3 minutes so the survivors keep dropping in the second half
-    if (this.started) this.ctx.damageScale = DERBY_DAMAGE_SCALE + (DERBY_DAMAGE_END - DERBY_DAMAGE_SCALE) * Math.min(1, this.elapsed / Math.max(30, this.timeLimit));
+    // spawn protection: no damage before GO and for the first 3 s after it (cars start among junk/barrels)
+    if (!this.started || this.elapsed < 3) this.ctx.damageScale = 0;
+    else this.ctx.damageScale = DERBY_DAMAGE_SCALE + (DERBY_DAMAGE_END - DERBY_DAMAGE_SCALE) * Math.min(1, this.elapsed / Math.max(30, this.timeLimit));
     super.postPhysics(dt);
     if (!this.started || this.endAt !== null) return;
     for (const car of this.cars.values()) if (this.alive(car)) this.stats.get(car.id).survival += dt;
