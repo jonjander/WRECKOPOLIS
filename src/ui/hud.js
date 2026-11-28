@@ -39,8 +39,8 @@ export class Hud {
     this.lapBox = h('div', 'wk-lapbox');
     this.lap = h('div', 'wk-lap'); this.lapTxt = h('span'); this.lap.appendChild(this.lapTxt);
     this.times = h('div', 'wk-times');
-    this.tRace = h('div'); this.tLast = h('div'); this.tBest = h('div', 'best');
-    this.times.append(this.tRace, this.tLast, this.tBest);
+    this.tRace = h('div'); this.tLast = h('div'); this.tBest = h('div', 'best'); this.tScore = h('div', 'score');
+    this.times.append(this.tRace, this.tLast, this.tBest, this.tScore);
     this.lapBox.append(this.lap, this.times);
     // standings
     this.stand = h('div', 'wk-stand');
@@ -114,7 +114,9 @@ export class Hud {
     // scoreboard
     this.board = h('div', 'wk-board wk-panel wk-hide');
 
-    el.append(this.mini, this.pos, this.lapBox, this.stand, this.tv, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
+    this.leftCol = h('div', 'wk-leftcol');
+    this.leftCol.append(this.tv, this.pos, this.lapBox, this.stand);
+    el.append(this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
       this.spec, this.count, this.wrong, this.dnf, this.tricks, this.msgBox, this.board, this.fps);
     this.resize();
   }
@@ -217,7 +219,6 @@ export class Hud {
     // --- lap + times
     const showLap = driving && hs.laps > 0 && kind === 'race';
     toggleCls(this.lapBox, 'wk-hide', !(driving && (showLap || hs.raceTime > 0) && kind === 'race'));
-    toggleCls(this.el, 'spec', spectating || !showPos);
     toggleCls(this.lap, 'wk-hide', !showLap);
     if (showLap) {
       const lap = Math.max(1, Math.min(hs.laps, hs.lap || 1));
@@ -239,6 +240,14 @@ export class Hud {
       setHtml(this.tBest, `<span class="k">BEST</span>${fmtTime(hs.bestLap)}`);
       if (p.bestLap && hs.bestLap < p.bestLap - 0.001) this.message('NEW BEST LAP!', { style: 'good', sub: fmtTime(hs.bestLap), ms: 2000 });
       p.bestLap = hs.bestLap;
+    }
+
+    const showScore = driving && kind === 'race' && hs.score > 0;
+    toggleCls(this.tScore, 'wk-hide', !showScore);
+    if (showScore) {
+      setHtml(this.tScore, `<span class="k">CARNAGE</span>${fmtNum(hs.score)}`);
+      if (p.score !== undefined && hs.score > p.score) { this.tScore.classList.remove('bump'); void this.tScore.offsetWidth; this.tScore.classList.add('bump'); }
+      p.score = hs.score;
     }
 
     // --- standings ticker
@@ -329,8 +338,9 @@ export class Hud {
     }
 
     // --- scoreboard (Tab held)
-    const showBoard = g.input.held('scoreboard');
+    const showBoard = this.forceBoard || g.input.held('scoreboard');
     toggleCls(this.board, 'wk-hide', !showBoard);
+    toggleCls(this.el, 'board', showBoard);
     if (showBoard) this._board(hs);
 
     // --- fps

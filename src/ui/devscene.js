@@ -33,6 +33,8 @@ export async function run(ctx, args) {
     ctx.game.ui.show('hud');
     setTimeout(() => bus.emit('audio:track', { title: 'The Hubcaps - Totally Wrecked (Demo Tape)' }), 600);
     setTimeout(() => bus.emit('ui:message', { text: 'Big Earl joined the game', style: 'small' }), 900);
+    setTimeout(() => bus.emit('ui:message', { text: 'FINAL LAP!', style: 'warn', ms: 2500 }), 1500);
+    if (variant === 'board') ctx.game.ui.hud.forceBoard = true;
   }, 80);
 
   const scene = {
@@ -66,7 +68,7 @@ export async function run(ctx, args) {
         countdown: 0, started: true, speedKmh: sp, rpm: 3200 + ((t * 1800) % 3600), maxRpm: 7000, gear: 1 + Math.floor((t * 0.4) % 5),
         nitro: (Math.sin(t * 0.5) * 0.5 + 0.5), nitroActive: Math.sin(t * 0.5) < -0.3, health: 0.62, damage: { front: 0.7, rear: 0.15, left: 0.4, right: 0.05 },
         position: 3, total, lap: 2, laps: 3, raceTime: 61.2 + t, lapTime: 21.4 + t, bestLap: 38.27, lastLap: 39.85, dnfTimer: 0, wrongWay: false,
-        standings, spectating: variant === 'spectate', spectateName: 'Vicky Vroom', combo: null, score: 12450, message: null, minimap: mm,
+        standings, spectating: variant === 'spectate', spectateName: 'Vicky Vroom', combo: null, score: 12450 + Math.floor(t * 3) * 150, message: null, minimap: mm,
       };
       if (variant === 'derby') { hs.derby = { alive: 7, timeLeft: Math.max(0, 94 - t), points: 2350 }; hs.laps = 0; hs.lap = 0; }
       if (variant === 'stunt') {

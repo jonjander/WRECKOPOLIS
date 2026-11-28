@@ -31,6 +31,14 @@ export class UI {
     this.game = game;
     injectStyles();
     this.root = document.getElementById('ui-root');
+    // "pseudo-generated" look: every boot picks a panel palette + accent (the yellow/red highlight language stays fixed)
+    const PALETTES = [
+      { pa: '40,26,110', pb: '28,20,84', c: '#19d3ff' }, { pa: '14,58,128', pb: '10,34,88', c: '#9cf21a' },
+      { pa: '104,20,96', pb: '66,14,70', c: '#19d3ff' }, { pa: '26,40,150', pb: '18,24,100', c: '#ff8a1a' },
+      { pa: '12,84,104', pb: '10,52,74', c: '#ff2fa0' },
+    ];
+    const pal = PALETTES[Math.floor(Math.random() * PALETTES.length)];
+    this.root.style.setProperty('--pa', pal.pa); this.root.style.setProperty('--pb', pal.pb); this.root.style.setProperty('--c', pal.c);
     this.screen = 'none';
     this.wantsGameInput = true;
     this.tagline = pick(TAGLINES);

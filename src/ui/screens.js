@@ -64,14 +64,20 @@ export class MainScreen extends Screen {
     const tl = h('div', 'wk-tagline'); tl.textContent = ui.tagline; el.appendChild(tl);
     const m = h('div', 'wk-main-menu');
     this.menu = new Menu(ui, [
-      { label: 'QUICK RACE', cls: 'big', action: () => ui.show('quickrace', { kind: ui.lastQuick?.kind && ui.lastQuick.kind !== 'stunt' ? ui.lastQuick.kind : 'race' }) },
-      { label: 'STUNT SHOW', action: () => ui.show('quickrace', { kind: 'stunt' }) },
-      { label: 'MULTIPLAYER', action: () => ui.show('multiplayer') },
-      { label: 'GARAGE', action: () => ui.show('garage') },
-      { label: 'OPTIONS', action: () => ui.show('options', { from: 'main' }) },
-      { label: 'QUIT', cls: 'danger', action: () => this.game.quit() },
+      { label: 'QUICK RACE', cls: 'big', desc: 'One event. Zero mercy. Pick a track and go.', action: () => ui.show('quickrace', { kind: ui.lastQuick?.kind && ui.lastQuick.kind !== 'stunt' ? ui.lastQuick.kind : 'race' }) },
+      { label: 'STUNT SHOW', desc: 'Fling your driver for distance, height and glory.', action: () => ui.show('quickrace', { kind: 'stunt' }) },
+      { label: 'MULTIPLAYER', desc: 'Up to 20 maniacs. LAN or internet. No servers, no mercy.', action: () => ui.show('multiplayer') },
+      { label: 'GARAGE', desc: 'Pick your ride, paint it loud, sign your name.', action: () => ui.show('garage') },
+      { label: 'OPTIONS', desc: 'Volume, video, cameras and other boring stuff.', action: () => ui.show('options', { from: 'main' }) },
+      { label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', action: () => this.game.quit() },
     ], { onBack: () => { this.menu.index = 5; this.menu.refresh(); } });
-    m.appendChild(this.menu.el); el.appendChild(m);
+    this.desc = h('div', 'wk-menu-desc');
+    m.appendChild(this.menu.el); m.appendChild(this.desc); el.appendChild(m);
+    // TV lower third: featured driver on each director cut
+    this.l3 = h('div', 'wk-l3 wk-hide', '<div class="ps"></div><div class="tx"><div class="nm"></div><div class="cr"></div></div>');
+    this.l3Ps = this.l3.querySelector('.ps'); this.l3Nm = this.l3.querySelector('.nm'); this.l3Cr = this.l3.querySelector('.cr');
+    el.appendChild(this.l3);
+    this.subs.on('camera:shot', (e = {}) => this.lowerThird(e.target));
     // live bug (director shot label)
     this.live = h('div', 'wk-live', '<div class="dot"><span><i></i>LIVE</span></div><div class="lbl"><span>LIVE</span></div>');
     this.liveLbl = this.live.querySelector('.lbl'); this.liveTxt = this.live.querySelector('.lbl span');
@@ -86,9 +92,24 @@ export class MainScreen extends Screen {
     this.foot([]).remove();
     this._np = null;
   }
+  lowerThird(car) {
+    if (!car || !car.name || this._l3car === car) return;
+    this._l3car = car;
+    let pos = '';
+    try { const st = this.game.mode?.standings?.(); const i = st ? st.findIndex((x) => (x.car || x) === car) : -1; if (i >= 0) pos = 'P' + (i + 1); } catch {}
+    setText(this.l3Ps, pos || '★');
+    setText(this.l3Nm, String(car.name).toUpperCase());
+    setText(this.l3Cr, String(car.spec?.name || '').toUpperCase());
+    this.l3.style.setProperty('--cc', car.color || '#ffd21a');
+    this.l3.classList.remove('wk-hide'); this.l3.classList.remove('in'); void this.l3.offsetWidth; this.l3.classList.add('in');
+    clearTimeout(this._l3t); this._l3t = setTimeout(() => { this.l3.classList.add('wk-hide'); this._l3car = null; }, 4200);
+  }
+  dispose() { super.dispose(); clearTimeout(this._l3t); }
   update(dt) {
     super.update(dt);
+    if (this._descIx !== this.menu.index) { this._descIx = this.menu.index; this.desc.innerHTML = `<span>${escapeHtml(this.menu.current?.desc || '')}</span>`; this.desc.classList.remove('in'); void this.desc.offsetWidth; this.desc.classList.add('in'); }
     const rig = this.game.cameraRig;
+    if (rig?.spectateTarget && rig.spectateTarget !== this._lastTgt) { this._lastTgt = rig.spectateTarget; this.lowerThird(rig.spectateTarget); }
     const lbl = rig?.shotLabel || 'LIVE';
     if (this._serial !== rig?.shotSerial) { this._serial = rig?.shotSerial; this.liveLbl.classList.remove('flash'); void this.liveLbl.offsetWidth; this.liveLbl.classList.add('flash'); }
     setText(this.liveTxt, lbl.replace(/^WRECK-TV\s*/, '').replace(/^LIVE$/, 'LIVE FEED') + (rig?.spectateTarget?.name ? ' · ' + String(rig.spectateTarget.name).toUpperCase() : ''));
