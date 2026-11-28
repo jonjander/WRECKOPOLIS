@@ -104,7 +104,7 @@ export class Hud {
       <text class="sub" x="56" y="78" text-anchor="middle" font-family="Bungee" font-size="11" fill="#5dff3a" stroke="#15121f" stroke-width="3" paint-order="stroke"></text></svg>`;
     this.aimArc = this.aim.querySelector('.arc'); this.aimZone = this.aim.querySelector('.zone'); this.aimNdl = this.aim.querySelector('.ndl'); this.aimDeg = this.aim.querySelector('.deg');
     this.aimCap = this.aim.querySelector('.cap'); this.aimSub = this.aim.querySelector('.sub');
-    this.stPrompt.style.maxWidth = '94vw'; this.stPrompt.style.textAlign = 'center';
+    this.stPrompt.style.maxWidth = '94vw'; this.stPrompt.style.textAlign = 'center'; this.stPrompt.style.bottom = '10%'; // keep the car in view
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
     this.specChip = this.spec.querySelector('.chip'); this.specNm = this.spec.querySelector('.nm');

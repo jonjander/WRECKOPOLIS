@@ -213,10 +213,31 @@ export class StuntMode extends Mode {
     if (reason === 'time') this.flash('TIME!', `TAP ${key} to launch!`, 'warn', 1000);
     else if (reason === 'lip' || reason === 'fell') this.flash('AUTO-EJECT!', `Next time: HOLD ${key} in the EJECT ZONE`, 'small', 1400);
     if (this.autoplay && !this._autoTgt) { try { this._autoTgt = this.event.aimTarget?.() || null; } catch { this._autoTgt = null; } }
-    const car = this.localCar;
-    this._aimCam = makeChaseCam(() => car.position, () => car.velocity, { dist: 9, height: 4.5, side: 3.5, lerp: 6, fov: 60, startFrom: this.ctx.camera.position.clone() });
+    this._aimCam = this._makeAimCam();
     this.ctx.cameraRig.setOverride(this._aimCam);
     console.log(`[mode] stunt: aim (${reason}) at ${this._ejectLipD.toFixed(1)} m before the lip`);
+  }
+
+  /** Aim camera: further back + higher than the run-up chase cam and looking ahead/up the runway, so the car, the ramp
+   *  and the first part of the yellow launch arc are all in frame (the old 9 m chase cam put the arc above the screen).
+   *  Fixed look height: the view doesn't bob with the ping-ponging meter. Runs on real dt (smooth in slow-mo). */
+  _makeAimCam() {
+    const car = this.localCar, d = this.runDir, r = this.L.right, side = this.attempt % 2 ? 1 : -1;
+    const st = { pos: this.ctx.camera.position.clone(), look: new THREE.Vector3(), want: new THREE.Vector3(), lookWant: new THREE.Vector3(), init: false };
+    return (cam, dt) => {
+      try {
+        dt = Math.min(0.1, dt || 0.016);
+        const p = car.position;
+        st.want.set(p.x - d.x * 11 + r.x * side * 3, p.y + 4.8, p.z - d.z * 11 + r.z * side * 3);
+        st.lookWant.set(p.x + d.x * 12, p.y + 2.6, p.z + d.z * 12);
+        if (!st.init) { st.init = true; st.look.copy(p); }
+        st.pos.lerp(st.want, 1 - Math.exp(-dt * 7));
+        st.look.lerp(st.lookWant, 1 - Math.exp(-dt * 4));
+        cam.position.copy(st.pos); cam.lookAt(st.look);
+        if (Math.abs(cam.fov - 66) > 0.05) { cam.fov += (66 - cam.fov) * Math.min(1, dt * 4); cam.updateProjectionMatrix(); }
+        return true;
+      } catch (e) { console.error('[stunt] aim cam', e); return false; }
+    };
   }
 
   /** True while releasing the key right now would earn PERFECT TIMING (player-held aim, last 14 m before the lip). */
@@ -699,7 +720,7 @@ export class StuntMode extends Mode {
       const f = this.frameOf(car.position);
       const canEject = f.s > -EJECT_ZONE;
       if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', sub: `HOLD ${this._keyName()}!`, style: 'good', ms: 600 }); }
-      if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: `HOLD ${this._keyName()} = slow-mo aim · RELEASE = launch`, style: 'small', ms: 1600 }); }
+      if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: `HOLD ${this._keyName()}!`, style: 'small', ms: 1000 }); }
       // (holding the key starts the aim from update(), where key edges are read once per frame)
       if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
       else if (this.attemptT > ATTEMPT_TIME) this._enterAim('time');
@@ -773,7 +794,11 @@ export class StuntMode extends Mode {
       const shot = args().stuntKeyTest;
       if (this.attempt === 1 && T.t > 1.0 && !T.shot && typeof shot === 'string' && shot.endsWith('.png')) {
         T.shot = true;
-        { const A = this._arc, p = A?.geometry.attributes.position.array; console.log(`[keytest] arc visible=${A?.visible} inScene=${!!A?.parent} p0=${p ? [p[0], p[1], p[2]].map((x) => x.toFixed(1)) : '-'} p20=${p ? [p[60], p[61], p[62]].map((x) => x.toFixed(1)) : '-'} car=${[car.position.x, car.position.y, car.position.z].map((x) => x.toFixed(1))}`); }
+        if (this._arc) {
+          const m = new THREE.Matrix4(), p = new THREE.Vector3(), out = [];
+          for (const i of [0, 5, 10, 20]) { this._arc.getMatrixAt(i, m); p.setFromMatrixPosition(m); const w = p.clone(); p.project(this.ctx.camera); out.push(`#${i} w=${w.x.toFixed(1)},${w.y.toFixed(1)},${w.z.toFixed(1)} ndc=${p.x.toFixed(2)},${p.y.toFixed(2)},${p.z.toFixed(3)}`); }
+          console.log(`[keytest] arc visible=${this._arc.visible} parent=${this._arc.parent?.type} cam=${this.ctx.camera.position.toArray().map((x) => x.toFixed(1))} ${out.join(' | ')}`);
+        }
         try { const r = ipcSendSync('capture', shot); console.log(`[keytest] aim screenshot ${r === true ? 'saved' : 'FAILED ' + r}: ${shot}`); } catch (e) { console.error(e); }
       }
       if (this.attempt === 1 && T.down && T.t > 2.6) key('keyup');
@@ -842,12 +867,13 @@ export class StuntMode extends Mode {
     const show = this.phase === 'aim' && !!car;
     if (!this._arc) {
       if (!show) return;
-      const N = 36;
-      const g = this.D.add(new THREE.BufferGeometry());
-      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
-      const m = this.D.add(new THREE.PointsMaterial({ color: 0xffe14a, size: 0.55, sizeAttenuation: true, transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
-      this._arc = new THREE.Points(g, m);
-      this._arc.frustumCulled = false; this._arc.renderOrder = 5;
+      // instanced little spheres (THREE.Points rendered as 1-px dots in this renderer: the arc was invisible)
+      const N = 30;
+      const g = this.D.add(new THREE.SphereGeometry(0.3, 8, 6));
+      const m = this.D.add(new THREE.MeshBasicMaterial({ color: 0xffe14a, fog: false, toneMapped: false }));
+      this._arc = new THREE.InstancedMesh(g, m, N);
+      this._arc.frustumCulled = false; this._arc.renderOrder = 5; this._arc.castShadow = false; this._arc.receiveShadow = false;
+      this._arcM = new THREE.Matrix4();
       this.ctx.scene.add(this._arc);
     }
     this._arc.visible = show;
@@ -862,12 +888,15 @@ export class StuntMode extends Mode {
     const gy = this.stadium.groundY ?? 0;
     const tLand = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * g * (y0 - gy)))) / g;
     const T = tLand * 0.45;
-    const arr = this._arc.geometry.attributes.position.array, N = arr.length / 3;
+    const A = this._arc, M = this._arcM, N = A.count;
     for (let i = 0; i < N; i++) {
       const t = (i + 1) / N * T;
-      arr[i * 3] = x0 + vx * t; arr[i * 3 + 1] = y0 + vy * t - 0.5 * g * t * t; arr[i * 3 + 2] = z0 + vz * t;
+      const sc = 1 + i / N * 0.8; // a bit bigger far away so the end of the hint still reads
+      M.makeScale(sc, sc, sc);
+      M.setPosition(x0 + vx * t, y0 + vy * t - 0.5 * g * t * t, z0 + vz * t);
+      A.setMatrixAt(i, M);
     }
-    this._arc.geometry.attributes.position.needsUpdate = true;
+    A.instanceMatrix.needsUpdate = true;
   }
 
   /** "TO BEAT" line across the field at the current leader's distance (distance events). */
@@ -1044,7 +1073,7 @@ export class StuntMode extends Mode {
     this._restoreCarGroups();
     this._disposeRagdoll();
     try { this._offAttempt?.(); } catch {}
-    if (this._arc) { this.ctx.scene.remove(this._arc); this._arc = null; }
+    if (this._arc) { this.ctx.scene.remove(this._arc); try { this._arc.dispose?.(); } catch {} this._arc = null; }
     if (this._record) { this.ctx.scene.remove(this._record.mesh); if (this._record.label) { this.ctx.scene.remove(this._record.label.sprite); this._record.label.dispose(); } this._record = null; }
     for (const m of this.markers) { this.ctx.scene.remove(m.grp); m.label.dispose(); }
     this.markers.length = 0;
