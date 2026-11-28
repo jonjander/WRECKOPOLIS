@@ -131,6 +131,7 @@ export class CarSound {
     this.doppler = 1;
     this.prevDist = null;
     this.squealS = 0; this.lastNitro = false;
+    this.spinCal = 1; this.spinOk = true; this.spinSamples = 0;
   }
 
   onShift(up) {
@@ -220,10 +221,18 @@ export class CarSound {
       if (LOOSE[w.surface]) loose++;
       const sl = Math.abs(w.slipLat || 0);
       let sg = Math.abs(w.slipLong || 0);
-      if (w.spinSpeed !== undefined) { const ds = Math.abs(Math.abs(w.spinSpeed * r) - sp); if (ds > sg) sg = ds; }
+      if (w.spinSpeed !== undefined && this.spinOk) { const ds = Math.abs(Math.abs(w.spinSpeed * r) / this.spinCal - sp); if (ds > sg) sg = ds; }
       if (sl > latMax) latMax = sl;
       if (sg > lonMax) lonMax = sg;
     }
+    // self-calibrate the wheel spin units while free-rolling (no throttle/brake): |spin*r| should equal speed
+    const ctl = car.controls || {};
+    if (contacts === ws.length && sp > 6 && (ctl.throttle || 0) < 0.05 && (ctl.brake || 0) < 0.05 && !ctl.handbrake && ws[2] && ws[2].spinSpeed !== undefined) {
+      const ratio = Math.abs(ws[2].spinSpeed * r) / sp;
+      if (isFinite(ratio)) this.spinCal += (Math.max(0.05, Math.min(20, ratio)) - this.spinCal) * 0.05;
+      this.spinSamples++;
+    }
+    this.spinOk = this.spinCal > 0.4 && this.spinCal < 2.5;
     const cf = ws.length ? contacts / ws.length : 0;
     const looseF = contacts ? loose / contacts : 0;
     const slipAmt = Math.max(smooth(2.2, 8, latMax) * smooth(1.5, 5, sp + lonMax), smooth(3, 10, lonMax));
@@ -232,7 +241,8 @@ export class CarSound {
     setP(vo.squeal.g.gain, sq * 0.55, now, tc);
     vo.squeal.src.playbackRate.setTargetAtTime((0.82 + 0.3 * this.squealS + 0.05 * Math.sin(now * 13 + this.sys.carSeed(car))) * this.doppler * slowRate, now, 0.05);
     vo.squeal.f.frequency.setTargetAtTime(900 + 600 * this.squealS, now, 0.05);
-    const crunch = looseF * cf * Math.min(1, sp / 22 * 0.7 + slipAmt * 0.8);
+    const scrub = (1 - looseF) * cf * smooth(1.0, 4.5, latMax) * Math.min(1, sp / 8) * 0.25; // tyre scrub texture on asphalt
+    const crunch = looseF * cf * Math.min(1, sp / 22 * 0.7 + slipAmt * 0.8) + scrub;
     setP(vo.gravel.g.gain, crunch * 0.55, now, tc);
     vo.gravel.src.playbackRate.setTargetAtTime((0.7 + Math.min(0.6, sp / 40)) * slowRate, now, 0.1);
     const roadAmt = cf * Math.min(1, sp / 35);

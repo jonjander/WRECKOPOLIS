@@ -14,13 +14,13 @@ export const ENGINE_PROCESSOR_NAME = 'wreck-engine';
 
 export const ENGINE_WORKLET_SOURCE = String.raw`
 const PRESETS = {
-  v8:     { cyl: 8,  irr: 0.075, amp: 0.30, jit: 0.07, kOn: 0.075, kOff: 0.15, noise: 0.10, intake: 0.22, mech: 0.05, clatter: 0.0, p1: 0.95, p2: 2.7, g1: -0.62, g2: -0.52, mD: 0.45, m1: 0.75, m2: 0.65, drive: 2.1, damp: 0.30, crackle: 1.0, off: 0.42, turbo: 0.0, lp: 1.0, h: [0.8, 0.45, 0.2] },
-  i4:     { cyl: 4,  irr: 0.02,  amp: 0.08, jit: 0.05, kOn: 0.040, kOff: 0.09, noise: 0.30, intake: 0.38, mech: 0.12, clatter: 0.0, p1: 0.45, p2: 1.35, g1: -0.55, g2: -0.40, mD: 0.55, m1: 0.70, m2: 0.45, drive: 3.0, damp: 0.45, crackle: 0.75, off: 0.40, turbo: 0.0, lp: 1.25, h: [0.3, 0.5, 0.1] },
-  v6:     { cyl: 6,  irr: 0.045, amp: 0.16, jit: 0.05, kOn: 0.055, kOff: 0.12, noise: 0.16, intake: 0.30, mech: 0.08, clatter: 0.0, p1: 0.62, p2: 1.9,  g1: -0.58, g2: -0.46, mD: 0.5,  m1: 0.72, m2: 0.55, drive: 2.4, damp: 0.38, crackle: 0.9, off: 0.42, turbo: 0.0, lp: 1.1, h: [0.6, 0.35, 0.2] },
-  i6:     { cyl: 6,  irr: 0.01,  amp: 0.05, jit: 0.03, kOn: 0.060, kOff: 0.11, noise: 0.08, intake: 0.30, mech: 0.07, clatter: 0.0, p1: 0.72, p2: 2.1,  g1: -0.56, g2: -0.44, mD: 0.5,  m1: 0.72, m2: 0.6,  drive: 1.8, damp: 0.34, crackle: 0.5, off: 0.45, turbo: 0.0, lp: 0.95, h: [0.2, 0.3, 0.1] },
-  v12:    { cyl: 12, irr: 0.012, amp: 0.06, jit: 0.03, kOn: 0.034, kOff: 0.08, noise: 0.14, intake: 0.45, mech: 0.10, clatter: 0.0, p1: 0.34, p2: 1.15, g1: -0.6,  g2: -0.42, mD: 0.55, m1: 0.75, m2: 0.45, drive: 2.7, damp: 0.55, crackle: 0.8, off: 0.40, turbo: 0.0, lp: 1.4, h: [0.2, 0.4, 0.3] },
-  boxer:  { cyl: 4,  irr: 0.09,  amp: 0.26, jit: 0.06, kOn: 0.050, kOff: 0.12, noise: 0.18, intake: 0.32, mech: 0.09, clatter: 0.0, p1: 0.55, p2: 1.7,  g1: -0.6,  g2: -0.48, mD: 0.5,  m1: 0.75, m2: 0.55, drive: 2.4, damp: 0.36, crackle: 0.9, off: 0.42, turbo: 0.25, lp: 1.05, h: [0.9, 0.3, 0.1] },
-  diesel: { cyl: 6,  irr: 0.025, amp: 0.12, jit: 0.08, kOn: 0.085, kOff: 0.14, noise: 0.18, intake: 0.20, mech: 0.16, clatter: 0.95, p1: 0.8, p2: 2.3,  g1: -0.5,  g2: -0.45, mD: 0.6,  m1: 0.65, m2: 0.55, drive: 1.7, damp: 0.25, crackle: 0.0, off: 0.55, turbo: 0.6, lp: 0.8, h: [0.4, 0.3, 0.2] },
+  v8: { tw: 0.45, cyl: 8,  irr: 0.075, amp: 0.30, jit: 0.07, kOn: 0.075, kOff: 0.15, noise: 0.10, intake: 0.22, mech: 0.05, clatter: 0.0, p1: 0.95, p2: 2.7, g1: -0.62, g2: -0.52, mD: 0.45, m1: 0.75, m2: 0.65, drive: 2.1, damp: 0.30, crackle: 1.0, off: 0.42, turbo: 0.0, lp: 1.0, h: [0.8, 0.45, 0.2] },
+  i4: { tw: 0.15, cyl: 4,  irr: 0.02,  amp: 0.08, jit: 0.05, kOn: 0.040, kOff: 0.09, noise: 0.30, intake: 0.38, mech: 0.12, clatter: 0.0, p1: 0.45, p2: 1.35, g1: -0.55, g2: -0.40, mD: 0.55, m1: 0.70, m2: 0.45, drive: 3.0, damp: 0.45, crackle: 0.75, off: 0.40, turbo: 0.0, lp: 1.25, h: [0.3, 0.5, 0.1] },
+  v6: { tw: 0.3, cyl: 6,  irr: 0.045, amp: 0.16, jit: 0.05, kOn: 0.055, kOff: 0.12, noise: 0.16, intake: 0.30, mech: 0.08, clatter: 0.0, p1: 0.62, p2: 1.9,  g1: -0.58, g2: -0.46, mD: 0.5,  m1: 0.72, m2: 0.55, drive: 2.4, damp: 0.38, crackle: 0.9, off: 0.42, turbo: 0.0, lp: 1.1, h: [0.6, 0.35, 0.2] },
+  i6: { tw: 0.1, cyl: 6,  irr: 0.01,  amp: 0.05, jit: 0.03, kOn: 0.060, kOff: 0.11, noise: 0.08, intake: 0.30, mech: 0.07, clatter: 0.0, p1: 0.72, p2: 2.1,  g1: -0.56, g2: -0.44, mD: 0.5,  m1: 0.72, m2: 0.6,  drive: 1.8, damp: 0.34, crackle: 0.5, off: 0.45, turbo: 0.0, lp: 0.95, h: [0.2, 0.3, 0.1] },
+  v12: { tw: 0.1, cyl: 12, irr: 0.012, amp: 0.06, jit: 0.03, kOn: 0.034, kOff: 0.08, noise: 0.14, intake: 0.45, mech: 0.10, clatter: 0.0, p1: 0.34, p2: 1.15, g1: -0.6,  g2: -0.42, mD: 0.55, m1: 0.75, m2: 0.45, drive: 2.7, damp: 0.55, crackle: 0.8, off: 0.40, turbo: 0.0, lp: 1.4, h: [0.2, 0.4, 0.3] },
+  boxer: { tw: 0.4, cyl: 4,  irr: 0.09,  amp: 0.26, jit: 0.06, kOn: 0.050, kOff: 0.12, noise: 0.18, intake: 0.32, mech: 0.09, clatter: 0.0, p1: 0.55, p2: 1.7,  g1: -0.6,  g2: -0.48, mD: 0.5,  m1: 0.75, m2: 0.55, drive: 2.4, damp: 0.36, crackle: 0.9, off: 0.42, turbo: 0.25, lp: 1.05, h: [0.9, 0.3, 0.1] },
+  diesel: { tw: 0.25, cyl: 6,  irr: 0.025, amp: 0.12, jit: 0.08, kOn: 0.085, kOff: 0.14, noise: 0.18, intake: 0.20, mech: 0.16, clatter: 0.95, p1: 0.8, p2: 2.3,  g1: -0.5,  g2: -0.45, mD: 0.6,  m1: 0.65, m2: 0.55, drive: 1.7, damp: 0.25, crackle: 0.0, off: 0.55, turbo: 0.6, lp: 0.8, h: [0.4, 0.3, 0.2] },
 };
 const BUF = 8192, MASK = BUF - 1;
 
@@ -44,7 +44,7 @@ class WreckEngine extends AudioWorkletProcessor {
     this.seed = ((o.seed || 0x9e3779b9) >>> 0) || 1;
     this.alive = true;
     this.buf1 = new Float32Array(BUF); this.buf2 = new Float32Array(BUF); this.w1 = 0; this.w2 = 0;
-    this.ampK = new Float32Array(16); this.irrK = new Float32Array(16);
+    this.ampK = new Float32Array(16); this.irrK = new Float32Array(16); this.wK = new Float32Array(16);
     this.reset();
     this.setChar(o.character || 'v8', o.cylinders || 0, o.redline || 6500, o.idle || 800);
     this.port.onmessage = (e) => { try { this.onMsg(e.data); } catch (err) {} };
@@ -53,7 +53,7 @@ class WreckEngine extends AudioWorkletProcessor {
   reset() {
     this.rpm = 800; this.thr = 0; this.g = 0; this.cutS = 0; this.nit = 0; this.dmg = 0;
     this.toNext = 0.5; this.next = 0; this.carry = 0;
-    this.s1a = 0; this.s1b = 0; this.s2a = 0; this.s2b = 0;
+    this.s1a = 0; this.s1b = 0; this.s2a = 0; this.s2b = 0; this.s3a = 0; this.s3b = 0; this.s4a = 0; this.s4b = 0; this.carryB = 0;
     this.nEnv = 0; this.fEnv = 0; this.popEnv = 0; this.popBudget = 0; this.tick = 0; this.clk = 0; this.rattle = 0;
     this.lp1 = 0; this.lp2 = 0; this.nlp = 0;
     this.iLow = 0; this.iBand = 0; this.cLow = 0; this.cBand = 0; this.rLow = 0; this.rBand = 0; this.tHp = 0; this.tPrev = 0;
@@ -82,6 +82,8 @@ class WreckEngine extends AudioWorkletProcessor {
       const pat = p.h[0] * Math.cos(x + ph1) + p.h[1] * Math.cos(2 * x + ph2) + p.h[2] * Math.cos(3 * x + ph3);
       this.ampK[k] = Math.max(0.2, 1 + p.amp * (pat + 0.35 * this.rnd()));
       this.irrK[k] = p.irr * (0.7 * Math.sin(x * 2 + ph3) + 0.6 * this.rnd());
+      // per-cylinder exhaust runner timbre: share of the pulse that goes to the sharp vs. the soft shaper
+      this.wK[k] = Math.max(0, Math.min(1, 0.6 + p.tw * (0.8 * Math.cos(x + ph2) + 0.5 * this.rnd())));
     }
     this.irrK[0] = 0;
     // waveguide lengths (seconds of round trip): L meters, c ~ 400 m/s hot exhaust gas
@@ -147,6 +149,7 @@ class WreckEngine extends AudioWorkletProcessor {
     const tau1 = Math.max(1.3 * invFs, Math.min(tauMax, k * period)), tau2 = tau1 * 3.2;
     const a1 = Math.exp(-invFs / tau1), a2 = Math.exp(-invFs / tau2);
     const norm = 2.718 * tau1 * fs;
+    const tau3 = tau1 * 2.2, tau4 = tau3 * 3.2, a3 = Math.exp(-invFs / tau3), a4 = Math.exp(-invFs / tau4), normB = 2.718 * tau3 * fs;
     const dN = Math.exp(-invFs / Math.max(0.0004, period * 0.32));
     const dF = Math.exp(-invFs / Math.max(0.0006, period * 0.55));
     const dPop = Math.exp(-invFs / 0.018), dTick = Math.exp(-invFs / 0.00035), dClk = Math.exp(-invFs / 0.0022), dRat = Math.exp(-invFs / 0.02);
@@ -182,6 +185,7 @@ class WreckEngine extends AudioWorkletProcessor {
       const rpmEff = this.rpm * (1 - 0.03 * this.cutS);
       const du = rpmEff / 60 * N / 2 * invFs; // firing intervals per sample
       let exc = this.carry; this.carry = 0;
+      let excB = this.carryB; this.carryB = 0;
       this.toNext -= du;
       if (this.toNext <= 0) {
         const frac = Math.min(1, -this.toNext / du);
@@ -195,7 +199,9 @@ class WreckEngine extends AudioWorkletProcessor {
         lvl *= 1 - 0.85 * this.cutS;
         const lump = 1 - 0.55 * Math.min(1, rN);       // lumpy at idle, smoother at high revs
         const A = (1 + (this.ampK[kk] - 1) * lump) * (1 + c.jit * this.rnd() * (1 + this.dmg * 2)) * lvl;
-        exc += A * (1 - frac); this.carry += A * frac;
+        const w = this.wK[kk], Ab = A * (1 - w) * 1.25, Aa = A * w;
+        exc += Aa * (1 - frac); this.carry += Aa * frac;
+        excB += Ab * (1 - frac); this.carryB += Ab * frac;
         this.nEnv = A; this.fEnv = 1;
         if (full) {
           this.tick = c.mech * (0.35 + 0.8 * rN) * (0.6 + 0.4 * this.rnd01());
@@ -219,7 +225,10 @@ class WreckEngine extends AudioWorkletProcessor {
       const e = exc * norm;
       this.s1a = a1 * this.s1a + (1 - a1) * e; this.s1b = a1 * this.s1b + (1 - a1) * this.s1a;
       this.s2a = a2 * this.s2a + (1 - a2) * e; this.s2b = a2 * this.s2b + (1 - a2) * this.s2a;
-      const pulse = this.s1b - this.s2b;
+      const eB = excB * normB;
+      this.s3a = a3 * this.s3a + (1 - a3) * eB; this.s3b = a3 * this.s3b + (1 - a3) * this.s3a;
+      this.s4a = a4 * this.s4a + (1 - a4) * eB; this.s4b = a4 * this.s4b + (1 - a4) * this.s4a;
+      const pulse = this.s1b - this.s2b + this.s3b - this.s4b;
 
       // combustion noise burst (rasp)
       this.nEnv *= dN; this.fEnv *= dF;
@@ -282,7 +291,7 @@ class WreckEngine extends AudioWorkletProcessor {
       out[i] = dc * outNorm * this.g * (0.42 + 0.58 * this.thr + 0.3 * this.popEnv) * (0.78 + 0.3 * Math.min(1, this.rpm / this.redline));
     }
     // guard against NaN blowups
-    if (!(this.outLp === this.outLp) || !(this.lp1 === this.lp1) || !(this.lp2 === this.lp2) || !(this.dcY === this.dcY)) { this.reset(); out.fill(0); }
+    if (!(this.outLp === this.outLp) || !(this.s3b === this.s3b) || !(this.lp1 === this.lp1) || !(this.lp2 === this.lp2) || !(this.dcY === this.dcY)) { this.reset(); out.fill(0); }
     for (let ch = 1; ch < outCh.length; ch++) outCh[ch].set(out);
     return this.alive;
   }
