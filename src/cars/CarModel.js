@@ -973,9 +973,11 @@ export class CarModel {
         const t = 1 - d2 / R2, f = t * t;
         const ox = orig[i], oy = orig[i + 1], oz = orig[i + 2];
         const wx = ox + df.offset.x, wy = oy + df.offset.y, wz = oz + df.offset.z;
-        const n = 0.7 + 0.6 * hash3(wx * 7.1, wy * 7.3, wz * 6.7);
+        const n = 0.5 + 1.0 * hash3(wx * 7.1, wy * 7.3, wz * 6.7);
         const a = amount * f * n;
-        const nx = pos[i] + _D.x * a, ny = pos[i + 1] + _D.y * a * 0.8 - a * 0.12 * (hash3(wz, wx, wy) - 0.3), nz = pos[i + 2] + _D.z * a;
+        // crumple: main push + a little sideways/vertical buckling so panels fold instead of just bending
+        const cr = a * 0.28 * (hash3(wz * 5.3, wx * 3.1, wy * 4.7) - 0.5);
+        const nx = pos[i] + _D.x * a + _D.z * cr, ny = pos[i + 1] + _D.y * a * 0.8 - a * 0.14 * (hash3(wz, wx, wy) - 0.3), nz = pos[i + 2] + _D.z * a - _D.x * cr;
         let ex = nx - ox, ey = ny - oy, ez = nz - oz;
         const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
         if (el > maxD) { const k = maxD / el; ex *= k; ey *= k; ez *= k; }
