@@ -304,7 +304,8 @@ export class Hud {
 
     // --- wrong way / dnf
     toggleCls(this.wrong, 'wk-hide', !(driving && hs.wrongWay && hs.started));
-    const dnf = hs.dnfTimer > 0 && driving;
+    const meDone = Array.isArray(hs.standings) && hs.standings.some((x) => x.isLocal && x.finished);
+    const dnf = hs.dnfTimer > 0 && driving && !meDone;
     toggleCls(this.dnf, 'wk-hide', !dnf);
     if (dnf) setText(this.dnf, `DNF IN ${Math.ceil(hs.dnfTimer)}`);
 

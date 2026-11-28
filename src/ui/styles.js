@@ -172,6 +172,12 @@ export const CSS = `
 @keyframes wkPanelPop { 0% { transform: skewX(-8deg) scale(1.07) rotate(-1deg); } 100% { transform: skewX(-8deg) scale(1); } }
 .wk-card .wk-panel.locked { animation: wkPanelPop .35s ease-out; box-shadow: .5rem .5rem 0 var(--r), 1rem 1rem 0 rgba(21,18,31,.6); }
 
+.wk-bgfill { position:absolute; inset:0; background: linear-gradient(180deg, #5ec8ff 0%, #9fe3ff 38%, #ffd27a 58%, #ff7a9c 78%, #7a3bd4 100%); overflow:hidden; }
+.wk-bgfill .sun { position:absolute; left:50%; top: 22%; width: 34rem; height: 34rem; margin-left: -17rem; border-radius:50%;
+  background: linear-gradient(180deg, #fff6b0, #ffb43a 55%, #ff4f8a); -webkit-mask: repeating-linear-gradient(180deg, #000 0 2.2rem, transparent 2.2rem 2.9rem); mask: repeating-linear-gradient(180deg, #000 0 2.2rem, transparent 2.2rem 2.9rem); opacity:.9; }
+.wk-bgfill .grid { position:absolute; left:-50%; right:-50%; bottom:0; height: 42%; transform: perspective(30rem) rotateX(60deg); transform-origin: bottom;
+  background: linear-gradient(transparent 0 96%, rgba(255,255,255,.7) 96%) 0 0/100% 3rem, linear-gradient(90deg, transparent 0 97%, rgba(255,255,255,.7) 97%) 0 0/4rem 100%, linear-gradient(180deg, #ff4fa3, #7a2bd4); }
+
 /* ---------- garage ---------- */
 .wk-garage-canvas { position:absolute; right: 0; top: 0; width: 62%; height: 100%; pointer-events:auto; }
 .wk-garage-bg { position:absolute; inset:0; background: radial-gradient(ellipse at 68% 62%, #ffe27a 0%, #ffb43a 30%, #ff5a7a 62%, #6a2bd4 100%); }

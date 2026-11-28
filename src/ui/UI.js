@@ -51,12 +51,14 @@ export class UI {
     this._shownFrame = -1;
     this._focusMem = {};
 
+    // bright fallback backdrop for menus when no 3D scene is running (e.g. attract disabled/failed) — never a black screen
+    this.bgFill = h('div', 'wk-bgfill wk-hide', '<div class="sun"></div><div class="grid"></div>');
     this.hud = new Hud(this);
     this.screensLayer = h('div', 'wk-layer');
     this.toastLayer = h('div', 'wk-toasts');
     this.musicLayer = h('div', 'wk-layer');
     this.fpsEl = h('div', 'wk-fps wk-hide');
-    this.root.append(this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
+    this.root.append(this.bgFill, this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
     this.toasts = [];
 
     this._onResize = () => this._resize();
@@ -244,6 +246,9 @@ export class UI {
       try { hs = g.mode?.getHudState?.() || null; } catch (e) { if (!this._hsErr) { this._hsErr = true; console.error('[ui] getHudState threw', e); } }
       this.hud.update(dt, hs);
     }
+    // fallback backdrop when there is no scene behind a menu
+    const needBg = !g.mode && !GAME_SCREENS.has(this.screen) && this.screen !== 'loading' && this.screen !== 'garage';
+    if (this.bgFill._on !== needBg) { this.bgFill._on = needBg; this.bgFill.classList.toggle('wk-hide', !needBg); }
     // fps counter (any screen)
     const showFps = !!settings.showFps;
     if (this.fpsEl._on !== showFps) { this.fpsEl._on = showFps; this.fpsEl.classList.toggle('wk-hide', !showFps); }
