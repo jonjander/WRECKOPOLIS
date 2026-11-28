@@ -114,7 +114,7 @@ export function addBuilding(track, o) {
     const met = sets.get('metal');
     for (const lx of [-sw * 0.35, sw * 0.35]) { const p = T(lx, 0, hd - 2.2); met.box(p.x, top + 1.3, p.z, 0.3, 2.6, 0.3, o.yaw, { color: col(0x70767e) }); }
     const fr = T(0, 0, hd - 2.0);
-    sets.get('flat').box(fr.x, sy + shh / 2, fr.z, sw + 0.4, shh + 0.4, 0.3, o.yaw, { color: col(0x26262e) });
+    sets.get('flat').box(fr.x, sy + shh / 2, fr.z, sw + 0.4, shh + 0.4, 0.3, o.yaw, { color: col(0x5a6274) });
     sets.get('sign').quad(T(-sw / 2, sy, hd - 1.83), T(sw / 2, sy, hd - 1.83), T(sw / 2, sy + shh, hd - 1.83), T(-sw / 2, sy + shh, hd - 1.83), [uv.u0, uv.v0, uv.u1, uv.v1], [1, 1, 1]);
   }
   // billboard on the roof facing the road

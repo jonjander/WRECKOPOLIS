@@ -61,7 +61,11 @@ export async function run(ctx, args) {
   ctx.cameraRig.setOverride((camera, dt) => {
     if (track) {
       const P = track.path;
-      if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {
+      const named = view.startsWith('look:') ? track.group.getObjectByName(view.slice(5)) : null;
+      if (named) {
+        const c = named.position; const a = time * 0.2;
+        camera.position.set(c.x + Math.cos(a) * 55, c.y + 6, c.z + Math.sin(a) * 55); camera.lookAt(c.x, c.y, c.z);
+      } else       if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {
         const sc = track.shortcuts[0], pts = sc.pts;
         const f = Math.min(pts.length - 2, Math.floor(time * speed / 2) % (pts.length - 1));
         const p = pts[f], q = pts[Math.min(pts.length - 1, f + 8)];

@@ -566,7 +566,7 @@ class Track {
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
       if (rc && d > edge + 0.5) { const bo2 = rc.lat < 0 ? this.barrierOffset.L[rc.i] : this.barrierOffset.R[rc.i]; if (bo2 > edge + 4 && d < bo2 + 1 && this.def.theme !== 'suburb') c = this.def.theme === 'beach' ? dirt : lotC; }
       if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 4; c = sand; }
-      if (tm.sandy) c = nz1 > 0.6 ? dirt : sand;
+      if (tm.sandy) c = d < edge + 22 ? paved : nz0 > 0.74 ? (nz1 > 0.5 ? grass2 : grass) : shade(sand, 0.94 + nz1 * 0.1);
       h[k] = y;
       const j = 0.92 + nz1 * 0.16;
       colors[k * 3] = c[0] * j; colors[k * 3 + 1] = c[1] * j; colors[k * 3 + 2] = c[2] * j;

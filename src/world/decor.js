@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { addBuilding, addBillboard, addHouse, addContainerStack, addCrane, addStaticTree, TINTS } from './buildings.js';
 import { atlasCount, atlasUV } from './textures.js';
-import { col, shade } from './geom.js';
+import { col, shade, MeshBuilder } from './geom.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
@@ -599,7 +599,9 @@ function placeSuburbExtras(ctx) {
 function placeBeachExtras(ctx) {
   const { track, rng } = ctx;
   const f = track.field;
-  for (let k = 0; k < 200; k++) {
+  const W = track.def.layout.water;
+  if (W) placeBoardwalk(ctx, W);
+  for (let k = 0; k < 700; k++) {
     const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
     const rc = track.roadCoords(x, z);
     if (!rc || rc.d < track.barrierOffset.L[rc.i] + 4 || rc.d > 160) continue;
@@ -607,6 +609,96 @@ function placeBeachExtras(ctx) {
     const fp = footprint(x, z, 0, 3, 3);
     if (!track.occupancy.free(fp)) continue;
     addStaticTree(track, x, track.groundHeightAt(x, z), z, rng, 'palm');
+  }
+}
+
+/** Wooden boardwalk along the shoreline + pier + rotating Ferris wheel + surf shacks (beach theme). */
+function placeBoardwalk(ctx, W) {
+  const { track, rng, occ } = ctx;
+  const nx = W.nx, nz = W.nz, c = W.c;
+  const p0x = nx * c, p0z = nz * c;          // a point on the shoreline
+  const dx = -nz, dz = nx;                    // along the shore
+  const yawAlong = Math.atan2(dx, dz);
+  const wood = track.sets.get('wood'), fl = track.sets.get('flat');
+  const deckY = 0.7;
+  const at = (s, off) => ({ x: p0x + dx * s - nx * off, z: p0z + dz * s - nz * off }); // off > 0 = land side
+  // deck (8 m wide) along the shore, skipping the road corridor
+  for (let s = -420; s < 420; s += 10) {
+    const m = at(s + 5, 4);
+    const rc = track.roadCoords(m.x, m.z);
+    if (rc && rc.d < track.hw + track.sw + 6) continue;
+    wood.box(m.x, deckY - 0.15, m.z, 8, 0.3, 10.2, yawAlong, { color: col(0xe8c89a), colors: { px: col(0xa87a50), nx: col(0xa87a50), pz: col(0xa87a50), nz: col(0xa87a50) } });
+    for (const o of [0.6, 7.4]) { const q = at(s + 5, o); fl.box(q.x, deckY - 1.6, q.z, 0.35, 2.4, 0.35, yawAlong, { color: col(0x7a5a3a) }); }
+    const r = at(s + 5, 0.3);
+    fl.box(r.x, deckY + 0.5, r.z, 0.12, 1.0, 10, yawAlong, { color: col(0xffffff) });
+    occ.mark(footprint(m.x, m.z, yawAlong, 9, 10));
+  }
+  // pier into the sea
+  const pierS = -70;
+  for (let k = 0; k < 9; k++) {
+    const q = at(pierS, -k * 10 - 5);
+    wood.box(q.x, deckY - 0.15, q.z, 6.5, 0.3, 10.2, Math.atan2(nx, nz), { color: col(0xe0c090) });
+    for (const sd of [-3, 3]) fl.box(q.x + dx * sd, deckY - 2, q.z + dz * sd, 0.35, 3.2, 0.35, 0, { color: col(0x7a5a3a) });
+  }
+  { const q = at(pierS, -88); fl.box(q.x, deckY + 2, q.z, 5, 3.4, 4, yawAlong, { color: col(0xffffff), top: col(0xe0281e) }); }
+  // Ferris wheel (separate mesh so it can spin), on the land side of the deck
+  const fw = at(60, 20);
+  const gy = track.groundHeightAt(fw.x, fw.z);
+  const R = 17, hub = new THREE.Vector3(fw.x, gy + R + 4, fw.z);
+  const wb = new MeshBuilder();
+  const segs = 24;
+  const ring = (rad, colr, thick) => {
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
+      const x0 = Math.cos(a0) * rad, y0 = Math.sin(a0) * rad, x1 = Math.cos(a1) * rad, y1 = Math.sin(a1) * rad;
+      const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, len = Math.hypot(x1 - x0, y1 - y0);
+      const g = new MeshBuilder();
+      g.box(0, 0, 0, thick, len + 0.1, thick, 0, { color: colr });
+      const m4 = new THREE.Matrix4().makeRotationZ(Math.atan2(y1 - y0, x1 - x0) - Math.PI / 2).setPosition(mx, my, 0);
+      wb.append(g, m4);
+    }
+  };
+  ring(R, col(0xff3a8a), 0.45); ring(R - 1.2, col(0xffd21a), 0.25);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const g = new MeshBuilder(); g.box(0, R / 2, 0, 0.2, R, 0.2, 0, { color: col(0xf4f4f4) });
+    wb.append(g, new THREE.Matrix4().makeRotationZ(a));
+    const gc = [0xe0281e, 0x2a8aff, 0x2ad06a, 0xff7a1a, 0xc02ad0, 0x18b0a8][i % 6];
+    const gg = new MeshBuilder(); gg.box(0, -1.2, 0, 1.8, 1.6, 1.6, 0, { color: col(gc), top: col(0xffffff) });
+    wb.append(gg, new THREE.Matrix4().makeTranslation(Math.cos(a) * R, Math.sin(a) * R, 0));
+  }
+  { const g = new MeshBuilder(); g.cylinder(0, -0.8, 0, 1.2, 1.2, 1.6, 10, col(0xffffff)); wb.append(g, new THREE.Matrix4().makeRotationX(Math.PI / 2)); }
+  const wheel = new THREE.Mesh(wb.build(), track.materials.flat);
+  wheel.position.copy(hub);
+  wheel.rotation.y = yawAlong + Math.PI / 2; // wheel plane spans the shore direction and up
+  wheel.castShadow = true; wheel.name = 'ferrisWheel';
+  track.group.add(wheel);
+  let spin = 0;
+  track.animated.push((dt) => { spin += dt * 0.12; wheel.rotation.z = spin; });
+  // A-frame legs
+  for (const sd of [-1.4, 1.4]) for (const lean of [-1, 1]) {
+    const foot = { x: fw.x + dx * lean * 9 + nx * sd, z: fw.z + dz * lean * 9 + nz * sd };
+    const mx = (foot.x + hub.x + nx * sd) / 2, mz = (foot.z + hub.z + nz * sd) / 2;
+    const len = Math.hypot(9, R + 4);
+    const g = new MeshBuilder(); g.box(0, 0, 0, 0.6, len, 0.6, 0, { color: col(0xe8e8ee) });
+    const m4 = new THREE.Matrix4().makeRotationY(yawAlong).multiply(new THREE.Matrix4().makeRotationX(lean * Math.atan2(9, R + 4)));
+    m4.setPosition(mx, gy + (R + 4) / 2, mz);
+    track.sets.get('metal').append(g, m4);
+  }
+  track._staticBox(fw.x, gy + 6, fw.z, 1.5, 6, 1.5, yawAlong, 'metal');
+  occ.mark(footprint(fw.x, fw.z, yawAlong, 22, 6));
+  // surf shacks with neon signs along the deck (land side)
+  const signs = atlasCount('signs');
+  for (let s = -360; s < 360; s += rng.range(26, 40)) {
+    const q = at(s, 15);
+    const rc = track.roadCoords(q.x, q.z);
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 6) continue;
+    const yaw = Math.atan2(nx, nz); // facing the sea
+    const fp = footprint(q.x, q.z, yaw, 10, 8);
+    if (!occ.free(fp)) continue;
+    occ.mark(fp);
+    const gr = groundRange(track, fp);
+    addBuilding(track, { x: q.x, z: q.z, y: gr.lo, yBase: gr.lo, yaw, w: 8, d: 7, h: 4.2, style: 'stucco', tint: rng.pick(TINTS.pastel), rng, shop: true, signIndex: rng.pick([10, 14, 3, 1, 15, 11]) % signs, setback: false, billboard: null, graffiti: null, roofSign: null });
   }
 }
 
