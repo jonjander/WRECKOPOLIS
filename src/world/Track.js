@@ -382,7 +382,9 @@ class Track {
     // bounds
     const bb = new THREE.Box3();
     for (const s of S) bb.expandByPoint(s.position);
-    this.bounds = { min: new THREE.Vector3(bb.min.x - 260, Math.min(bb.min.y, this.waterLevel ?? 0) - 25, bb.min.z - 260), max: new THREE.Vector3(bb.max.x + 260, bb.max.y + 300, bb.max.z + 260) };
+    // with water: min.y sits just below the surface so the base Mode respawn check also catches cars that sank into the harbor
+    const minY = this.waterLevel !== null ? Math.min(bb.min.y - 3, this.waterLevel - 1.6) : bb.min.y - 25;
+    this.bounds = { min: new THREE.Vector3(bb.min.x - 260, minY, bb.min.z - 260), max: new THREE.Vector3(bb.max.x + 260, bb.max.y + 300, bb.max.z + 260) };
   }
 
   /** Rasterize nearest-centerline-sample field on a grid (for heights, building placement, distance queries). */

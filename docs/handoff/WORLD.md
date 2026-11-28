@@ -57,7 +57,7 @@ Results of my test runs:
 - Track build time is 300–550 ms.
 
 ## Contract additions (all optional for consumers)
-- `track.isInWater(pos)` and `track.waterLevel` cover the docks harbor and the boardwalk sea. **Modes should respawn cars where `track.isInWater(car.position)` is true.** The water bed is only about 4 m below the surface, so the `bounds.min.y` check alone will not catch these cars.
+- `track.isInWater(pos)` and `track.waterLevel` cover the docks harbor and the boardwalk sea. **Modes should respawn cars where `track.isInWater(car.position)` is true** (instant, as soon as the car touches the water). As a fallback, on water tracks `bounds.min.y` sits 1.6 m below the surface (the bed is about 4 m down), so the base `Mode` `position.y < bounds.min.y` check also respawns sunken cars.
 - `track.getMinimap()` returns `{points: [[x,z],...], shortcuts: [[[x,z],...]], bounds: {minX, maxX, minZ, maxZ}}`.
 - Curvature: `track.path.samples[i].curvature` (|1/m|), `.curvatureSigned` (+ = turning right) and `track.path.curvatureAt(t)`.
 - `track.jumps` is `[{t0, tTop, t1}]`, the lap fractions of each kicker. `getRespawn` never puts a car on a ramp.
