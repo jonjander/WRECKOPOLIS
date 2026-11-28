@@ -1086,64 +1086,25 @@ function drawGraffiti(g, rng) {
 
 // ---------------------------------------------------------------- crowd
 function drawCrowd(g, rng, W, H) {
+  // Empty, colourful stadium seating (the old 2D painted crowd was removed on the owner's request).
   g.imageSmoothingEnabled = false;
-  // back wall with colored banner band
   const bands = ['#ff3d7f', '#ffd23f', '#3dd6ff', '#7cff4f'];
   for (let x = 0; x < W; x += 32) { g.fillStyle = bands[(x / 32) % 4]; g.fillRect(x, 0, 32, 6); }
   g.fillStyle = '#ffffff'; g.fillRect(0, 6, W, 1);
-  const SKIN = ['#ffdbb4', '#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#5c3a1e', '#ffe0c4'];
-  const SHIRT = ['#ff1744', '#2979ff', '#ffea00', '#00e676', '#ff9100', '#d500f9', '#00e5ff', '#ffffff', '#ff4081', '#76ff03', '#ff6e40', '#536dfe'];
-  const HAIR = ['#2b1a0e', '#5a3a1a', '#f5d06f', '#111111', '#a0522d', '#ff7043', '#e0e0e0', '#ff4fd8', '#40c4ff'];
-  const PANTS = ['#3949ab', '#283593', '#455a64', '#5d4037', '#1e88e5'];
+  const SEATS = ['#e53935', '#1e88e5', '#fdd835', '#43a047', '#fb8c00', '#8e24aa'];
   for (let t = 0; t < 3; t++) {
-    const seat = 44 + t * 40; // seat line
-    // riser
+    const seat = 44 + t * 40;
     g.fillStyle = t % 2 ? '#d7e3ee' : '#c9d8e6'; g.fillRect(0, seat - 36, W, 36);
     g.fillStyle = 'rgba(255,255,255,0.5)'; g.fillRect(0, seat - 36, W, 1);
-    const people = [];
-    for (let x = R(rng, 0, 3); x < W - 4; x += R(rng, 9, 12)) {
-      if (rng() < 0.06) continue; // empty seat
-      people.push({
-        x: Math.round(x), skin: pick(rng, SKIN), shirt: pick(rng, SHIRT), hair: pick(rng, HAIR), pants: pick(rng, PANTS),
-        raise: rng() < 0.32, sign: rng() < 0.07, flag: rng() < 0.06, hat: rng() < 0.15 ? pick(rng, ['#ff1744', '#2979ff', '#ffea00', '#111']) : null,
-        stand: rng() < 0.25 ? 3 : 0, sc: pick(rng, ['#ff1744', '#2979ff', '#00c853', '#d500f9']), hairStyle: RI(rng, 0, 3),
-      });
+    const col = SEATS[(t * 2) % SEATS.length], alt = SEATS[(t * 2 + 1) % SEATS.length];
+    for (let x = 1, i = 0; x < W - 6; x += 10, i++) {
+      g.fillStyle = (Math.floor(i / 8) % 2) ? alt : col;
+      g.fillRect(x, seat - 10, 8, 3);          // backrest
+      g.fillRect(x, seat - 4, 8, 3);           // seat pan
+      g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(x, seat - 7, 8, 1); g.fillRect(x, seat - 1, 8, 1);
     }
-    for (const p of people) {
-      const draw = (ox) => {
-        const x = p.x + ox, y = seat - p.stand;
-        g.fillStyle = p.pants; g.fillRect(x + 1, y, 6, 4); g.fillRect(x + 1, y + 4, 2, 3); g.fillRect(x + 5, y + 4, 2, 3);
-        g.fillStyle = p.shirt; g.fillRect(x, y - 10, 8, 10);
-        g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(x + 6, y - 10, 2, 10);
-        g.fillStyle = 'rgba(255,255,255,0.25)'; g.fillRect(x, y - 10, 8, 1);
-        if (p.raise || p.sign || p.flag) { g.fillStyle = p.skin; g.fillRect(x - 2, y - 18, 2, 9); g.fillRect(x + 8, y - 18, 2, 9); g.fillStyle = p.shirt; g.fillRect(x - 2, y - 10, 2, 2); g.fillRect(x + 8, y - 10, 2, 2); }
-        else { g.fillStyle = p.shirt; g.fillRect(x - 1, y - 10, 1, 4); g.fillRect(x + 8, y - 10, 1, 4); g.fillStyle = p.skin; g.fillRect(x - 1, y - 6, 1, 3); g.fillRect(x + 8, y - 6, 1, 3); }
-        g.fillStyle = p.skin; g.fillRect(x + 1, y - 17, 6, 7);
-        g.fillStyle = '#1a1a1a'; g.fillRect(x + 2, y - 14, 1, 1); g.fillRect(x + 5, y - 14, 1, 1);
-        if (p.raise) { g.fillStyle = '#7a1f1f'; g.fillRect(x + 3, y - 12, 2, 1); }
-        g.fillStyle = p.hair;
-        if (p.hat) { g.fillStyle = p.hat; g.fillRect(x + 1, y - 19, 6, 3); g.fillRect(x + 5, y - 17, 3, 1); }
-        else if (p.hairStyle === 0) g.fillRect(x + 1, y - 18, 6, 2);
-        else if (p.hairStyle === 1) { g.fillRect(x, y - 19, 8, 3); g.fillRect(x, y - 16, 1, 5); g.fillRect(x + 7, y - 16, 1, 5); }
-        else if (p.hairStyle === 2) { g.fillRect(x + 3, y - 21, 2, 4); g.fillRect(x + 1, y - 18, 6, 1); }
-        else { g.fillRect(x + 1, y - 18, 6, 2); g.fillRect(x + 6, y - 16, 2, 6); }
-        if (p.sign) {
-          g.fillStyle = '#ffffff'; g.fillRect(x - 4, y - 28, 16, 10);
-          g.fillStyle = p.sc; g.fillRect(x - 2, y - 26, 3, 6); g.fillRect(x + 2, y - 26, 3, 6); g.fillRect(x + 6, y - 26, 4, 2); g.fillRect(x + 6, y - 22, 4, 2);
-          g.fillStyle = '#111'; g.fillRect(x - 4, y - 19, 16, 1);
-        } else if (p.flag) {
-          g.fillStyle = '#5d4037'; g.fillRect(x + 9, y - 30, 1, 14);
-          for (let fy = 0; fy < 4; fy++) for (let fx = 0; fx < 6; fx++) { g.fillStyle = (fx + fy) % 2 ? '#111' : '#fff'; g.fillRect(x + 10 + fx * 1.5, y - 30 + fy * 1.5, 1.5, 1.5); }
-        }
-      };
-      draw(0); if (p.x > W - 14) draw(-W); if (p.x < 6) draw(W);
-    }
-    // bench plank (in front of legs)
-    g.fillStyle = t === 1 ? '#ff5252' : '#2f8cff'; g.fillRect(0, seat + 3, W, 4);
-    g.fillStyle = 'rgba(255,255,255,0.45)'; g.fillRect(0, seat + 3, W, 1);
-    g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, seat + 7, W, 1);
+    g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0, seat, W, 2);
   }
-  g.fillStyle = '#9fb3c4'; g.fillRect(0, 124, W, 4);
 }
 
 // ---------------------------------------------------------------- ground / road

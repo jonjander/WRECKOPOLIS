@@ -313,7 +313,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
       try {
         animT += dt;
         const w = materials.water.map; if (w) { w.offset.x = (animT * 0.012) % 1; w.offset.y = (animT * 0.007) % 1; }
-        const c = materials.crowd.map; if (c) c.offset.y = (Math.floor(animT * 5) % 2) * 0.012;
+        const c = materials.crowd.map; if (c) c.offset.y = 0; // seats only (the bouncing 2D crowd was removed)
         props.update(dt, camera); environment.update(dt, camera);
         show.update(dt);
       } catch (e) { console.error('[stadium] update', e); }
