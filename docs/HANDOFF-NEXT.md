@@ -37,7 +37,8 @@ Testflaggor står överst i `src/game/debug.js`. Bygg med `node build.mjs`, kör
 En inställning (Options) som slår på fotgängare och hundar som rör sig på banorna och går över vägen.
 - De ska gå sönder stegvis när man kör på dem: första träffen bryter armar/ben (slappa, felvinklade lemmar), nästa träff kan slita loss en lem.
 - Däcken ska lämna blodspår efter att man kört över dem.
-- PÅ som standard (beslutat av användaren 08:25). `settings.gore` finns redan (styr blodstänk på ragdolls).
+- PÅ som standard (beslutat av användaren 08:25).
+- Personer och hundar ska vara 3D-ragdolls som föraren, INTE 2D-sprites (användaren 08:55). 2D-fotgängarna i `src/world/life.js` tas bort från trottoarerna; blood-agentens 3D-gångare ersätter dem. Med blood mode av: 3D-gångare på trottoarerna som kan knuffas omkull, utan blod och utan att gå över vägen. `settings.gore` finns redan (styr blodstänk på ragdolls).
 Byggstenar som redan finns:
 - `src/ragdoll/Ragdoll.js` + `character.js`: 11 kroppar med leder; `rd.joints` kan tas bort för att lossa lemmar. Klarar ~10 samtidiga, så använd billiga sprite/kinematiska gångare tills de träffas och byt då till ragdoll (pool).
 - `polish/art` har redan fotgängar-sprites som springer undan (ambient life); de kan bli gångarnas "levande" läge.
