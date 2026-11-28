@@ -44,7 +44,59 @@ Files: `src/vehicle/Car.js`, `src/vehicle/devscene.js` (measurement dynos), `src
 - WORLD's prop/debris blasts and the `explosion` event itself are unchanged (props and ragdolls still fly).
 
 ## Measurements (`--dev=vehicle --dyno=…`, all 8 cars per run; one instance, muted)
-NUMBERS_PLACEHOLDER
+"Before" = the original code (`--propsTwoWay`, `--kbdOld`, or a bundle built from the pre-fix `Car.js`).
+
+**Props at 100 km/h, coasting with the wheel straight** (`--dyno=props`). Averages over 8 cars. Speed loss is net of a
+clean coast; coast noise from gear changes is about ±2 km/h.
+
+| obstacle | speed loss before → after | heading change avg / max, before → after | sideways drift before → after |
+|---|---|---|---|
+| fence line (2 wood fences) | 2.3 → 2.7 km/h | 0 / 0° → 0 / 0° | 0 → 0 m |
+| cone row (5 cones) | 8.1 → 0.6 km/h | 1.6 / 3.1° → 0 / 0° | 0.27 → 0 m |
+| 3 barrels | **25.9 → 1.4 km/h** | **12.7 / 48.1° → 0 / 0°** | 0.83 → 0 m |
+| lamp post, 0.7 m off-centre | 2.7 → 0.7 km/h | 0.4 / 0.6° → 0 / 0° | 1.25 → 0 m |
+| hydrant + mailbox | 5.5 → 1.1 km/h | 1.3 / 2.4° → 0 / 0° | 0.28 → 0 m |
+| bench + trash can | 2.6 → 0.6 km/h | 0.3 / 1.2° → 0 / 0° | 0.36 → 0 m |
+| tyres + crate + pallets | 5.7 → 1.6 km/h | 0.7 / 1.9° → 0 / 0° | 0.22 → 0 m |
+| fruit stand | 3.5 → 6.1 km/h (gear noise) | 0.1 / 0.3° → 0 / 0° | 0.12 → 0 m |
+| concrete planter (260 kg) | 14.2 → 4.1 km/h | 2.8 / 4.1° → 0 / 0° | 1.14 → 0 m |
+
+After the fix every car finished at 100 % health, and all the props still flew or broke. (In the "before" run, 3 of the 16
+lanes hit a dev-ground wall and gave no data; the lanes were moved afterwards.)
+
+**Keyboard step steer, holding speed** (`--dyno=turn`; full keyboard input through the input.js ramp). Averages over 8 cars.
+t20 is the time to 20° of heading change. R is the radius over 1.5–3 s.
+
+| speed | t20 before → after | yaw rate at 1 s | steady radius R | max slide | spins |
+|---|---|---|---|---|---|
+| 60 km/h | 0.65 → 0.56 s | 32 → 38 °/s | 31 → 26 m | 6 → 10° | 0 → 0 |
+| 100 km/h | 0.67 → 0.55 s | 32 → 38 °/s | **80 → 56 m** | 18 → 21° | 0 → 0 |
+| 150 km/h | 0.67 → 0.55 s | 30 → 30 °/s | **169 → 101 m** | 23 → 25° | 0 → 0 |
+
+**Nitro in a corner** (`--dyno=nitroturn`: full throttle + nitro + full keyboard lock). Averages over 8 cars.
+
+| start speed | t20 before → after | radius before → after | max slide | spins |
+|---|---|---|---|---|
+| 100 km/h | 0.69 → 0.50 s | **171 → 81 m** | 25 → 24° | 0 → 0 |
+| 150 km/h | 0.69 → 0.51 s | **291 → 124 m** | 27 → 29° | 0 → 0 |
+
+**High-speed stability** (`--dyno=slalom`: full-lock bang-bang lane changes at 140–195 km/h). Max drift is 29–42°
+(VEHICLE.md baseline: 27–41°). No rollovers and no spins.
+
+**Explosions on a parked vandal** (`--dyno=blast`). The "before" figures are computed from the old formula: impulse about
+11 m/s up for a barrel and 19 m/s for a wreck, applied below the CoM plus a random spin, so cars tumbled.
+
+| blast | rise before → after | shove after | tilt after | damage before → after |
+|---|---|---|---|---|
+| barrel (force 14) at 0 m | ≈5 m + tumble → 1.94 m | 4.5 m/s | none (upY 1.00) | 42 % → 0.84 % |
+| barrel at 2 m | ≈4 m + tumble → 1.94 m | 4.5 m/s | none | 31.5 % → 0.63 % |
+| barrel at 4 m | ≈2.5 m + tumble → 1.94 m | 4.5 m/s | none | 21.5 % → 0.43 % |
+| barrel at 6 m | ≈1.3 m → 1.25 m | 4.5 m/s | none | 13 % → 0.26 % |
+| car wreck (force 24) at 0 m | ≈15 m + tumble → 1.94 m | 4.5 m/s | none | 45 % (cap) → 1.45 % |
+| car wreck at 6 m | ≈4 m → 1.94 m | 4.5 m/s | none | 22.5 % → 0.45 % |
+
+**AI, 12-car quick races, 40 s per circuit** (one instance at a time, muted): see the AI section below.
+Vehicle cost was 0.42–0.50 ms per step for 12 cars, at 60 FPS.
 
 ## How to test
 ```
