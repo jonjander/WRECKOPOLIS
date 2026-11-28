@@ -49,7 +49,9 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Loading no longer looks like a crash (`mesh.js` / `Net.js` / `Game.js`):** `net.setBusy(ms)` sends a busy hint in the heartbeat before a level load (events and the lobby backdrop). Peers extend that peer's 5 s liveness timeout (max 30 s) until `setBusy(0)`.
   - Before this, a 5–6 s load on a busy PC produced "P2 left — AI takes the wheel / P2 is back" flaps and needless leader migrations.
   - `mesh.test.mjs` and `session.test.mjs` still pass.
-- **Offline pause shifts session deadlines:** session deadlines are wall-clock, so a long pause used to time out the race or skip the countdown. Resuming now shifts `deadline`, `endBy`, `loadBy` and `startAt` (and `mode.startAt` if not started) by the paused time.
+- **Offline pause freezes time:** session deadlines are wall-clock, so a long pause used to time out the race, skip the countdown, or let the HUD countdown run on. While paused offline, `Game.update` now pushes `deadline`, `endBy`, `loadBy`, `startAt` and `mode.startAt` back every frame. The countdown visibly freezes and resumes (uitest checks 3.21 → 3.21 after 4.5 s paused, then GO).
+- **Second copy of the game (no `--instance`)** gets its own `copyN` userData slot through the single-instance lock and a pid file. It no longer shares the first copy's playerId (network identity) and caches, so two copies on one PC can play LAN together. Each slot keeps its own name and settings across runs.
+- **Slow-mo reset:** every scene unload resets `loop.timeScale` and the audio slow-mo, so a stunt or crash-cam slow-mo can't leak into the next event or menu.
 - **Offline returns go to the menu:** `session:lobby` offline goes to the main menu instead of an empty lobby screen. `returnToMenu` resets pause, audio pause, cup and any pending start.
 - **Offline failed load:** if a mode fails to load offline, the event is finished as DNF after 1.5 s instead of sitting on the loading screen until the 8-minute hard limit.
 
@@ -58,6 +60,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Backing out of a pending host/join:** leaving the Multiplayer screen while a host or join is still pending now leaves that session. Before, a hidden session could keep running behind the main menu and later yank you into a race.
 - **Menu focus:** if the focused item becomes hidden or disabled (for example, leadership changes in the lobby), focus moves to a usable item.
 - **No double starts:** LET'S WRECK / SURPRISE ME / START THE CUP can't start twice (Enter + click, key repeat).
+- **Loading escape hatch** (after 8 s) is clickable and says LEAVE SESSION when online.
 - **Duplicate leader toasts removed:** the session already announces "X is the host now". The UI only adds a small HUD "YOU ARE THE HOST ♛".
 - **`ui:message` routing:** "mostly caps" callouts ("SKIP x3!") go to the big HUD text instead of stacking 12 toasts during a stone-skip.
 
@@ -72,7 +75,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
   - `--autokick=S` (host) kicks the first other driver through the lobby KICK row.
 - `--autoloop` (with `--host`): the leader restarts a tournament whenever the lobby comes back.
 - `node src/net/test/mpscenarios.mjs ui|kills|stuntkill|kick` is a log-driven multi-instance scenario harness: it spawns instances, kills and restarts them at log-detected moments, then prints per-instance summaries and errors. Logs go to `scratch/mp_<i>.txt`.
-- `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). Result: **44 checks, fails=0**.
+- `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). It also checks that an offline pause freezes the countdown. Result: **47 checks, fails=0**.
 
 ## Scenarios tested and results
 
@@ -100,8 +103,8 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 
 - **FEEL (DerbyMode / vehicle damage):** in a real cup derby (scrapbowl, 6 cars, seed 748772456), AI cars were eliminated at **0.63 s** ("out (ejected)") and **1.95 s** ("out (wrecked)") after GO. That looks like spawn-ring head-on hits at GO doing lethal damage, or an ejection threshold that is too low at start. Suggestion: a 2–3 s spawn grace (no damage/ejection) in DerbyMode after `onGo`.
 - **FEEL + ART (DerbyMode spawns / scrapbowl props):** a derby countdown screenshot showed the local car spawned inside prop clutter (tire stacks, barrels, crates). "DEMOLITION 20 × 1" scored and wrecks were already smoking *before GO*. This is probably the same root cause as the early eliminations: spawn slots overlap props or each other. Clear a radius around derby spawn slots and/or make cars ghost until GO.
-- **FEEL (Mode.js):** the HUD countdown reads `startAt - net.time()`, so it keeps ticking while paused offline. Game shifts `startAt` on resume, so behavior is correct but the number jumps back up. A pause-aware countdown would be nicer.
 - **FEEL (Mode.js):** `mode.start()` is called twice per event: once by `Game.loadEvent` (pending or `event.startAt`) and once by `session:start-event`. It's harmless (same startAt), just a double log line.
 - **NET (`_finishEvent`), minor:** when an event is cut short, a *reported* DNF ranks above *missing* results. This only happens with the `--eventSecs` test flag, because modes report every owned car at the end in normal play.
 - **WebRTC:** `rtc room error handshake-failed / peer-connect-failed` warnings appear when instances share one machine and the internet path races LAN. They're harmless (LAN route wins) and logged as warnings.
+- **Gamepad:** VIEW is mapped to both camera cycle and scoreboard in `src/core/input.js`, so pressing it does both. Consider moving the scoreboard to hold-VIEW or the right stick.
 - Not done: gamepad text entry for chat and room codes (keyboard only). Join by LAN list or "rejoin last room" works on a pad.
