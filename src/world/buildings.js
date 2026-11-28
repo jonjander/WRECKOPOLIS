@@ -106,6 +106,17 @@ export function addBuilding(track, o) {
       sets.get('neon').box(p.x, top + 12.2, p.z, 0.5, 0.5, 0.5, 0, { color: col(0xff3030) });
     }
   }
+  // big neon roof sign (90s skyline flavor) on taller buildings
+  if (o.roofSign !== null && o.roofSign !== undefined && w >= 12) {
+    const sw = Math.min(16, w - 2), shh = sw / 4;
+    const uv = atlasUV('signs', o.roofSign);
+    const sy = top + 2.2;
+    const met = sets.get('metal');
+    for (const lx of [-sw * 0.35, sw * 0.35]) { const p = T(lx, 0, hd - 2.2); met.box(p.x, top + 1.3, p.z, 0.3, 2.6, 0.3, o.yaw, { color: col(0x70767e) }); }
+    const fr = T(0, 0, hd - 2.0);
+    sets.get('flat').box(fr.x, sy + shh / 2, fr.z, sw + 0.4, shh + 0.4, 0.3, o.yaw, { color: col(0x26262e) });
+    sets.get('sign').quad(T(-sw / 2, sy, hd - 1.83), T(sw / 2, sy, hd - 1.83), T(sw / 2, sy + shh, hd - 1.83), T(-sw / 2, sy + shh, hd - 1.83), [uv.u0, uv.v0, uv.u1, uv.v1], [1, 1, 1]);
+  }
   // billboard on the roof facing the road
   if (o.billboard !== null && o.billboard !== undefined && w >= 12) addBillboard(track, T(0, top + 0.5, hd - 2), o.yaw, o.billboard, Math.min(14, w - 1), 0.5);
   // graffiti on the side wall near ground
@@ -123,7 +134,7 @@ export function addBuilding(track, o) {
   if (o.setback && h > 28) {
     const w2 = Math.max(8, Math.round(w * 0.65 / 4) * 4), d2 = Math.max(8, d * 0.65), h2 = Math.round(rng.range(8, 24) / 3.5) * 3.5;
     const c = T(0, 0, -d * 0.1);
-    addBuilding(track, { ...o, x: c.x, z: c.z, y: top, yBase: top, w: w2, d: d2, h: h2, shop: false, signIndex: null, setback: false, billboard: null, graffiti: null });
+    addBuilding(track, { ...o, x: c.x, z: c.z, y: top, yBase: top, w: w2, d: d2, h: h2, shop: false, signIndex: null, setback: false, billboard: null, graffiti: null, roofSign: null });
   }
   // collider
   const c = T(0, 0, 0);

@@ -183,6 +183,7 @@ function placeRow(ctx, row) {
             shop, signIndex: shop ? (signCursor++ % signs) : null, setback: h > 30 && rng.chance(0.5),
             billboard: !shop && h < 30 && rng.chance(0.18) ? rng.int(0, atlasCount('billboards') - 1) : null,
             graffiti: rng.chance(0.3) ? rng.int(0, atlasCount('graffiti') - 1) : null,
+            roofSign: (shop || h >= 30) && h >= 14 && rng.chance(0.3) ? rng.int(0, signs - 1) : null,
           });
         } else { w = Math.max(8, w - 4); }
       }
@@ -269,6 +270,9 @@ function placeHouses(ctx) {
 // ------------------------------------------------------------------------------------------------ props
 function propAt(track, kind, x, z, yaw) {
   const y = track.groundHeightAt(x, z);
+  // skip slopes (jump ramps, hills): upright props would start intersecting the ground and topple on wake-up
+  const sx = track.groundHeightAt(x + 1, z) - track.groundHeightAt(x - 1, z), sz = track.groundHeightAt(x, z + 1) - track.groundHeightAt(x, z - 1);
+  if (Math.abs(sx) > 0.22 || Math.abs(sz) > 0.22) return null;
   return track.props.add(kind, x, y, z, yaw);
 }
 

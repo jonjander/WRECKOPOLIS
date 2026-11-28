@@ -146,7 +146,7 @@ export const PROP_TYPES = {
   barrel: { geo: gBarrel(C.blue, C.navy), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
   barrel_y: { geo: gBarrel(C.yellow, C.dkgray), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
   barrel_g: { geo: gBarrel(C.green, C.dkgreen), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
-  boom: { geo: gExplosive, shape: ['cyl', 0.45, 0.3], mass: 28, brk: 45, mat: 'metal', score: 60, nitro: 0.05, explosive: 'barrel', pieces: [{ n: 6, s: [0.4, 0.5, 0.05], c: [C.red, C.darkred, C.black] }] },
+  boom: { geo: gExplosive, shape: ['cyl', 0.45, 0.3], mass: 28, brk: 45, mat: 'metal', score: 60, nitro: 0.05, explosive: 'barrel', pieces: [{ n: 6, s: [0.4, 0.5, 0.05], c: [C.red, C.darkred, C.black] }, { n: 4, s: [0.62, 0.06, 0.62], c: [C.darkred, C.yellow], m: 3 }] },
   propane: { geo: gPropane, shape: ['cyl', 0.62, 0.25], mass: 30, brk: 40, mat: 'metal', score: 60, nitro: 0.05, explosive: 'propane', pieces: [{ n: 5, s: [0.35, 0.5, 0.05], c: [C.white, C.red] }] },
   tires: { geo: gTires, shape: ['cyl', 0.5, 0.42], mass: 40, brk: 90, mat: 'rubber', score: 15, nitro: 0.01, pieces: [{ n: 4, s: [0.8, 0.24, 0.8], c: [C.black], m: 8, mat: 'rubber' }] },
   trash: { geo: gTrash, shape: ['cyl', 0.48, 0.28], mass: 12, brk: 45, mat: 'metal', score: 15, nitro: 0.01, pieces: [{ n: 1, s: [0.58, 0.06, 0.58], c: [C.steel] }, { n: 7, s: [0.18, 0.12, 0.14], c: [C.white, C.lime, C.brown, C.yellow] }] },
@@ -364,6 +364,7 @@ export class PropSystem {
     e.mesh.setMatrixAt(p.index, _zero);
     e.mesh.instanceMatrix.needsUpdate = true;
     const ai = this.active.indexOf(p); if (ai >= 0) this.active.splice(ai, 1);
+    if (p.type.explosive && !job.blast) job.blast = { c: new THREE.Vector3(t.x, t.y - p.cy - 0.3, t.z), F: 15 };
     // debris
     if (debris && p.type.pieces) {
       let budget = this.maxPieces;
