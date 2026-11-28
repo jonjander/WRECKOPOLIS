@@ -619,7 +619,14 @@ export class SessionCore {
     const byTime = (a, b) => { const ta = typeof a.time === 'number' ? a.time : Infinity, tb = typeof b.time === 'number' ? b.time : Infinity; return ta - tb; };
     const byScore = (a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity);
     const byRank = (a, b) => (a.rank ?? 99) - (b.rank ?? 99);
-    const order = kind === 'race' ? [byTime, byRank, byScore] : kind === 'stunt' ? [byScore, byRank, byTime] : [byRank, byScore, byTime];
+    // derby: players report when knocked out, so their reported rank can be stale -> re-rank here.
+    // Last car standing beats everyone; otherwise (time up) most points wins.
+    const survivors = ok.filter((r) => r.detail && r.detail.survived).length;
+    const bySurvive = (a, b) => (!!(b.detail && b.detail.survived)) - (!!(a.detail && a.detail.survived));
+    const order = kind === 'race' ? [byTime, byRank, byScore]
+      : kind === 'stunt' ? [byScore, byRank, byTime]
+      : kind === 'derby' ? (survivors === 1 ? [bySurvive, byScore, byRank] : [byScore, byRank, byTime])
+      : [byRank, byScore, byTime];
     ok.sort((a, b) => { for (const f of order) { const d = f(a, b); if (d) return d; } return a.playerId.localeCompare(b.playerId); });
     bad.sort((a, b) => (!!a.missing - !!b.missing) || ((b.score ?? -Infinity) - (a.score ?? -Infinity)) || ((a.rank ?? 99) - (b.rank ?? 99)) || a.playerId.localeCompare(b.playerId));
     const n = parts.length;

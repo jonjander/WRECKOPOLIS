@@ -104,7 +104,7 @@ export class Game {
       game: this, renderer: this.renderer, scene, camera: this.camera, cameraRig: this.cameraRig, physics,
       audio: this.audio, ui: this.ui, net: this.net, session: this.session, input: this.input, quality: this.renderer.quality,
     };
-    ctx.fx = new FX({ scene, camera: this.camera, renderer: this.renderer, quality: this.renderer.quality });
+    ctx.fx = new FX({ scene, camera: this.camera, renderer: this.renderer, quality: this.renderer.quality, physics });
     ctx.debris = new DebrisSystem(ctx);
     return ctx;
   }
@@ -115,11 +115,12 @@ export class Game {
     this.attract = false;
     this.ui.show('loading', { name: event.def.name || event.def.trackId, def: event.def });
     await new Promise((r) => setTimeout(r, 30)); // let the loading screen paint
+    let ctx = null, mode = null;
     try {
-      const ctx = this._makeScene();
+      ctx = this._makeScene();
       ctx.def = event.def;
       ctx.replicator = new Replicator(this.net, this.session);
-      const mode = createMode(event.def, ctx);
+      mode = createMode(event.def, ctx);
       await mode.load();
       if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
       this.ctx = ctx; this.mode = mode;
@@ -133,6 +134,9 @@ export class Game {
     } catch (e) {
       console.error('failed to load event', e && e.stack || e);
       this.ui.toast('Failed to load event: ' + (e.message || e), { type: 'error' });
+      if (this.mode !== mode) { try { mode?.dispose(); } catch (err) { console.error(err); } }
+      if (ctx && this.ctx !== ctx) { try { this._disposeCtx(ctx); } catch (err) { console.error(err); } }
+      if (this.mode === mode) { this.mode = null; this.ctx = null; }
       // Never get stuck: report loaded + finished so the session can move on.
       this.session.reportLoaded();
       this.session.reportResult({ playerId: this.net.localId, rank: 99, dnf: true });
@@ -141,6 +145,7 @@ export class Game {
 
   unloadEvent() {
     this.loadingToken++;
+    this._audioFocus = undefined; this._fxFocus = undefined;
     if (this.mode) { try { this.mode.dispose(); } catch (e) { console.error(e); } this.mode = null; }
     if (this.ctx) { this._disposeCtx(this.ctx); this.ctx = null; }
     this.cameraRig.setOverride(null);
@@ -211,6 +216,12 @@ export class Game {
       if (this.input.pressed('camera') && this.ui.wantsGameInput) this.cameraRig.cycleMode();
       if (m.localCar) this.cameraRig.fovKick += ((m.localCar.nitroActive ? 1 : 0) - this.cameraRig.fovKick) * Math.min(1, dt * 4);
       this.cameraRig.update(dt);
+      // focus car: audio follows whatever the camera shows; screen FX (nitro blur, damage flash) only for our own car
+      const rig = this.cameraRig;
+      const camCar = rig.spectator ? (rig.spectateTarget || rig.target) : (rig.target || m.localCar);
+      if (camCar !== this._audioFocus) { this._audioFocus = camCar; try { this.audio.setFocusCar?.(camCar || null); } catch {} }
+      const fxCar = rig.spectator || this.attract ? null : (m.localCar || null);
+      if (fxCar !== this._fxFocus) { this._fxFocus = fxCar; try { this.ctx.fx.setFocusCar?.(fxCar); } catch {} }
       this.ctx.fx.update(scaledDt, this.camera);
       if (!this.attract && this.session.state) {
         if (m.localFinished && !this.reportedLocalResult) {
