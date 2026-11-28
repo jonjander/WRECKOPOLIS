@@ -12,11 +12,33 @@
 // Events emitted: 'prop:hit' {prop, car, point, impulse, material, kind, value?}, 'prop:broken' {prop, car, position, material, kind, value, nitro},
 //                 'explosion' {position, radius, force, source:'barrel'|'propane', car}
 // Explosion force semantics: `force` ≈ velocity change (m/s) applied at the center, falling off linearly to 0 at `radius`.
+//
+// FIX-NORESPAWN:
+//  - placement: oriented-footprint (OBB / circle) overlap test against other props (was a loose circle test), and at
+//    finalize a Rapier contact test against every static cuboid collider (barriers, buildings, walls, ramps): an
+//    overlapping prop is nudged out by the minimum translation (<= 0.8 m, re-checked) or dropped. Deterministic, so
+//    every peer drops/nudges the same props. --propScan logs the counts and an independent post-check (0 = clean).
+//  - runtime safety net: props pushed into each other / into walls are separated gently (kinematic nudge of a few cm
+//    per step, ejection speed clamped after the step) instead of Rapier's depenetration launching them.
+//  - light props never pin a car: a local car whose CCD keeps clamping it against light props (moving < 45 % of its
+//    velocity for 3 steps with a light prop touching it) gets those props made car-transparent for 0.6 s.
+//  - smashed stays smashed: breaks are synced to every peer (replicator 'prop:brk' {e, l:[prop index...]}; prop
+//    indices are the deterministic placement order), so a lamp post smashed on peer A is gone on peer B as well.
 import * as THREE from 'three';
-import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
+import { RAPIER, DEFAULT_GROUPS, G, groups } from '../physics/physics.js';
 import { bus } from '../core/events.js';
 import { args as cliArgs } from '../core/env.js';
 import { MeshBuilder, col, shade } from './geom.js';
+
+const PLACE_TOL = 0.03;          // m of footprint interpenetration tolerated at placement (fence joints on curves)
+const NUDGE_MAX = 0.8;           // m: farther than that from where decor wanted it -> drop the prop instead
+const SEP_DEPTH = 0.06;          // m: runtime penetration (prop-prop / prop-static) that triggers gentle separation
+const SEP_STEP = 0.025;          // m per fixed step of kinematic separation
+const SEP_VMAX = 2.5;            // m/s: max separation speed after a deep-penetration step (no physics explosions)
+const GHOST_GROUPS = groups(G.PROP, G.STATIC | G.PROP | G.RAGDOLL); // light prop that let a CCD-stalled car through
+const OLD_PLACE = (() => { try { return !!cliArgs().propsOldPlace; } catch { return false; } })();
+const UNPIN_OFF = (() => { try { return !!cliArgs().propsNoUnpin; } catch { return false; } })(); // A/B: old light-prop smack, no unpin
+const _sv = new THREE.Vector3();
 
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1);
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -206,6 +228,95 @@ export class PropSystem {
     this.colliderToProp = new Map();
     this.hash = new Map();
     this._offs = [];
+    this.placeStats = { added: 0, rejected: 0, staticNudged: 0, staticDropped: 0, postPropOverlaps: 0, postStaticOverlaps: 0 };
+    this.runStats = { separations: 0, clamps: 0, stalls: 0, ghosted: 0, remoteBreaks: 0, sentBreaks: 0 };
+    this._sepList = [];          // props separated this step (post-step speed clamp)
+    this._ghosts = [];           // {p, until} light props temporarily transparent to cars
+    this._carTrack = new Map();  // car -> {x, y, z, stall}
+    this._outBreaks = [];        // prop indices broken locally this step (net)
+  }
+
+  // -------------------------------------------------------------- placement footprints (XZ OBB / circle + Y range)
+  _footprint(type, x, y, z, yaw) {
+    const sh = type.shape;
+    const f = { x, z, y0: y, y1: y, box: sh[0] === 'box', hx: 0, hz: 0, r: 0, c: Math.cos(yaw), s: Math.sin(yaw), br: 0 };
+    if (f.box) { f.hx = sh[1]; f.hz = sh[3]; f.y1 = y + sh[2] * 2; f.br = Math.hypot(sh[1], sh[3]); }
+    else if (sh[0] === 'cyl') { f.r = sh[2]; f.y1 = y + sh[1] * 2; f.br = f.r; }
+    else { f.r = sh[1]; f.y1 = y + sh[1] * 2; f.br = f.r; }
+    return f;
+  }
+
+  /** Penetration depth of two footprints (<= 0: apart). Writes the separation direction for `a` into _sv (x, z). */
+  _penetration(a, b) {
+    if (a.y1 <= b.y0 + 0.01 || b.y1 <= a.y0 + 0.01) return 0;
+    const dx = b.x - a.x, dz = b.z - a.z;
+    if (dx * dx + dz * dz > (a.br + b.br) ** 2) return 0;
+    if (!a.box && !b.box) {
+      const d = Math.hypot(dx, dz) || 1e-4;
+      _sv.set(-dx / d, 0, -dz / d);
+      return a.r + b.r - d;
+    }
+    if (a.box && b.box) {
+      // SAT on the 4 face normals; yaw rotates local +X to (c, -s) and local +Z to (s, c) in XZ (THREE Y rotation)
+      let best = Infinity, bx = 0, bz = 0;
+      const axes = [[a.c, -a.s], [a.s, a.c], [b.c, -b.s], [b.s, b.c]];
+      for (const [ax, az] of axes) {
+        const ra = a.hx * Math.abs(a.c * ax - a.s * az) + a.hz * Math.abs(a.s * ax + a.c * az);
+        const rb = b.hx * Math.abs(b.c * ax - b.s * az) + b.hz * Math.abs(b.s * ax + b.c * az);
+        const dist = dx * ax + dz * az;
+        const o = ra + rb - Math.abs(dist);
+        if (o <= 0) return 0;
+        if (o < best) { best = o; const sg = dist > 0 ? -1 : 1; bx = ax * sg; bz = az * sg; }
+      }
+      _sv.set(bx, 0, bz);
+      return best;
+    }
+    // box vs circle
+    const bo = a.box ? a : b, ci = a.box ? b : a;
+    const rx = ci.x - bo.x, rz = ci.z - bo.z;
+    const lx = rx * bo.c - rz * bo.s, lz = rx * bo.s + rz * bo.c;           // circle centre in box space
+    const qx = Math.max(-bo.hx, Math.min(bo.hx, lx)), qz = Math.max(-bo.hz, Math.min(bo.hz, lz));
+    let nx, nz, depth;
+    if (qx === lx && qz === lz) {                                             // centre inside the box
+      const ex = bo.hx - Math.abs(lx), ez = bo.hz - Math.abs(lz);
+      if (ex < ez) { nx = Math.sign(lx) || 1; nz = 0; depth = ex + ci.r; } else { nx = 0; nz = Math.sign(lz) || 1; depth = ez + ci.r; }
+    } else {
+      const ddx = lx - qx, ddz = lz - qz, d = Math.hypot(ddx, ddz);
+      depth = ci.r - d; nx = ddx / (d || 1); nz = ddz / (d || 1);
+    }
+    if (depth <= 0) return 0;
+    // box-space normal (box -> circle) back to world
+    const wx = nx * bo.c + nz * bo.s, wz = -nx * bo.s + nz * bo.c;
+    if (a === ci) _sv.set(wx, 0, wz); else _sv.set(-wx, 0, -wz);
+    return depth;
+  }
+
+  _cellsAround(f, fn) {
+    const R = f.br + 2.4; // 2.4 >= largest prop footprint radius (junk cars)
+    const x0 = Math.floor((f.x - R) / 4), x1 = Math.floor((f.x + R) / 4), z0 = Math.floor((f.z - R) / 4), z1 = Math.floor((f.z + R) / 4);
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      const cell = this.hash.get(gx * 73856093 ^ gz * 19349663);
+      if (cell) for (const q of cell) if (fn(q) === false) return false;
+    }
+    return true;
+  }
+
+  _hashAdd(p) {
+    const key = Math.floor(p.x / 4) * 73856093 ^ Math.floor(p.z / 4) * 19349663;
+    let cell = this.hash.get(key); if (!cell) { cell = []; this.hash.set(key, cell); }
+    cell.push(p);
+  }
+  _hashRemove(p) {
+    const key = Math.floor(p.x / 4) * 73856093 ^ Math.floor(p.z / 4) * 19349663;
+    const cell = this.hash.get(key); if (!cell) return;
+    const i = cell.indexOf(p); if (i >= 0) cell.splice(i, 1);
+  }
+
+  /** Max penetration of footprint f against already placed props (except `self`). */
+  _propOverlap(f, self = null) {
+    let worst = 0;
+    this._cellsAround(f, (q) => { if (q === self || q.dropped) return; const d = this._penetration(f, q.fp); if (d > worst) worst = d; });
+    return worst;
   }
 
   add(kind, x, y, z, yaw = 0) {
@@ -214,24 +325,161 @@ export class PropSystem {
     // reject overlapping placements (overlapping sleeping bodies would explode apart when woken)
     const sh = type.shape;
     const r = sh[0] === 'box' ? Math.max(sh[1], sh[3]) : sh[0] === 'cyl' ? sh[2] : sh[1];
-    const cx = Math.floor(x / 4), cz = Math.floor(z / 4);
-    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-      const cell = this.hash.get(gx * 73856093 ^ gz * 19349663);
-      if (!cell) continue;
-      for (const q of cell) {
-        const lim = (r + q.r) * 0.85;
-        if ((q.x - x) ** 2 + (q.z - z) ** 2 < lim * lim && Math.abs(q.y - y) < 3) return null;
-      }
-    }
-    const p = { kind, type, x, y, z, yaw, r, body: null, collider: null, index: -1, broken: false, awake: false, hitBy: null, lastHit: -9, knocked: false, armed: false };
-    const key = cx * 73856093 ^ cz * 19349663;
-    let cell = this.hash.get(key); if (!cell) { cell = []; this.hash.set(key, cell); }
-    cell.push(p);
+    const fp = this._footprint(type, x, y, z, yaw);
+    if (OLD_PLACE) { // --propsOldPlace: the pre-fix loose circle test (A/B for the placement scan)
+      let bad = false;
+      this._cellsAround(fp, (q) => { const lim = (r + q.r) * 0.85; if ((q.x - x) ** 2 + (q.z - z) ** 2 < lim * lim && Math.abs(q.y - y) < 3) { bad = true; return false; } });
+      if (bad) { this.placeStats.rejected++; return null; }
+    } else if (this._propOverlap(fp) > PLACE_TOL) { this.placeStats.rejected++; return null; }
+    const p = { kind, type, x, y, z, yaw, r, fp, body: null, collider: null, index: -1, broken: false, awake: false, hitBy: null, lastHit: -9, knocked: false, armed: false };
+    this._hashAdd(p);
     this.props.push(p);
+    this.placeStats.added++;
     return p;
   }
 
+  // -------------------------------------------------------------- finalize-time static check
+  /** Static cuboid colliders (barriers, buildings, walls, arena ramps) in an 8 m grid. Built before the first physics
+   *  step, so Rapier scene queries are not available yet: candidates come from this grid and the exact test is
+   *  collider.contactShape (works without the broad phase). */
+  _collectStatics() {
+    const physics = this.ctx.physics, list = [], grid = new Map(), global = [], meshes = [];
+    try {
+      physics.world.forEachCollider((c) => {
+        const ud = physics.userData.get(c.handle);
+        if (!ud || ud.kind !== 'static' || c.isSensor()) return;
+        if (c.shapeType() === RAPIER.ShapeType.TriMesh) { meshes.push(c); return; } // ground surfaces (props sit on them)
+        if (c.shapeType() !== RAPIER.ShapeType.Cuboid) return;
+        const he = c.halfExtents(), t = c.translation(), r = c.rotation();
+        _q.set(r.x, r.y, r.z, r.w); _m.makeRotationFromQuaternion(_q);
+        const e = _m.elements;
+        const ax = Math.abs(e[0]) * he.x + Math.abs(e[4]) * he.y + Math.abs(e[8]) * he.z;
+        const ay = Math.abs(e[1]) * he.x + Math.abs(e[5]) * he.y + Math.abs(e[9]) * he.z;
+        const az = Math.abs(e[2]) * he.x + Math.abs(e[6]) * he.y + Math.abs(e[10]) * he.z;
+        const s = { c, x0: t.x - ax, x1: t.x + ax, y0: t.y - ay, y1: t.y + ay, z0: t.z - az, z1: t.z + az };
+        list.push(s);
+        const gx0 = Math.floor(s.x0 / 8), gx1 = Math.floor(s.x1 / 8), gz0 = Math.floor(s.z0 / 8), gz1 = Math.floor(s.z1 / 8);
+        if ((gx1 - gx0 + 1) * (gz1 - gz0 + 1) > 400) { global.push(s); return; }
+        for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+          const k = gx * 73856093 ^ gz * 19349663;
+          let cell = grid.get(k); if (!cell) { cell = []; grid.set(k, cell); } cell.push(s);
+        }
+      });
+    } catch (e) { console.error('[props] static scan failed', e); }
+    return { list, grid, global, meshes };
+  }
+
+  /** Ground surface (static trimeshes) under (x, z) closest to yHint (within ±0.6 m), or null. */
+  _groundAt(st, x, z, yHint) {
+    let best = null;
+    try {
+      const ray = new RAPIER.Ray({ x, y: yHint + 0.6, z }, { x: 0, y: -1, z: 0 });
+      for (const c of st.meshes) {
+        const toi = c.castRay(ray, 1.2, true);
+        if (toi === null || toi === undefined || toi < 0) continue;
+        const y = yHint + 0.6 - toi;
+        if (best === null || Math.abs(y - yHint) < Math.abs(best - yHint)) best = y;
+      }
+    } catch { best = null; }
+    return best;
+  }
+
+  _propShape(type) {
+    const sh = type.shape;
+    return sh[0] === 'box' ? new RAPIER.Cuboid(sh[1], sh[2], sh[3]) : sh[0] === 'cyl' ? new RAPIER.Cylinder(sh[1], sh[2]) : new RAPIER.Ball(sh[1]);
+  }
+
+  /** Deepest penetration of prop p (at p.x/y/z/yaw) into a static cuboid: {depth, nx, nz, ny} or null. */
+  _staticOverlap(p, st, shape) {
+    const t = p.type, sh = t.shape, cy = sh[0] === 'box' ? sh[2] : sh[1];
+    const px = p.x, py = p.y + cy + 0.04, pz = p.z;
+    _q.setFromAxisAngle(UP, p.yaw);
+    const rot = { x: _q.x, y: _q.y, z: _q.z, w: _q.w }, pos = { x: px, y: py, z: pz };
+    const R = p.fp.br + 0.05, y0 = p.y, y1 = p.fp.y1;
+    let worst = null;
+    const test = (s) => {
+      if (s.x1 < px - R || s.x0 > px + R || s.z1 < pz - R || s.z0 > pz + R || s.y1 < y0 || s.y0 > y1) return;
+      let ct = null;
+      try { ct = s.c.contactShape(shape, pos, rot, 0); } catch { ct = null; }
+      if (!ct || ct.distance >= -PLACE_TOL) return;
+      const d = -ct.distance;
+      if (!worst || d > worst.depth) worst = { depth: d, nx: ct.normal1.x, ny: ct.normal1.y, nz: ct.normal1.z };
+    };
+    const gx0 = Math.floor((px - R) / 8), gx1 = Math.floor((px + R) / 8), gz0 = Math.floor((pz - R) / 8), gz1 = Math.floor((pz + R) / 8);
+    const seen = this._seen || (this._seen = new Set()); seen.clear();
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+      const cell = st.grid.get(gx * 73856093 ^ gz * 19349663);
+      if (cell) for (const s of cell) { if (seen.has(s)) continue; seen.add(s); test(s); }
+    }
+    for (const s of st.global) test(s);
+    return worst;
+  }
+
+  /** Nudge props out of static cuboids (min translation, horizontal, <= NUDGE_MAX, re-checked vs statics + props) or drop them. */
+  _fixStaticOverlaps() {
+    const st = this._collectStatics();
+    if (!st.list.length) return st;
+    const shapes = new Map();
+    for (const p of this.props) {
+      let shape = shapes.get(p.kind); if (!shape) { shape = this._propShape(p.type); shapes.set(p.kind, shape); }
+      let ov = this._staticOverlap(p, st, shape);
+      if (!ov) continue;
+      const ox = p.x, oz = p.z;
+      let ok = false;
+      for (let it = 0; it < 4 && ov; it++) {
+        const hl = Math.hypot(ov.nx, ov.nz);
+        if (hl < 0.3) break; // pushed up/down by the static (it sits inside a box top): no horizontal way out
+        const k = (ov.depth + 0.03) / hl;
+        this._hashRemove(p);
+        p.x += ov.nx / hl * k; p.z += ov.nz / hl * k;
+        p.fp = this._footprint(p.type, p.x, p.y, p.z, p.yaw);
+        this._hashAdd(p);
+        if (Math.hypot(p.x - ox, p.z - oz) > NUDGE_MAX) break;
+        ov = this._staticOverlap(p, st, shape);
+        if (!ov) { ok = this._propOverlap(p.fp, p) <= PLACE_TOL; break; }
+      }
+      if (ok) { // stand it on the ground where it ended up (it may have moved off/onto a curb)
+        const gy = this._groundAt(st, p.x, p.z, p.y);
+        if (gy !== null && Math.abs(gy - p.y) > 0.02) {
+          p.y = gy; p.fp = this._footprint(p.type, p.x, p.y, p.z, p.yaw);
+          ok = !this._staticOverlap(p, st, shape) && this._propOverlap(p.fp, p) <= PLACE_TOL;
+        }
+      }
+      if (ok) { this.placeStats.staticNudged++; continue; }
+      p.dropped = true; this._hashRemove(p); this.placeStats.staticDropped++;
+    }
+    if (this.placeStats.staticDropped) this.props = this.props.filter((p) => !p.dropped);
+    return st;
+  }
+
+  /** Independent post-check (--propScan): pairwise footprints + Rapier contact against statics. */
+  _postCheck(st) {
+    let pp = 0, ps = 0, worstPP = 0, worstPS = 0;
+    const shapes = new Map(), verbose = cliArgs().propScan === 'v', L = [];
+    for (const p of this.props) {
+      this._cellsAround(p.fp, (q) => { if (q === p || q.dropped || q.gi < p.gi) return; const d = this._penetration(p.fp, q.fp); if (d > PLACE_TOL) { pp++; worstPP = Math.max(worstPP, d); if (verbose) L.push(`${p.kind}+${q.kind} ${d.toFixed(2)}m @${p.x.toFixed(1)},${p.z.toFixed(1)}`); } });
+      let shape = shapes.get(p.kind); if (!shape) { shape = this._propShape(p.type); shapes.set(p.kind, shape); }
+      const ov = st && st.list.length ? this._staticOverlap(p, st, shape) : null;
+      if (ov) { ps++; worstPS = Math.max(worstPS, ov.depth); if (verbose) L.push(`${p.kind}+STATIC ${ov.depth.toFixed(2)}m @${p.x.toFixed(1)},${p.z.toFixed(1)}`); }
+    }
+    if (verbose && L.length) console.log('[props] overlaps: ' + L.join(' | '));
+    this.placeStats.postPropOverlaps = pp; this.placeStats.postStaticOverlaps = ps;
+    return { pp, ps, worstPP, worstPS };
+  }
+
   finalize(group) {
+    const t0 = performance.now();
+    // footprints from the final positions (arena.js re-heights props after placing them), then static overlaps
+    for (const p of this.props) p.fp = this._footprint(p.type, p.x, p.y, p.z, p.yaw);
+    let st = null;
+    try { st = OLD_PLACE ? this._collectStatics() : this._fixStaticOverlaps(); } catch (e) { console.error('[props] static overlap fix failed', e); }
+    for (let i = 0; i < this.props.length; i++) this.props[i].gi = i; // stable index (net sync: same on every peer)
+    const scan = !!(cliArgs().propScan || cliArgs().stats);
+    if (scan) {
+      const r = this._postCheck(st);
+      const S = this.placeStats;
+      console.log(`[props] placement: ${this.props.length} props (added ${S.added}, rejected overlapping ${S.rejected}), static overlaps nudged ${S.staticNudged} dropped ${S.staticDropped}; post-check overlaps: prop-prop ${r.pp} (worst ${r.worstPP.toFixed(3)} m) prop-static ${r.ps} (worst ${r.worstPS.toFixed(3)} m); ${st ? st.list.length : 0} static boxes; ${(performance.now() - t0).toFixed(0)} ms`);
+    }
     this.hash.clear();
     const { physics } = this.ctx;
     // group by kind
@@ -265,6 +513,163 @@ export class PropSystem {
     this._offs.push(physics.onContactForce((evt) => this._onContact(evt)));
     this._offs.push(bus.on('explosion', (e) => this._onExplosion(e)));
     if (this.ctx.debris) this.ctx.debris.autoBlast = false;
+    // post-physics hook (DebrisSystem runs after mode.postPhysics every fixed step): separation speed clamp
+    this._post = (dt) => this._postStep(dt);
+    try { this.ctx.debris?.postStep?.push(this._post); } catch {}
+    // break sync (real online events only: never the menu attract race, never parallel stunt instances)
+    const def = this.ctx.def, rep = this.ctx.replicator;
+    this._evKey = `${def?.seed ?? 0}:${def?.trackId || def?.track || ''}:${this.props.length}`;
+    this._netOk = !!(rep?.onEvent && rep?.sendEvent && def && !def.attract && def.kind !== 'attract' && def.kind !== 'stunt' && def.kind !== 'dev');
+    if (this._netOk) {
+      const off = rep.onEvent('prop:brk', (d) => { try { this._onRemoteBreaks(d); } catch (e) { console.error('[props] remote breaks', e); } });
+      if (off) this._offs.push(off);
+    }
+  }
+
+  get _netOn() { return this._netOk && !!this.ctx.session?.isOnline; }
+
+  _onRemoteBreaks(d) {
+    if (!d || d.e !== this._evKey || !Array.isArray(d.l)) return;
+    for (const raw of d.l) {
+      const p = this.props[raw | 0];
+      if (!p || p.broken || p.queued || !p.body) continue;
+      p.queued = true;
+      this.pendingBreaks.push({ p, car: null, impulse: 1e9, carBody: null, remote: true });
+      this.runStats.remoteBreaks++;
+    }
+  }
+
+  // -------------------------------------------------------------- runtime safety nets
+  /** Pre-step: awake props that interpenetrate another prop or a wall by > SEP_DEPTH are moved apart kinematically
+   *  (a few cm per step) and flagged for the post-step speed clamp. */
+  _separate() {
+    const ph = this.ctx.physics, world = ph.world, UD = ph.userData;
+    const sep = this._sepList; sep.length = 0;
+    for (let i = 0; i < this.active.length; i++) {
+      const p = this.active[i];
+      if (p.broken || !p.body || !p.collider) continue;
+      let best = 0, nx = 0, nz = 0, other = null;
+      try {
+        world.contactPairsWith(p.collider, (c2) => {
+          const u = UD.get(c2.handle);
+          if (!u || (u.kind !== 'static' && u.kind !== 'prop')) return;
+          world.contactPair(p.collider, c2, (m, flipped) => {
+            const n = m.numContacts(); if (!n) return;
+            let d = 0; for (let k = 0; k < n; k++) { const cd = m.contactDist(k); if (-cd > d) d = -cd; }
+            if (d <= best) return;
+            const nn = m.normal(), s = flipped ? -1 : 1;     // world normal from p toward the other collider
+            if (Math.abs(nn.y) > 0.7) return;                // ground / stacked contacts: Rapier handles those fine
+            const hl = Math.hypot(nn.x, nn.z) || 1;
+            best = d; nx = nn.x * s / hl; nz = nn.z * s / hl; other = u.kind === 'prop' ? u.ref : null;
+          });
+        });
+      } catch { continue; }
+      if (best <= SEP_DEPTH) continue;
+      // static: p moves; prop vs prop: same class -> half each, else the light one moves
+      let mp = 1, mo = 0;
+      if (other && other.body && !other.broken) {
+        if (p.light === other.light) { mp = 0.5; mo = 0.5; } else if (p.light) { mp = 1; mo = 0; } else { mp = 0; mo = 1; }
+      }
+      const step = Math.min(SEP_STEP, best);
+      try {
+        if (mp) { const t = p.body.translation(); p.body.setTranslation({ x: t.x - nx * step * mp, y: t.y, z: t.z - nz * step * mp }, true); sep.push(p); }
+        if (mo) { const o = other.body.translation(); other.body.setTranslation({ x: o.x + nx * step * mo, y: o.y, z: o.z + nz * step * mo }, true); if (!other.awake) this._activate(other); sep.push(other); }
+      } catch { continue; }
+      this.runStats.separations++;
+    }
+  }
+
+  /** Post-step: props that were deep in something must not be launched by the solver's depenetration. */
+  _postStep() {
+    const sep = this._sepList;
+    for (let i = 0; i < sep.length; i++) {
+      const p = sep[i];
+      if (p.broken || !p.body) continue;
+      if (this.time - p.lastHit < 0.3 || this.time - (p.blastT ?? -9) < 0.4) continue; // a real smack / blast: keep it
+      try {
+        const v = p.body.linvel(), s = Math.hypot(v.x, v.y, v.z);
+        if (s > SEP_VMAX) { const k = SEP_VMAX / s; p.body.setLinvel({ x: v.x * k, y: v.y * k, z: v.z * k }, true); const w = p.body.angvel(); p.body.setAngvel({ x: w.x * 0.5, y: w.y * 0.5, z: w.z * 0.5 }, true); this.runStats.clamps++; }
+      } catch {}
+    }
+    sep.length = 0;
+  }
+
+  /** Make light prop p transparent to cars for `secs` (still collides with the world, props and ragdolls). */
+  _ghost(p, secs) {
+    if (!p.collider || p.broken) return;
+    const until = this.time + secs;
+    if (p.ghost) { const g = this._ghosts.find((x) => x.p === p); if (g) g.until = Math.max(g.until, until); return; }
+    try { p.collider.setCollisionGroups(GHOST_GROUPS); } catch { return; }
+    p.ghost = true;
+    this._ghosts.push({ p, until });
+    this.runStats.ghosted++;
+  }
+
+  /** Light props can't push a car (dominance), but the car's CCD still clamps its motion against them: a car wedged
+   *  on light props (e.g. squeezed against a wall or each other) crawls at a fraction of its speed = "stuck". Detect
+   *  that per local car and make the props involved car-transparent for a moment (they get the car's speed + a hop). */
+  _unpinCars() {
+    const m = this.ctx.game?.mode;
+    const cars = m && m.ctx === this.ctx ? m.cars : null;
+    // restore ghosts
+    for (let i = this._ghosts.length - 1; i >= 0; i--) {
+      const g = this._ghosts[i];
+      if (this.time < g.until) continue;
+      if (g.p.collider && !g.p.broken) { try { g.p.collider.setCollisionGroups(DEFAULT_GROUPS.prop); } catch {} }
+      g.p.ghost = false;
+      this._ghosts.splice(i, 1);
+    }
+    if (!cars) return;
+    const dt = 1 / 60;
+    for (const car of cars.values()) {
+      if (!car || !car.isLocal || !car.body) continue;
+      let tr = this._carTrack.get(car);
+      let t; try { t = car.body.translation(); } catch { continue; }
+      if (!tr) { tr = { x: t.x, y: t.y, z: t.z, stall: 0 }; this._carTrack.set(car, tr); continue; }
+      const moved = Math.hypot(t.x - tr.x, t.y - tr.y, t.z - tr.z);
+      tr.x = t.x; tr.y = t.y; tr.z = t.z;
+      const v = car.velocity, sp = v ? Math.hypot(v.x, v.y, v.z) : 0;
+      const stalled = !(sp < 8 || moved > 0.45 * sp * dt || moved > 3);
+      // stall bookkeeping (any cause) for the runtime log: how long cars crawl with a high velocity reading
+      if (stalled) tr.run = (tr.run || 0) + 1;
+      else if (tr.run) { if (tr.run >= 3) { this.runStats.stallRuns = (this.runStats.stallRuns || 0) + 1; this.runStats.stallSteps = (this.runStats.stallSteps || 0) + tr.run; this.runStats.stallMax = Math.max(this.runStats.stallMax || 0, tr.run); } tr.run = 0; }
+      if (!stalled) { tr.stall = 0; continue; }
+      // which light props touch this car? (inside its body box grown by the prop radius; a car that hit a wall next
+      // to a row of cones must not send the cones flying)
+      const near = this._near || (this._near = []); near.length = 0;
+      const d = car.spec?.dims || {}, hw = (d.width || 1.9) / 2, hl = (d.length || 4.4) / 2;
+      let r; try { r = car.body.rotation(); } catch { continue; }
+      _q.set(r.x, r.y, r.z, r.w).invert();
+      for (let i = 0; i < this.active.length; i++) {
+        const p = this.active[i];
+        if (!p.light || p.broken || !p.body || p.ghost) continue;
+        const q = p.body.translation();
+        if ((q.x - t.x) ** 2 + (q.z - t.z) ** 2 > 16) continue;
+        _v.set(q.x - t.x, q.y - t.y, q.z - t.z).applyQuaternion(_q);
+        const pr = p.r + 0.25;
+        if (Math.abs(_v.x) < hw + pr && Math.abs(_v.z) < hl + pr && _v.y > -1.5 && _v.y < 2.5) near.push(p);
+      }
+      if (!near.length) { tr.stall = 0; continue; }
+      if (++tr.stall < 2) continue;
+      tr.stall = 0;
+      this.runStats.stalls++;
+      if (UNPIN_OFF) continue; // A/B
+      for (const p of near) {
+        try {
+          this._ghost(p, 0.6);
+          p.body.setLinvel({ x: v.x * 1.05, y: Math.max(0, v.y) + 3.5, z: v.z * 1.05 }, true);
+        } catch {}
+      }
+      if (cliArgs().propScan === 'v') {
+        // what is the car actually touching? (diagnostics: light props vs static/heavy)
+        const touch = [];
+        try {
+          const ph = this.ctx.physics, n = car.body.numColliders();
+          for (let k = 0; k < n; k++) ph.world.contactPairsWith(car.body.collider(k), (c2) => { const u = ph.userData.get(c2.handle); touch.push(u ? (u.kind === 'prop' ? (u.ref?.light ? 'L:' : 'H:') + u.ref?.kind : u.kind) : '?'); });
+        } catch {}
+        console.log(`[props] unpinned ${car.name || car.id} at ${(sp * 3.6).toFixed(0)} km/h (moved ${(moved / dt).toFixed(1)} m/s): ${near.length} light prop(s) ${near.map((p) => p.kind).join(',')} made car-transparent; touching [${touch.join(',')}]`);
+      }
+    }
   }
 
   _createBody(p) {
@@ -324,13 +729,22 @@ export class PropSystem {
     if (p.light && !p.popped && p.body) {
       const cv = car.velocity, sp = cv ? Math.hypot(cv.x, cv.z) : 0;
       if (sp > 4) {
-        p.popped = true;
+        p.popped = true; p.poppedT = this.time;
         // the solver may spread a dominance contact over several steps (nose rides over it): rate the first smack by
         // what a solid hit at this speed delivers (m·Δv), so light props still break reliably (score / nitro / debris)
         impulse = Math.max(impulse, p.type.mass * sp * 0.6);
         const m = p.type.mass, k = Math.min(1, sp / 30);
         try {
-          p.body.applyImpulse({ x: cv.x * 0.12 * m, y: (1.5 + sp * 0.16) * m * (p.type.tall ? 0.5 : 1), z: cv.z * 0.12 * m }, true);
+          if (sp > 8 && !UNPIN_OFF) {
+            // FIX-NORESPAWN: kick it clear of the car (faster than the car, away from its centre line, up). Left in the
+            // car's path, the car's CCD clamps its motion against the prop every step = car crawls "stuck" on a cone
+            // (measured: up to 11 s). Car-transparent for a moment so the first steps can't clamp either.
+            const t = p.body.translation(), cp = car.position;
+            let ox = t.x - cp.x, oz = t.z - cp.z; const ol = Math.hypot(ox, oz) || 1; ox /= ol; oz /= ol;
+            const up = (1.5 + sp * 0.12) * (p.type.tall ? 0.5 : 1);
+            p.body.setLinvel({ x: cv.x * 1.1 + ox * sp * 0.3, y: Math.max(0, cv.y) + up, z: cv.z * 1.1 + oz * sp * 0.3 }, true);
+            this._ghost(p, 0.25);
+          } else p.body.applyImpulse({ x: cv.x * 0.12 * m, y: (1.5 + sp * 0.16) * m * (p.type.tall ? 0.5 : 1), z: cv.z * 0.12 * m }, true);
           const I = m * (p.type.tall ? 2 : 0.3) * k;
           p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * I * 6, y: (Math.random() - 0.5) * I * 3, z: (Math.random() - 0.5) * I * 6 }, true);
         } catch { /* body gone */ }
@@ -380,6 +794,7 @@ export class PropSystem {
           continue;
         }
         this._activate(p);
+        p.blastT = this.time;
         const m = p.body.mass();
         // spectacle: sqrt falloff keeps mid-range props flying, strong upward kick so the blast reads as a dome of junk
         const k = F * 1.35 * Math.sqrt(fall) * m;
@@ -402,9 +817,11 @@ export class PropSystem {
     let vx = lv.x, vy = lv.y, vz = lv.z;
     if (job.carBody) { try { const cv = job.carBody.linvel(); vx = vx * 0.3 + cv.x * 0.8; vy = Math.max(vy, 0) + 2.5; vz = vz * 0.3 + cv.z * 0.8; } catch { /* body gone */ } }
     p.broken = true;
+    if (!job.remote && p.gi !== undefined) this._outBreaks.push(p.gi); // smashed here -> smashed on every peer
     this.colliderToProp.delete(p.collider.handle);
     physics.removeBody(body);
     p.body = null;
+    if (p.ghost) { p.ghost = false; const gi = this._ghosts.findIndex((g) => g.p === p); if (gi >= 0) this._ghosts.splice(gi, 1); }
     const e = this.byType.get(p.kind);
     e.mesh.setMatrixAt(p.index, _zero);
     e.mesh.instanceMatrix.needsUpdate = true;
@@ -443,6 +860,7 @@ export class PropSystem {
 
   fixedUpdate(dt) {
     this.time += dt;
+    this._stepN = (this._stepN || 0) + 1;
     try {
       if (this.pendingBreaks.length) {
         const jobs = this.pendingBreaks; this.pendingBreaks = [];
@@ -455,6 +873,19 @@ export class PropSystem {
         }
       }
     } catch (e) { console.error('[props] fixedUpdate failed', e); }
+    // a light prop smacked once must be smackable again (another car, or the same one later): Car.js only calls carHit
+    // for !popped props, and a knocked cone left lying in the road otherwise CCD-stalls every car that runs into it
+    for (let i = 0; i < this.active.length; i++) { const p = this.active[i]; if (p.popped && this.time - (p.poppedT ?? 0) > 0.5) p.popped = false; }
+    try { if (this.active.length) this._separate(); } catch (e) { console.error('[props] separate failed', e); }
+    try { this._unpinCars(); } catch (e) { console.error('[props] unpin failed', e); }
+    if (this._outBreaks.length) {
+      const l = this._outBreaks; this._outBreaks = [];
+      if (this._netOn) { try { this.ctx.replicator.sendEvent('prop:brk', { e: this._evKey, l }); this.runStats.sentBreaks += l.length; } catch (e) { console.error('[props] send breaks', e); } }
+    }
+    if ((cliArgs().propScan || cliArgs().stats) && this._stepN % 1800 === 0) {
+      const R = this.runStats;
+      console.log(`[props] runtime: broken=${this.props.reduce((a, p) => a + (p.broken ? 1 : 0), 0)} active=${this.active.length} separations=${R.separations} speedClamps=${R.clamps} carStalls=${R.stalls} ghosted=${R.ghosted} crawlRuns=${R.stallRuns || 0} crawlSteps=${R.stallSteps || 0} crawlMax=${R.stallMax || 0} sentBreaks=${R.sentBreaks} remoteBreaks=${R.remoteBreaks}`);
+    }
   }
 
   update(dt, camera) {
@@ -485,7 +916,7 @@ export class PropSystem {
         const e = this.byType.get(p.kind);
         e.mesh.setMatrixAt(p.index, _m);
         e.dirty = true;
-        if (body.isSleeping()) { p.awake = false; this.active.splice(i, 1); }
+        if (body.isSleeping()) { p.awake = false; p.popped = false; this.active.splice(i, 1); }
       }
       for (const e of this.byType.values()) if (e.dirty) { e.mesh.instanceMatrix.needsUpdate = true; e.dirty = false; }
     } catch (err) { console.error('[props] update failed', err); }
@@ -512,6 +943,8 @@ export class PropSystem {
   dispose() {
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs = [];
+    try { const ps = this.ctx.debris?.postStep; const i = ps ? ps.indexOf(this._post) : -1; if (i >= 0) ps.splice(i, 1); } catch {}
+    this._ghosts.length = 0; this._carTrack.clear(); this._sepList.length = 0; this._outBreaks.length = 0;
     const physics = this.ctx.physics;
     for (const p of this.props) if (p.body) { physics.removeBody(p.body); p.body = null; }
     for (const e of this.byType.values()) { e.mesh.parent?.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.dispose?.(); }
