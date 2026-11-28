@@ -321,6 +321,7 @@ export const CSS = `
 /* ---------- pause / overlay ---------- */
 .wk-dim { position:absolute; inset:0; background: linear-gradient(110deg, rgba(255,47,160,.16), rgba(25,211,255,.12)); backdrop-filter: saturate(1.25) blur(1.5px); pointer-events:auto; }
 .wk-pause { position:absolute; left: 50%; top: 50%; width: 30rem; margin-left:-15rem; margin-top:-14rem; animation: wkDrop .25s cubic-bezier(.2,1.3,.4,1) both; }
+.wk-pause .wk-tag { text-wrap: balance; line-height: 1.35; max-width: 100%; }
 
 /* ---------- HUD ---------- */
 .wk-hud { position:absolute; inset:0; pointer-events:none; }

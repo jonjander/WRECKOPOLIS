@@ -392,7 +392,7 @@ export class MultiplayerScreen extends Screen {
     this.menu = new Menu(ui, [
       { label: 'HOST GAME', cls: 'go big', action: () => this.host() },
       { label: 'REJOIN LAST GAME', hidden: () => !settings.lastRoom || settings.lastRoom === '*', sub: () => String(settings.lastRoom || '').toUpperCase(), action: () => this.join(settings.lastRoom) },
-      { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${String(r.hostName || 'ROOM').toUpperCase()} ${r.players ?? '?'}/${r.maxPlayers ?? 20}` })) : [{ value: -1, label: 'SEARCHING…' }]),
+      { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${r.players ?? '?'}/${r.maxPlayers ?? 20} · ${String(r.hostName || 'ROOM').toUpperCase()}` })) /* count first: a long host name gets the ellipsis, not the count */ : [{ value: -1, label: 'SEARCHING…' }]),
         get: () => (this.rooms.length ? Math.min(this.roomSel ?? 0, this.rooms.length - 1) : -1), set: (v) => { this.roomSel = v; } },
       { label: 'JOIN LAN GAME', disabled: () => !this.rooms.length, action: () => { const r = this.rooms[this.roomSel ?? 0]; if (r) this.join(r.address || r.roomCode); } },
       { label: 'ROOM CODE', type: 'input', maxLength: 12, placeholder: 'ABCD12', get: () => this.code, set: (v) => { this.code = v.trim().toUpperCase(); }, submit: () => this.join(this.code) },
@@ -888,7 +888,8 @@ export class PauseScreen extends Screen {
       if (hs.laps > 0 && def.kind === 'race') bits.push(`LAP ${Math.max(1, Math.min(hs.laps, hs.lap || 1))}/${hs.laps}`);
       if (hs.position > 0 && hs.total > 0) bits.push(`${hs.position}${ordinal(hs.position)} OF ${hs.total}`);
       if (hs.stunt) bits.push(`ATTEMPT ${hs.stunt.attempt || 1}/${hs.stunt.attempts || 3}`);
-      info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase())).join(' · ');
+      // wrap only between the bits ("SURFSIDE BOARDWALK · LAP 3/12 · / 12TH OF 20"), never inside one ("12TH OF / 20")
+      info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase()).replace(/ /g, '&nbsp;')).join('&nbsp;· ');
     } catch {}
     u.innerHTML = `<div class="wk-h1" style="font-size:3rem;margin-bottom:.3rem">PAUSED</div>${info ? `<div class="wk-tag" style="background:var(--c);color:var(--ink);margin:.1rem 0 .5rem">${info}</div>` : ''}<div class="wk-hint" style="margin-bottom:1rem">${online ? 'THE RACE GOES ON WITHOUT YOU!' : pick(['TAKE A BREATH.', 'THE WALL WILL WAIT.', 'HYDRATE. THEN DESTROY.'])}</div>`;
     const cup = !online && (g.session?.state?.playlist?.length || 0) > 1;
