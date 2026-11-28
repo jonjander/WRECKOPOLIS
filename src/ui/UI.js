@@ -1,63 +1,270 @@
-// STUB (owned by UI agent): all DOM UI — menus, lobby, HUD, results, pause, toasts, THPS-style trick text.
+// All DOM UI (owned by UI agent): menus, lobby, HUD, results, pause, toasts, THPS-style trick text.
 //
 // Contract:
 //   const ui = new UI(game)                 renders into #ui-root (DOM overlay over the canvas)
-//   ui.show(screen, data)                   'main' | 'garage' | 'multiplayer' | 'lobby' | 'loading' | 'hud' | 'results' | 'pause' | 'options' | 'none'
+//   ui.show(screen, data)                   'main' | 'quickrace' | 'stunts' | 'garage' | 'multiplayer' | 'lobby' | 'loading' | 'hud' |
+//                                           'results' | 'podium' | 'pause' | 'options' | 'none'
 //   ui.screen                               current screen name
 //   ui.update(dt)                           per frame (HUD polls game.mode.getHudState(); menus poll input for navigation)
 //   ui.toast(text, {type:'info'|'warn'|'error'|'good', ms})
 //   ui.wantsGameInput                       false while a menu with navigation is open (Game then ignores drive input)
-// UI calls Game actions: game.quickRace(opts), game.startStunt(stuntId), game.hostGame(), game.joinGame(code),
-//   game.startTournament(), game.leaveSession(), game.setPaused(bool), game.quit(), game.applySettings()
-// UI listens to bus: 'session:changed', 'session:results', 'score:trick', 'ui:message', 'race:lap', 'race:finish', 'car:wrecked', 'audio:track' ...
-import { bus } from '../core/events.js';
+// UI calls Game actions: game.quickRace(opts), game.hostGame(), game.joinGame(code), game.startTournament(),
+//   game.leaveSession(), game.returnToMenu(), game.setPaused(bool), game.quit(), game.applySettings()
+// UI listens to bus: 'session:changed', 'session:leader-changed', 'score:trick', 'score:combo-end', 'ui:message', 'race:finish',
+//   'car:wrecked', 'audio:track', 'camera:mode'
+// Files: styles.js (CSS), menu.js (Menu component + DOM helpers), screens.js (menu screens), hud.js (HUD),
+//   garagePreview.js (3D turntable), fakeData.js (screenshot data), devscene.js (--dev=ui rich HUD test), data.js (copy/format)
+import { bus, Subscriptions } from '../core/events.js';
+import { injectStyles } from './styles.js';
+import { h } from './menu.js';
+import { Hud } from './hud.js';
+import { SCREENS } from './screens.js';
+import { TAGLINES, pick, ordinal, escapeHtml } from './data.js';
+import { args } from '../core/env.js';
+import { settings } from '../core/settings.js';
+import { runUiTest } from './uitest.js';
+
+const GAME_SCREENS = new Set(['hud', 'none']);
+const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
 
 export class UI {
   constructor(game) {
     this.game = game;
+    injectStyles();
     this.root = document.getElementById('ui-root');
+    // "pseudo-generated" look: every boot picks a panel palette + accent (the yellow/red highlight language stays fixed)
+    const PALETTES = [
+      { pa: '40,26,110', pb: '28,20,84', c: '#19d3ff' }, { pa: '14,58,128', pb: '10,34,88', c: '#9cf21a' },
+      { pa: '104,20,96', pb: '66,14,70', c: '#19d3ff' }, { pa: '26,40,150', pb: '18,24,100', c: '#ff8a1a' },
+      { pa: '12,84,104', pb: '10,52,74', c: '#ff2fa0' },
+    ];
+    const pal = PALETTES[Math.floor(Math.random() * PALETTES.length)];
+    this.root.style.setProperty('--pa', pal.pa); this.root.style.setProperty('--pb', pal.pb); this.root.style.setProperty('--c', pal.c);
     this.screen = 'none';
     this.wantsGameInput = true;
-    this.el = document.createElement('div');
-    this.el.style.cssText = 'position:absolute;inset:0;';
-    this.root.appendChild(this.el);
-    this.hud = document.createElement('div');
-    this.hud.style.cssText = 'position:absolute;right:30px;bottom:24px;font-size:42px;font-style:italic;text-shadow:3px 3px 0 #000;';
-    this.root.appendChild(this.hud);
-    this.center = document.createElement('div');
-    this.center.style.cssText = 'position:absolute;left:0;right:0;top:35%;text-align:center;font-size:90px;font-style:italic;color:#ffcc00;text-shadow:5px 5px 0 #c0102a;';
-    this.root.appendChild(this.center);
+    this.tagline = pick(TAGLINES);
+    this.cur = null;
+    this.lastQuick = null;
+    this.frame = 0;
+    this._shownFrame = -1;
+    this._focusMem = {};
+
+    // bright fallback backdrop for menus when no 3D scene is running (e.g. attract disabled/failed) — never a black screen
+    this.bgFill = h('div', 'wk-bgfill wk-hide', '<div class="sun"></div><div class="grid"></div>');
+    this.hud = new Hud(this);
+    this.screensLayer = h('div', 'wk-layer');
+    this.toastLayer = h('div', 'wk-toasts');
+    this.musicLayer = h('div', 'wk-layer');
+    this.fpsEl = h('div', 'wk-fps wk-hide');
+    this.root.append(this.bgFill, this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
+    this.toasts = [];
+
+    this._onResize = () => this._resize();
+    window.addEventListener('resize', this._onResize);
+    this._resize();
+    try { document.fonts?.load?.('20px Bungee'); document.fonts?.load?.('20px Teko'); document.fonts?.load?.('20px "Russo One"'); } catch {}
+
+    // give the camera rig access to the game (slow-mo, physics raycasts, session)
+    try { game.cameraRig?.attachGame?.(game); } catch (e) { console.error(e); }
+
+    const subs = this.subs = new Subscriptions();
+    subs.on('ui:message', (m = {}) => this._uiMessage(m));
+    subs.on('score:trick', (e = {}) => { if (this._isLocal(e.car)) this.hud.trick(e); });
+    subs.on('score:combo-end', (e = {}) => { if (this._isLocal(e.car)) this.hud.comboEnd(e); });
+    subs.on('race:finish', (e = {}) => {
+      if (!this._isLocal(e.car) || this.screen !== 'hud') return;
+      const pos = e.position || this.game.mode?.getHudState?.()?.position;
+      this.hud.message('FINISHED!', { style: 'good', sub: pos ? `${pos}${ordinal(pos)} PLACE` : '', ms: 3500 });
+      this.sfx('finish');
+    });
+    subs.on('car:damage', (e = {}) => { if (this.screen === 'hud' && e.car && this._isLocal(e.car) && e.amount > 0.03) this.hud.hurt(Math.min(1, e.amount * 4)); });
+    subs.on('audio:track', (e = {}) => this.musicToast(e.title));
+    subs.on('camera:mode', (e = {}) => { if (this.screen === 'hud' && e.name) this.hud.message(e.name, { style: 'small', ms: 900 }); });
+    subs.on('session:leader-changed', ({ leaderId } = {}) => {
+      if (!this.game.session?.isOnline) return;
+      const name = this.game.session?.state?.players?.[leaderId]?.name;
+      this.toast(leaderId === this.game.session?.localId ? 'You are the new room leader ♛' : `New room leader: ${name || leaderId}`, { type: 'good' });
+    });
+    subs.on('session:podium', (e = {}) => { if (this.screen !== 'podium') this.show('podium', { standings: e.standings, players: e.players, deadline: e.deadline }); });
+    subs.on('session:changed', ({ state } = {}) => {
+      if (state?.phase === 'podium' && (this.screen === 'results' || this.screen === 'hud')) this.show('podium', { standings: state.standings });
+    });
+    try { if (args().uiTest) runUiTest(this); } catch (e) { console.error(e); }
   }
 
+  get rem() { return this._rem || 16; }
+
+  _resize() {
+    const s = Math.min(window.innerHeight / 1080, window.innerWidth / 1920);
+    const rem = Math.max(8, Math.min(30, 16 * s));
+    this._rem = rem;
+    document.documentElement.style.fontSize = rem.toFixed(2) + 'px';
+    this.hud?.resize();
+  }
+
+  _isLocal(car) {
+    if (!car) return true;
+    const lc = this.game.mode?.localCar;
+    return lc ? car === lc || car.id === lc.id : false;
+  }
+
+  _uiMessage({ text, sub, style = 'small', ms } = {}) {
+    if (!text) return;
+    // Convention: SHOUTED (all-caps) callouts are gameplay -> big HUD text ('WRECKED!', 'LAP 2/3');
+    // sentence-case notices (joins/leaves/host changes from the session) -> toasts, so they never cover the action.
+    const shouted = String(text) === String(text).toUpperCase();
+    if (this.hud.visible && shouted) this.hud.message(text, { sub, style, ms: ms || 2000 });
+    else this.toast(sub ? `${text} — ${sub}` : text, { type: style === 'warn' ? 'warn' : style === 'good' ? 'good' : 'info', ms: ms || 3000 });
+  }
+
+  sfx(name) {
+    const map = { move: 'ui_move', select: 'ui_select', back: 'ui_back' };
+    try { this.game.audio?.play?.(map[name] || name); } catch {}
+  }
+
+  // ------------------------------------------------------------------ screens
   show(screen, data = {}) {
-    this.screen = screen;
-    this.el.innerHTML = '';
-    this.wantsGameInput = screen === 'hud' || screen === 'none';
-    if (screen === 'main') {
-      this.el.innerHTML = `<div class="interactive" style="position:absolute;left:80px;top:30%;">
-        <div style="font-size:84px;font-style:italic;color:#ffcc00;text-shadow:6px 6px 0 #c0102a">WRECKOPOLIS</div>
-        <div id="m-quick" style="font-size:36px;margin-top:30px;cursor:pointer">&gt; QUICK RACE (Enter)</div></div>`;
-      this.el.querySelector('#m-quick').onclick = () => this.game.quickRace();
-    } else if (screen === 'loading') {
-      this.el.innerHTML = `<div style="position:absolute;inset:0;background:#000;display:flex;align-items:center;justify-content:center;font-size:48px;font-style:italic;color:#ffcc00">LOADING ${data.name || ''}...</div>`;
-    } else if (screen === 'results') {
-      const rows = (data.results || []).sort((a, b) => a.rank - b.rank).map((r) => `<div>${r.rank}. ${this.game.session.state?.players[r.playerId]?.name || r.playerId} ${r.time ? r.time.toFixed(2) + 's' : ''}</div>`).join('');
-      this.el.innerHTML = `<div style="position:absolute;left:30%;top:20%;font-size:32px;background:rgba(0,0,0,.6);padding:30px"><div style="color:#ffcc00;font-size:48px">RESULTS</div>${rows}<div style="margin-top:20px">Enter = continue</div></div>`;
+    try { this._show(screen, data || {}); } catch (e) {
+      console.error('[ui] show failed', screen, e && e.stack || e);
+      this.toast(`UI error on ${screen}: ${e.message || e}`, { type: 'error' });
+      if (screen !== 'main' && screen !== 'hud') { try { this._show('main', {}); } catch {} }
     }
   }
 
-  toast(text, opts = {}) { console.log('[toast]', text); }
-
-  update(dt) {
+  _show(screen, data) {
     const g = this.game;
-    if (this.screen === 'main' && g.input.pressed('confirm')) g.quickRace();
-    if (this.screen === 'results' && g.input.pressed('confirm')) g.returnToMenu();
-    const hs = g.mode && this.screen === 'hud' ? g.mode.getHudState() : null;
-    if (hs) {
-      this.hud.style.display = '';
-      this.hud.innerHTML = `${Math.round(hs.speedKmh)} km/h<br>${hs.position ? `POS ${hs.position}/${hs.total} LAP ${hs.lap}/${hs.laps}` : ''}<br>NITRO ${Math.round(hs.nitro * 100)}% HP ${Math.round(hs.health * 100)}%`;
-      const cd = hs.countdown;
-      this.center.textContent = !hs.started && cd < 3.5 ? (cd > 0 ? Math.ceil(cd) : '') : (hs.started && g.mode.elapsed < 1 ? 'GO!' : '');
-    } else { this.hud.style.display = 'none'; this.center.textContent = ''; }
+    const prev = this.screen;
+    // leaving the pause flow -> unpause
+    if (g.paused && screen !== 'pause' && !(screen === 'options' && data.from === 'pause')) { try { g.setPaused(false); } catch {} }
+    if (screen === 'stunts') data = { ...data, kind: 'stunt' };
+    if (this.cur) {
+      const old = this.cur; this.cur = null;
+      if (old.menu && FOCUS_MEMORY.has(prev)) this._focusMem[prev] = old.menu.index;
+      try { old.dispose(); } catch (e) { console.error('[ui] screen dispose failed', e); }
+      old.el.classList.add('out');
+      setTimeout(() => old.el.remove(), 170);
+    }
+    this.screen = screen;
+    this.wantsGameInput = GAME_SCREENS.has(screen);
+    this._shownFrame = this.frame;
+    try { if (document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur(); } catch {}
+    const Cls = SCREENS[screen];
+    if (Cls) {
+      this.cur = new Cls(this, data);
+      const mem = this._focusMem[screen];
+      if (mem !== undefined && this.cur.menu && FOCUS_MEMORY.has(screen) && this.cur.menu._enabled(mem)) { this.cur.menu.index = mem; this.cur.menu.refresh(); }
+      this.screensLayer.appendChild(this.cur.el);
+    }
+    if (screen === 'pause') { try { g.setPaused(true); } catch {} }
+    const hudOn = screen === 'hud' || screen === 'pause' || (screen === 'options' && data.from === 'pause');
+    this.hud.setVisible(hudOn);
+    this.hud.el.classList.toggle('dim', screen !== 'hud');
+    if (screen === 'hud' && prev !== 'pause' && prev !== 'options') this.hud.clearTransient();
+    // director framing: keep the attract action clear of the left-side menu on the main screen
+    try { if (g.cameraRig) g.cameraRig.frameBias = screen === 'main' ? null : 0; } catch {}
+  }
+
+  startQuick(opts) {
+    this.lastQuick = { ...opts };
+    try { this.game.quickRace(opts); } catch (e) { console.error(e); this.toast('Could not start: ' + (e.message || e), { type: 'error' }); }
+  }
+
+  restart() {
+    const g = this.game;
+    g.setPaused(false);
+    let opts = this.lastQuick;
+    if (!opts) {
+      const def = g.session?.state?.event?.def || g.mode?.def;
+      if (def) {
+        const ai = Object.values(g.session?.state?.players || {}).filter((p) => p.isAI).length;
+        opts = { kind: def.kind, trackId: def.trackId, stuntId: def.stuntId, laps: def.laps, name: def.name, aiCount: ai };
+      }
+    }
+    if (opts) this.startQuick(opts); else g.returnToMenu();
+  }
+
+  resume() {
+    try { this.game.setPaused(false); } catch {}
+    this.sfx('back');
+    this.show('hud');
+  }
+
+  // ------------------------------------------------------------------ toasts
+  toast(text, { type = 'info', ms = 2800 } = {}) {
+    if (!text) return;
+    console.log('[toast]', text);
+    try {
+      const el = h('div', 'wk-toast ' + type, `<span>${escapeHtml(text)}</span>`);
+      this.toastLayer.appendChild(el);
+      const t = { el, until: performance.now() + ms };
+      this.toasts.push(t);
+      while (this.toasts.length > 5) { const o = this.toasts.shift(); o.el.remove(); }
+    } catch (e) { console.error(e); }
+  }
+
+  musicToast(title) {
+    if (!title) return;
+    try {
+      this._music?.remove();
+      const parts = String(title).split(/\s+[-–]\s+/);
+      const txt = parts.length > 1 ? `${parts[0]} – ${parts.slice(1).join(' - ')}` : String(title);
+      const el = h('div', 'wk-music', `<div class="n"><span>♪</span></div><div class="t"><span>${escapeHtml(txt)}</span></div>`);
+      this.musicLayer.appendChild(el);
+      this._music = el;
+      clearTimeout(this._musicT);
+      this._musicT = setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, 4800);
+    } catch (e) { console.error(e); }
+  }
+
+  // ------------------------------------------------------------------ per frame
+  update(dt) {
+    this.frame++;
+    const g = this.game;
+    try {
+      const fresh = this.frame === this._shownFrame + 1 || this.frame === this._shownFrame;
+      const scr = this.screen;
+      if (this.cur && !fresh) this.cur.update(dt);
+      if (this.screen === 'hud' && scr === 'hud' && !fresh) {
+        if (g.input.pressed('pause')) { this.sfx('select'); this.show('pause'); }
+        else {
+          const rig = g.cameraRig;
+          if (rig?.spectator) {
+            if (g.input.pressed('menuRight')) rig.spectateNext?.();
+            else if (g.input.pressed('menuLeft')) rig.spectatePrev?.();
+          }
+        }
+      }
+    } catch (e) {
+      if (!this._errOnce) { this._errOnce = true; console.error('[ui] update failed', e && e.stack || e); }
+    }
+    // HUD
+    if (this.hud.visible) {
+      let hs = null;
+      try { hs = g.mode?.getHudState?.() || null; } catch (e) { if (!this._hsErr) { this._hsErr = true; console.error('[ui] getHudState threw', e); } }
+      this.hud.update(dt, hs);
+    }
+    // fallback backdrop when there is no scene behind a menu
+    const needBg = !g.mode && !GAME_SCREENS.has(this.screen) && this.screen !== 'loading' && this.screen !== 'garage';
+    if (this.bgFill._on !== needBg) { this.bgFill._on = needBg; this.bgFill.classList.toggle('wk-hide', !needBg); }
+    // fps counter (any screen)
+    const showFps = !!settings.showFps;
+    if (this.fpsEl._on !== showFps) { this.fpsEl._on = showFps; this.fpsEl.classList.toggle('wk-hide', !showFps); }
+    if (showFps) { this._fpsAcc = (this._fpsAcc || 0) + dt; if (this._fpsAcc > 0.5) { this._fpsAcc = 0; this.fpsEl.textContent = Math.round(g.loop?.fps || 0) + ' FPS'; } }
+    // toast expiry
+    if (this.toasts.length) {
+      const now = performance.now();
+      for (let i = this.toasts.length - 1; i >= 0; i--) {
+        const t = this.toasts[i];
+        if (now > t.until && !t.out) { t.out = true; t.el.classList.add('out'); t.until = now + 220; }
+        else if (t.out && now > t.until) { t.el.remove(); this.toasts.splice(i, 1); }
+      }
+    }
+  }
+
+  dispose() {
+    this.subs.dispose();
+    window.removeEventListener('resize', this._onResize);
+    try { this.cur?.dispose(); } catch {}
+    this.root.innerHTML = '';
   }
 }
