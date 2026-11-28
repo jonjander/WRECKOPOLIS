@@ -40,7 +40,8 @@ npx electron . --quick=race --track=downtown --autodrive --crashTest --spikeProf
   - `--spikeFinish`: gl.finish timing.
   - `--traceSound=<name>`: who plays a sound.
   - `--audioBench`: Web Audio node costs.
-  - `--noPrewarm`, `--noPhysWarm`, `--maxSteps=N` for A/B tests.
+  - `--sleepStats`: awake debris / props every 2 s.
+  - `--noPrewarm` and `--noPhysWarm` for A/B tests.
 - Scripts (in `scratch/`, git-ignored):
   - `ab.sh`: interleaved base/new runs. `scratch/game_base.js` is the pre-fix systems plus the profiler, built by
     `scratch/buildbase.mjs` from `scratch/basesrc`.
@@ -49,9 +50,9 @@ npx electron . --quick=race --track=downtown --autodrive --crashTest --spikeProf
 ## Spike causes found (profiler evidence)
 | # | Cause | Evidence (base build) | Fix |
 |---|---|---|---|
-| 1 | **First-use shader compiles mid-race.** three.js compiles a program the first time a material is drawn, and `electron/main.cjs` disables Chromium's shader disk cache, so this happens every session. | `NEWPROG+1[MeshStandardMaterial@driverBody<driver<car:*]` 74–111 ms (first time a driver is seen); `[MeshStandardMaterial@static_hazard<track_downtown]` 62–113 ms (first time the camera looks at it, e.g. after a crash spins the car); `[ShaderMaterial@fx:nitro]` 18–28 ms on the first nitro; extra `MeshDepthMaterial` shadow variants; `fx:alpha` on the first smoke puff. The first frame after the loading screen compiled 31 programs: **1.1–2.0 s freeze** during the countdown. | `src/render/prewarm.js`, run by `Game.loadEvent` / `startAttract` before the HUD shows (see below). Now **0 programs compile after load** (`newProgFrames=0` in every run). |
+| 1 | **First-use shader compiles mid-race.** three.js compiles a program the first time a material is drawn, and `electron/main.cjs` disables Chromium's shader disk cache, so this happens every session. | `NEWPROG+1[MeshStandardMaterial@driverBody<driver<car:*]` 74–111 ms (first time a driver is seen); `[MeshStandardMaterial@static_hazard<track_downtown]` 62–113 ms (first time the camera looks at it, e.g. after a crash spins the car); `[ShaderMaterial@fx:nitro]` 18–28 ms on the first nitro; extra `MeshDepthMaterial` shadow variants; `fx:alpha` on the first smoke puff. The first frame after the loading screen compiled 31 programs: **1.1–2.4 s freeze** during the countdown. | `src/render/prewarm.js`, run by `Game.loadEvent` / `startAttract` before the HUD shows (see below). Now **0 programs compile after load** (`newProgFrames=0` in every run). |
 | 2 | **Texture / geometry uploads on first view.** A camera jump after a crash revealed new parts of the city. | `geo+102 tex+12` frames of 15–26 ms followed by 50–68 ms GPU stalls outside the tick (`outside=58`). | Same prewarm: textures are uploaded with `initTexture`, and one render with culling disabled uploads every geometry. |
-| 3 | **Chain reactions processed in ONE physics step.** A barrel row broke 15–25 props and set off 10–14 explosions in the same step. Each explosion fans out to props (scanning all ~1150 props with a WASM `translation()` call each), debris blast, 8 cars, blood crowd (ragdoll launches), FX and audio. | `props.break=20.1x24 ev:explosion=12.7x13` in one frame (work 44 ms), worst `props.break` frame 26–31 ms; then a 3–5-step catch-up spiral (each step 6–10 ms of Rapier with the fresh debris) gave 0.3 s of 45–60 ms frames. | `props.js`: a per-step break budget (7 units, explosive = 3) spreads a chain over about 0.1 s; never-moved props are skipped in the explosion scan without a WASM call. Worst `props.break` frame dropped from 26.1 to 10.6 ms and worst `ev:explosion` frame from 15.7 to 9.0 ms (same contended conditions). |
+| 3 | **Chain reactions processed in ONE physics step.** A barrel row broke 15–25 props and set off 10–14 explosions in the same step. Each explosion fans out to props (scanning all ~1150 props with a WASM `translation()` call each), debris blast, 8 cars, blood crowd (ragdoll launches), FX and audio. | `props.break=20.1x24 ev:explosion=12.7x13` in one frame (work 44 ms), worst `props.break` frame 26–31 ms; then a 3–5-step catch-up spiral (each step 6–10 ms of Rapier with the fresh debris) gave 0.3 s of 45–60 ms frames. | `props.js`: a per-step break budget (7 units, explosive = 3) spreads a chain over about 0.1 s; never-moved props are skipped in the explosion scan without a WASM call. In the interleaved A/B, the worst `props.break` frame went from 68.8 / 30.7 / 15.3 ms to 11.2 / 5.4 / 7.2 ms. |
 | 4 | **Audio node churn + live synthesis.** `audio.play()` creates gain + panner (+ biquad) + source nodes: about 0.17–0.2 ms per play, up to 25 plays in a chain frame. The SFX bank took **8–9.7 s** to render, so the first crashes of a quick race synthesised sounds live on the main thread. | `audio.play=80ms/477 calls`, worst frame 5.2 ms; `--audioBench`: gain 13 µs, panner 43 µs, biquad 35 µs, source 21 µs, connect 12 µs per call. | `Audio.js`: positional output chains are pooled and wired once (play() now only creates the buffer source); minor impact layers are capped at 8 per 50 ms; the bank renders crash sounds first with 3 offline renders in flight (bank ready in **~4.9 s** instead of 8.3 s). Per-play cost down to about 0.13 ms. |
 | 5 | **Ragdoll body-part bakes in the crash frame.** The first ejection or blast launch of each driver / crowd look bakes 11 geometries and uploads them. | `car.eject` 2.2–4.4 ms, `geo+8` in ejection frames. | Prewarm bakes and uploads the parts for every driver and every crowd look. Ragdoll physics creation itself remains (see Remaining). |
 | 6 | **First physics steps of a fresh world.** These ran in the first countdown frame: broadphase build plus about 120 clustered props waking and settling. | First frame `F.rapier=130–181ms x5`, then about 1 s of 25–45 ms frames. | `Game._warmPhysics`: up to 60 steps (350 ms cap) during loading, with car bodies disabled and contact events dropped; moved props are re-synced. First frame now `F.rapier=11ms x5`. |
@@ -100,7 +101,23 @@ On a quiet moment of the PC (single run, `scratch/pw2.txt`, same scenario), the 
 - new: the loading screen takes about 1 s longer (compile about 0.7 s, physics settle about 0.3 s). The first frame
   after it costs about 40 ms and the countdown runs with 11 ms of Rapier for 5 steps.
 
-MAXSTEPS_PLACEHOLDER
+**Rejected experiment: capping catch-up steps.** The idea was 2 steps per frame, carrying the backlog over, to break the
+catch-up spiral. Interleaved runs of the new build:
+- default 5 steps: p99 28.9 / 32.8 ms, 11 / 17 frames over 33 ms;
+- capped at 2: p99 34.6 / 36.4 ms, 29 / 39 frames over 33 ms.
+
+With the cap, the backlog keeps chaotic frames at 2 steps for longer, so it is worse. I removed it, and `loop.js` is
+untouched.
+
+**Deterministic chain reaction.** This is the densest downtown explosive cluster: `scratch/boom.sh`, i.e.
+`--dev=world --view=boom --boomTarget=densest`. Both builds give the same result: 48 props broken, 29 explosions, 419
+debris pieces. The dev scene skips the event-load prewarm, so both builds still compile the decal program at the first
+blast.
+- base: the chain frames after the first blast took 27.9 / 32.8 / 28.4 ms of work, with `props.break=18.7x11` and
+  `props.blast=7.0x8` in a single frame.
+- new: over 2 runs, one frame over 25 ms after the first blast: 32.9 ms, a 2-step catch-up frame with 13 ms of Rapier
+  and 6 budgeted breaks. In the other run, no frame was over 25 ms. The worst `props.blast` frame went from 5.0–7.0 ms
+  to 2.0 ms, and the worst `ev:explosion` frame from 7.1–9.0 ms to 4.5–6.2 ms.
 
 ## What changed (files)
 In scope:
@@ -114,13 +131,11 @@ In scope:
 - `src/cars/CarModel.js`: `prewarmCarMaterials()` returns the cracked-windshield material.
 - `src/audio/Audio.js`: pooled output chains, the minor-sound window cap, and the parallel, priority-ordered SFX bank.
   `--dev=audio --audioLeak` still ends with 0 one-shots and 0 busy voices.
-- `src/game/Game.js` (instrumentation/prewarm):
+- `src/game/Game.js` (instrumentation/prewarm only):
   - `_prewarm` (zero-dt warm-up update so lazily built systems such as the blood crowd are in the scene, FX/car/character
-    extras, `prewarmScene`) and `_warmPhysics`.
+    extras, `prewarmScene`) and `_warmPhysics`, called from `loadEvent` and `startAttract` behind the loading screen.
   - Hooks for `--spikeProf` / `--crashTest`.
-  - The interpolation alpha is clamped to 1 (needed only with `--maxSteps`).
-- `src/game/spikeprof.js` (new): the profiler and scenario. `src/game/debug.js`: flag docs only.
-- `src/core/loop.js`: the **opt-in** `--maxSteps=N` experiment. The default is unchanged (5).
+- `src/game/spikeprof.js` (new): the profiler and scenario. `src/game/debug.js`: two lines of flag docs.
 
 Outside my scope (surgical, please review when merging):
 - **`src/world/props.js`** (no-respawn agent's file):
@@ -136,8 +151,13 @@ over 25 ms fall into three groups:
 1. **Rapier with a full debris pool.** With 300–430 live debris pieces and about 450 awake bodies, a step costs 3–4 ms
    on a quiet machine and 6–8 ms when contended. A frame that has to catch up 2 steps then costs 12–16 ms of physics.
    Rapier cost per step by live debris (quiet run): 0–99: 1.7 ms, 200–299: 2.7 ms, 400+: 3.3 ms.
-   - **Request, WORLD (debris.js):** see the debris-sleep note below.
-   - Option: fewer pieces per break on `high` (14). I did not do this because it is a visual change.
+   - Debris does fall asleep. With `--sleepStats`, at most 15 pieces are "slow but awake", so forcing sleep would not help.
+     Pieces stay awake 4–6 s after a chain because every explosion of the chain re-kicks all debris within 12 m
+     (`debris.blast`).
+   - **Request, WORLD (debris.js / props.js):** options, all visual trade-offs I did not make on my own:
+     - kick debris only once per chain (for example, skip `debris.blast` for pieces kicked less than 0.3 s ago);
+     - 10 instead of 14 pieces per break on `high`;
+     - debris lifetime 6–9 s instead of 8–12 s.
 2. **Render JS 12–28 ms in some frames** while the GPU was shared with the owner's game. The normal cost is 4–5 ms. These
    frames show no new programs and no uploads; LoAF reports them as `block≈0` with long `render` time, i.e. waiting on the
    GPU/compositor, not on script.
@@ -147,10 +167,21 @@ over 25 ms fall into three groups:
    - **Request, BLOOD:** queue walker launches over steps (for example 2 per step) or pool them.
    - **Request, CARS/ragdoll:** a small Ragdoll pool (pre-created, disabled bodies) would make ejections free.
 - **UI:** each `score:trick` rebuilds the trick HUD with `innerHTML`: 0.4 ms average, 3–5 ms worst (`h:score:trick@ui/UI`).
-- **LEAD:** `--maxSteps=2` (see Before/after) keeps a slow frame from turning into a catch-up spiral. It is opt-in
-  because it changes loop semantics (the simulation briefly runs fast-forward instead of in one burst).
 - **LEAD:** `disable-gpu-shader-disk-cache` in `electron/main.cjs` makes every launch recompile every program. That now
   happens during loading, but re-enabling the cache for the main instance (per-instance `disk-cache-dir` already exists)
   would shorten event loads by about 0.7 s.
-- The start of an event still has a few 30–60 ms frames during the countdown while props settle and the sky/shadow passes
-  warm up. Cars are held on the grid at that point.
+- The start of an event still has a few 30–60 ms frames during the countdown. Props keep settling there when the physics
+  warm-up hits its 350 ms cap (one cup race: 38 steps, 121 bodies still awake), and one more `MeshDepthMaterial` shadow
+  variant compiles on the first frame. Cars are held on the grid at that point.
+- **MODES (stunts):** `longjump` creates an instanced `MeshBasicMaterial` mesh about 11 s into the event, which compiles
+  one program (a 15 ms frame). Creating it at load would let prewarm cover it.
+
+## Other checks
+- `--quick=cup --events=3 --eventSecs=8 --autoflow`: race, then derby, then stunt, podium, and back to the menu with
+  attract mode. Prewarm runs for every load, with no errors.
+- `--quick=derby --crashTest`: p99 24 ms, 0 programs after load.
+  - The only frames over 50 ms were the `--shots` screenshot captures (`R.shot`).
+  - Screenshots show a bright arena with a burning wreck, dust and debris.
+- Race explosion screenshots (`scratch/shots/new_7.0.png`, `new_7.4.png`) show the fireball, smoke, sparks, shockwave
+  dust and flying debris, unchanged. FX code was not touched apart from the prewarm hook.
+- `--dev=audio --audioLeak`: after 30 load/unload cycles, 0 one-shots and 0 busy voices.
