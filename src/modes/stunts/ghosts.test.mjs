@@ -132,11 +132,14 @@ const ok = (c, msg) => { if (c) passes++; else { fails++; console.log('FAIL ' + 
     clock += 100; send(3100, 0, 0, 2);
     ok(tr.attempt === 2 && tr.buf.length === 1, 'new attempt resets the timeline');
     send(2900, 58, 20, 1);
-    ok(tr.buf.length === 1, 'late packet of the previous attempt dropped');
+    ok(tr.buf.length === 1 && tr.attempt === 2, 'late packet of the previous attempt dropped');
     // ragdoll samples
     for (let i = 0; i < 10; i++) { clock += 100; send(3200 + i * 100, i, 10, 2, true); }
     G._sample(tr, clock);
     ok(tr.hasRag && tr.rp.y === 5, 'ragdoll pose sampled');
+    // the sender restarted (attempt counter back to 1 for > 1.5 s): the ghost follows instead of ignoring it forever
+    for (let i = 0; i < 25; i++) { clock += 100; send(100 + i * 100, i, 10, 1); }
+    ok(tr.attempt === 1 && tr.buf.length > 3, 'sender restart (lower attempt for 1.5 s) is followed');
     G.dispose();
   }
 }

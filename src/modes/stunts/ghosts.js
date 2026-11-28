@@ -146,8 +146,13 @@ export class StuntGhosts {
     const tr = this._track(from);
     if (!tr) return;
     const arr = this._now();
-    // late packet from the previous attempt (unreliable channel: reordering) -> drop; a newer attempt -> new timeline
-    if (pose.attempt < tr.attempt && tr.attempt - pose.attempt < 128) return;
+    // late packet from the previous attempt (unreliable channel: reordering) -> drop; a newer attempt -> new timeline.
+    // Only lower attempts for 1.5 s = the sender restarted its event (rejoin): follow it.
+    if (pose.attempt < tr.attempt) {
+      if (!tr.lowAt) tr.lowAt = arr;
+      if (arr - tr.lowAt < 1500) return;
+    }
+    tr.lowAt = 0;
     if (pose.attempt !== tr.attempt) { tr.attempt = pose.attempt; this._clear(tr); }
     const tl = timelineArrive(tr.tl, pose.t, arr);
     // the sender's rate hint: a slower rate (ragdoll phase in a big room) must widen the buffer at once, not after ~1 s
@@ -182,7 +187,7 @@ export class StuntGhosts {
     const p = this.ctx.session?.state?.players?.[id] || null;
     tr = {
       id, name: String(p?.name || 'Player').slice(0, 16), color: p?.color || '#ffffff', carId: p?.carId || 'brute',
-      tl: makeTimeline(), buf: [], free: [], attempt: 0, lastArr: 0, firstArr: 0, rx: 0, rxBytes: 0, rxWin: 0,
+      tl: makeTimeline(), buf: [], free: [], attempt: 0, lowAt: 0, lastArr: 0, firstArr: 0, rx: 0, rxBytes: 0, rxWin: 0,
       alpha: 0, dist: 1e9, shown: false, phase: 0, hasRag: false, seated: true,
       cp: new THREE.Vector3(), cq: new THREE.Quaternion(), cv: new THREE.Vector3(),
       rp: new THREE.Vector3(), rv: new THREE.Vector3(), rq: new Float64Array(RAG_N * 4),
@@ -190,9 +195,10 @@ export class StuntGhosts {
       vis: null, refreshAt: 0,
     };
     for (let i = 0; i < BUF; i++) tr.free.push({ tl: 0, pose: makePose() });
+    const t0 = performance.now();
     try { tr.vis = this._makeVisual(tr); } catch (e) { this._err('visual', e); }
     this.tracks.set(id, tr);
-    console.log(`[ghost] track ${tr.name} (${id}) car=${tr.carId} color=${tr.color}`);
+    console.log(`[ghost] track ${tr.name} (${id}) car=${tr.carId} color=${tr.color} built in ${(performance.now() - t0).toFixed(1)} ms`);
     return tr;
   }
 
@@ -242,7 +248,8 @@ export class StuntGhosts {
     scene.add(group);
     // ragdoll: the real character parts (shared cached geometries) with one translucent material per ghost
     const ragMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.02, flatShading: true, transparent: true, opacity: RAG_OPACITY, emissive: col, emissiveIntensity: 0.12 });
-    const { parts } = createCharacterParts({ shirtColor: tr.color, variant: pickVariant(tr.id) });
+    // same face / hair as the remote's real driver (CarModel seeds it from 'carId|color|'), shirt in the player's colour
+    const { parts } = createCharacterParts({ shirtColor: tr.color, variant: pickVariant(`${tr.carId}|${tr.color}|`) });
     const rag = new THREE.Group(); rag.name = 'ghostRag:' + tr.id; rag.visible = false;
     const meshes = [];
     for (let k = 0; k < RAG_N; k++) { const mesh = parts[RAG_PARTS[k][0]]; mesh.material = ragMat; mesh.castShadow = false; mesh.renderOrder = 3; rag.add(mesh); meshes.push(mesh); }
