@@ -347,10 +347,26 @@ function partGeometry(builder, v, shirtHex) {
   return g;
 }
 
+const _hexCache = new Map();
+function shirtHexOf(shirtColor) {
+  let h = _hexCache.get(shirtColor);
+  if (h === undefined) { h = '#' + new THREE.Color(shirtColor).getHexString(); if (_hexCache.size < 512) _hexCache.set(shirtColor, h); }
+  return h;
+}
+
+/** FIX-HITCH2 (ragdoll pool): give existing part meshes (from createCharacterParts) another character's look in place:
+ *  only the shared baked geometries are swapped, no new Mesh/Object3D. */
+export function retargetCharacterParts(parts, { shirtColor = '#3355aa', variant = 0 } = {}) {
+  const v = normVariant(variant);
+  const shirtHex = shirtHexOf(shirtColor);
+  for (const name of PART_NAMES) { const m = parts[name]; if (m) { m.geometry = partGeometry(PART_BUILDER[name], v, shirtHex); m.castShadow = true; m.visible = true; } }
+  return parts;
+}
+
 /** All body parts for one character (see header for origin conventions). Each part is a single Mesh. */
 export function createCharacterParts({ shirtColor = '#3355aa', variant = 0 } = {}) {
   const v = normVariant(variant);
-  const shirtHex = '#' + new THREE.Color(shirtColor).getHexString();
+  const shirtHex = shirtHexOf(shirtColor);
   const parts = {};
   for (const name of PART_NAMES) {
     const m = new THREE.Mesh(partGeometry(PART_BUILDER[name], v, shirtHex), characterMaterial());

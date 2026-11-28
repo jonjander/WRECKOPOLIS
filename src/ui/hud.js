@@ -177,7 +177,7 @@ export class Hud {
   }
 
   /** Long combos stay readable: consecutive repeats collapse to "NAME ×3", only the last 5 groups are shown. */
-  _trickHtml(names, newLast) {
+  _trickGroups(names) {
     const groups = [];
     for (const n of names) { const nm = String(n || '').trim(); if (!nm) continue; const g = groups[groups.length - 1]; if (g && g.name === nm) g.n++; else groups.push({ name: nm, n: 1 }); }
     // newest groups first, within ~2 lines of text (so the latest trick is never the one clipped away)
@@ -188,9 +188,57 @@ export class Hud {
       if (shown.length && chars + len > 72) break;
       chars += len; shown.unshift(groups[i]);
     }
+    return { shown, more: groups.length > shown.length };
+  }
+
+  _trickHtml(names, newLast) {
+    const { shown, more } = this._trickGroups(names);
     const last = shown.length - 1;
     const parts = shown.map((g, i) => `<span class="${i === last && newLast ? 'new' : ''}">${escapeHtml(g.name)}${g.n > 1 ? ` <em>×${g.n}</em>` : ''}</span>`);
-    return (groups.length > shown.length ? '<span class="more">…</span> + ' : '') + parts.join(' + ');
+    return (more ? '<span class="more">…</span> + ' : '') + parts.join(' + ');
+  }
+
+  /** FIX-HITCH2: same DOM as _trickHtml, built from re-used span / text nodes (no HTML parsing per trick). Re-inserting
+   *  the spans restarts their slide-in animation exactly like the old innerHTML rebuild did. */
+  _setTrickNames(names, newLast) {
+    const { shown, more } = this._trickGroups(names);
+    const P = this._trP || (this._trP = { spans: [], seps: [], more: null });
+    if (!P.more) { P.more = document.createElement('span'); P.more.className = 'more'; P.more.textContent = '…'; }
+    const nodes = this._trNodes || (this._trNodes = []);
+    nodes.length = 0;
+    let si = 0;
+    const sep = () => { let t = P.seps[si]; if (!t) { t = P.seps[si] = document.createTextNode(' + '); } si++; return t; };
+    if (more) { nodes.push(P.more, sep()); }
+    for (let i = 0; i < shown.length; i++) {
+      if (i) nodes.push(sep());
+      let s = P.spans[i];
+      if (!s) {
+        s = P.spans[i] = { el: document.createElement('span'), txt: document.createTextNode(''), gap: document.createTextNode(' '), em: document.createElement('em') };
+        s.el.appendChild(s.txt);
+      }
+      const g = shown[i];
+      if (s.txt.data !== g.name) s.txt.data = g.name;
+      const cls = i === shown.length - 1 && newLast ? 'new' : '';
+      if (s.el.className !== cls) s.el.className = cls;
+      if (g.n > 1) { const t = '×' + g.n; if (s.em.textContent !== t) s.em.textContent = t; if (s.em.parentNode !== s.el) s.el.append(s.gap, s.em); }
+      else if (s.em.parentNode === s.el) { s.gap.remove(); s.em.remove(); }
+      nodes.push(s.el);
+    }
+    this.trNames.replaceChildren(...nodes);
+    this.trNames._h = null; // (setHtml cache no longer matches the DOM)
+  }
+
+  /** "<sum><em>× mult</em>" without innerHTML (text nodes re-used). */
+  _setTrickPts(sum, mult) {
+    let P = this._ptsN;
+    if (!P) {
+      P = this._ptsN = { num: document.createTextNode(''), em: document.createElement('em') };
+      P.emTxt = document.createTextNode(''); P.em.appendChild(P.emTxt);
+    }
+    if (P.num.parentNode !== this.trPts || P.em.parentNode !== this.trPts) { this.trPts.replaceChildren(P.num, P.em); this.trPts._h = null; }
+    const a = fmtNum(sum), b = '× ' + mult;
+    if (P.num.data !== a) P.num.data = a;
+    if (P.emTxt.data !== b) P.emTxt.data = b;
   }
 
   trick({ name, points, multiplier } = {}) {
@@ -218,8 +266,8 @@ export class Hud {
 
   _renderTricks(fresh) {
     toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
-    setHtml(this.trNames, this._trickHtml(this.trickNames.map((t) => t.name), fresh));
-    setHtml(this.trPts, `${fmtNum(this._trickSum)}<em>× ${this._trickMult}</em>`);
+    this._setTrickNames(this.trickNames.map((t) => t.name), fresh);
+    this._setTrickPts(this._trickSum, this._trickMult);
   }
 
   // ------------------------------------------------------------------ per frame
@@ -347,13 +395,14 @@ export class Hud {
       if (p.combo !== key) {
         p.combo = key;
         toggleCls(this.tricks, 'wk-hide', false); this.tricks.classList.remove('fade');
-        setHtml(this.trNames, this._trickHtml(String(hs.combo.name).split(/\s*\+\s*/), false));
-        setHtml(this.trPts, `${fmtNum(hs.combo.points)}<em>× ${hs.combo.multiplier || 1}</em>`);
+        this._setTrickNames(String(hs.combo.name).split(/\s*\+\s*/), false);
+        this._setTrickPts(hs.combo.points, hs.combo.multiplier || 1);
         this.trickHideAt = this.t + 3;
       }
       const tl = hs.combo.timeLeft;
       toggleCls(this.trTl, 'wk-hide', !(tl > 0));
-      if (tl > 0) { const w = Math.round(Math.min(1, tl / 2.5) * 100); if (p.comboTl !== w) { p.comboTl = w; this.trTlBar.style.width = w + '%'; } this.trickHideAt = Math.max(this.trickHideAt, this.t + 0.4); }
+      // FIX-HITCH2: scaleX (compositor) instead of width (layout) for the combo timer bar
+      if (tl > 0) { const w = Math.round(Math.min(1, tl / 2.5) * 100); if (p.comboTl !== w) { p.comboTl = w; if (!this._tlInit) { this._tlInit = true; this.trTlBar.style.transformOrigin = '0 50%'; } this.trTlBar.style.transform = `scaleX(${w / 100})`; } this.trickHideAt = Math.max(this.trickHideAt, this.t + 0.4); }
     } else if (p.combo) { p.combo = null; toggleCls(this.trTl, 'wk-hide', true); }
     if (this.trickHideAt && this.t > this.trickHideAt) { this.trickHideAt = 0; this.tricks.classList.add('fade'); this._trickSum = 0; this.trickNames.length = 0; }
 

@@ -22,6 +22,7 @@ import { SpikeProfiler, CrashTest } from './spikeprof.js';
 import { prewarmScene } from '../render/prewarm.js';
 import { prewarmCarMaterials } from '../cars/CarModel.js';
 import { createCharacterParts } from '../ragdoll/character.js';
+import { Ragdoll } from '../ragdoll/Ragdoll.js';
 
 export class Game {
   constructor(canvas) {
@@ -224,6 +225,7 @@ export class Game {
       for (const t of mode.blood?.crowd?.types || []) looks.set(t.variant + '|' + t.shirt, { variant: t.variant, shirtColor: t.shirt });
       for (const look of looks.values()) { const { parts } = createCharacterParts(look); for (const k in parts) extras.push(parts[k]); }
     } catch (e) { console.error('[game] prewarm characters', e); }
+    Ragdoll.prewarmPool(ctx, 4); // FIX-HITCH2: pre-built ragdoll kits for the first driver ejections (no-op if blood made more)
     try { await prewarmScene(this.renderer, ctx.scene, this.camera, { extras, label: `${ctx.def?.kind || 'scene'} (+${extras.length} extras)` }); } catch (e) { console.error('[game] prewarm', e); }
     box?.dispose();
     this._warmPhysics(ctx, mode);

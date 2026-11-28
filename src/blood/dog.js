@@ -126,7 +126,40 @@ const FIXED_DT = 1 / 60;
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _q0 = new THREE.Quaternion();
 const _tailQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.9);
 
+// FIX-HITCH2 — kit pool, same idea as Ragdoll.js: a disposed dog's 7 bodies (disabled) + colliders + 6 joints + meshes are
+// re-used by the next dog of the same breed in the same physics world (the skeleton depends on the breed).
+const DOG_KIT_MAX = 4;                 // free kits per breed and world
+const _dogKits = new WeakMap();        // RAPIER.World -> kit[][] (index = breed)
+const _Z3 = { x: 0, y: 0, z: 0 }, _LV = { x: 0, y: 0, z: 0 };
+const _DEAD_OBJ = new THREE.Group();
+export const dogPoolStats = { created: 0, reused: 0 };
+const breedIndex = (breed) => ((breed | 0) % BREEDS.length + BREEDS.length) % BREEDS.length;
+function dogKitPool(world, breed) {
+  let m = _dogKits.get(world);
+  if (!m) { m = BREEDS.map(() => []); _dogKits.set(world, m); }
+  return m[breedIndex(breed)];
+}
+function deadBody(pos, quat) {
+  const noop = () => {};
+  const T = { x: pos.x, y: pos.y, z: pos.z }, R = { x: quat.x, y: quat.y, z: quat.z, w: quat.w };
+  return {
+    translation: () => ({ x: T.x, y: T.y, z: T.z }), rotation: () => ({ x: R.x, y: R.y, z: R.z, w: R.w }),
+    linvel: () => ({ x: 0, y: 0, z: 0 }), angvel: () => ({ x: 0, y: 0, z: 0 }), mass: () => 0, isSleeping: () => true, isEnabled: () => false,
+    numColliders: () => 0, applyImpulse: noop, applyTorqueImpulse: noop, applyImpulseAtPoint: noop, setLinvel: noop, setAngvel: noop,
+    setTranslation: noop, setRotation: noop, wakeUp: noop, sleep: noop,
+  };
+}
+
 export class DogRagdoll {
+  /** FIX-HITCH2: pre-build `n` dog kits (round-robin over the breeds) for this physics world. */
+  static prewarmPool(ctx, n = 4) {
+    try {
+      const tmp = [];
+      for (let i = 0; i < n; i++) { const b = i % BREEDS.length; if (dogKitPool(ctx.physics.world, b).length + tmp.filter((d) => breedIndex(d.breed) === b).length < DOG_KIT_MAX) tmp.push(new DogRagdoll(ctx, { position: new THREE.Vector3(i * 3, -1010, 0), breed: b, ignoreCarsFor: 0 })); }
+      for (const d of tmp) d.dispose();
+    } catch (e) { console.error('[dog] prewarmPool', e); }
+  }
+
   constructor(ctx, { position, quaternion = new THREE.Quaternion(), velocity = new THREE.Vector3(), angularVelocity = null, breed = 0, ignoreCarsFor = 0.35 } = {}) {
     this.ctx = ctx;
     this.isDog = true;
@@ -135,7 +168,12 @@ export class DogRagdoll {
     const world = ctx.physics.world;
     const D = dogDims(breed), Gm = dogGeometries(breed), L = D.leg;
     const mat = characterMaterial();
-    this.object = new THREE.Group(); this.object.name = 'dogRagdoll';
+    let kit = dogKitPool(world, breed).pop() || null;
+    if (kit) dogPoolStats.reused++;
+    else { kit = { fresh: true, bodies: [], colliders: [], uds: [], meshes: [], joints: {}, object: new THREE.Group(), missing: null, breed: breedIndex(breed) }; kit.object.name = 'dogRagdoll'; dogPoolStats.created++; }
+    const reuse = !kit.fresh;
+    this._kit = kit;
+    this.object = kit.object;
     this.parts = []; this.byName = {}; this.bodies = []; this.colliders = []; this.joints = []; this.mass = 0;
     // name, parent, local offset of the joint in the parent frame, collider, mass, geometry, rest rotation
     const defs = [
@@ -149,40 +187,62 @@ export class DogRagdoll {
     ];
     const startGroups = ignoreCarsFor > 0 ? GRACE_GROUPS : DEFAULT_GROUPS.ragdoll;
     const av = angularVelocity;
-    for (const d of defs) {
+    for (let di = 0; di < defs.length; di++) {
+      const d = defs[di];
       _v2.set(d.off[0], d.off[1], d.off[2]).applyQuaternion(quaternion);
       _v.copy(_v2).add(position);
       _qa.copy(quaternion); if (d.rest) _qa.multiply(d.rest);
       let lvx = velocity.x, lvy = velocity.y, lvz = velocity.z;
       if (av) { lvx += av.y * _v2.z - av.z * _v2.y; lvy += av.z * _v2.x - av.x * _v2.z; lvz += av.x * _v2.y - av.y * _v2.x; }
-      const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
-        .setLinvel(lvx, lvy, lvz).setLinearDamping(0.05).setAngularDamping(d.name === 'torso' ? 0.6 : 1.2).setCcdEnabled(d.name === 'torso').setCanSleep(true);
-      if (av) bd.setAngvel({ x: av.x, y: av.y, z: av.z });
-      const body = world.createRigidBody(bd);
-      const c = d.col;
-      let cd;
-      if (c[0] === 'box') cd = RAPIER.ColliderDesc.cuboid(c[1], c[2], c[3]).setTranslation(c[4], c[5], c[6]);
-      else if (c[0] === 'ball') cd = RAPIER.ColliderDesc.ball(c[1]).setTranslation(c[2], c[3], c[4]);
-      else cd = RAPIER.ColliderDesc.capsule(c[1], c[2]).setTranslation(c[3], c[4], c[5]);
-      cd.setMass(d.mass).setFriction(0.8).setRestitution(0.2).setCollisionGroups(startGroups);
-      const col = world.createCollider(cd, body);
-      ctx.physics.register(col, { kind: 'ragdoll', ref: this, material: 'flesh', part: d.name });
-      const mesh = new THREE.Mesh(d.geo, mat); mesh.castShadow = true; mesh.name = d.name;
-      this.object.add(mesh);
+      let body, col, ud, mesh;
+      if (reuse) {
+        body = kit.bodies[di]; col = kit.colliders[di]; ud = kit.uds[di]; mesh = kit.meshes[di];
+        body.setTranslation(_v, false); body.setRotation(_qa, false);
+        _LV.x = lvx; _LV.y = lvy; _LV.z = lvz;
+        body.setLinvel(_LV, false); body.setAngvel(av || _Z3, false);
+        body.setEnabled(true); body.wakeUp();
+        col.setCollisionGroups(startGroups);
+        ud.ref = this;
+        mesh.castShadow = true; mesh.visible = true;
+      } else {
+        const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
+          .setLinvel(lvx, lvy, lvz).setLinearDamping(0.05).setAngularDamping(d.name === 'torso' ? 0.6 : 1.2).setCcdEnabled(d.name === 'torso').setCanSleep(true);
+        if (av) bd.setAngvel({ x: av.x, y: av.y, z: av.z });
+        body = world.createRigidBody(bd);
+        const c = d.col;
+        let cd;
+        if (c[0] === 'box') cd = RAPIER.ColliderDesc.cuboid(c[1], c[2], c[3]).setTranslation(c[4], c[5], c[6]);
+        else if (c[0] === 'ball') cd = RAPIER.ColliderDesc.ball(c[1]).setTranslation(c[2], c[3], c[4]);
+        else cd = RAPIER.ColliderDesc.capsule(c[1], c[2]).setTranslation(c[3], c[4], c[5]);
+        cd.setMass(d.mass).setFriction(0.8).setRestitution(0.2).setCollisionGroups(startGroups);
+        col = world.createCollider(cd, body);
+        ud = { kind: 'ragdoll', ref: this, material: 'flesh', part: d.name };
+        mesh = new THREE.Mesh(d.geo, mat); mesh.castShadow = true; mesh.name = d.name;
+        kit.bodies.push(body); kit.colliders.push(col); kit.uds.push(ud); kit.meshes.push(mesh);
+      }
+      ctx.physics.register(col, ud);
+      if (mesh.parent !== this.object) this.object.add(mesh);
+      mesh.position.copy(_v); mesh.quaternion.copy(_qa);
       const p = { name: d.name, body, mesh, mass: d.mass, collider: col, pv: new Float32Array(3), tf: new Float32Array(14) };
       p.pv[0] = lvx; p.pv[1] = lvy; p.pv[2] = lvz;
       p.tf[0] = p.tf[7] = _v.x; p.tf[1] = p.tf[8] = _v.y; p.tf[2] = p.tf[9] = _v.z;
       p.tf[3] = p.tf[10] = _qa.x; p.tf[4] = p.tf[11] = _qa.y; p.tf[5] = p.tf[12] = _qa.z; p.tf[6] = p.tf[13] = _qa.w;
       this.parts.push(p); this.byName[d.name] = p; this.bodies.push(body); this.colliders.push(col); this.mass += d.mass;
       if (d.parent) {
-        const parent = this.byName[d.parent];
-        // anchor2: the child's frame origin is the joint, but the tail's rest rotation is part of its frame
-        const jd = RAPIER.JointData.spherical({ x: d.off[0], y: d.off[1], z: d.off[2] }, { x: 0, y: 0, z: 0 });
-        const joint = world.createImpulseJoint(jd, parent.body, body, true);
-        try { joint.setContactsEnabled(false); } catch {}
-        this.joints.push({ joint, kind: 'sph', name: d.name });
+        let rec = reuse && !(kit.missing && kit.missing.has(d.name)) ? kit.joints[d.name] : null;
+        if (!rec) {
+          const parent = this.byName[d.parent];
+          // anchor2: the child's frame origin is the joint, but the tail's rest rotation is part of its frame
+          const jd = RAPIER.JointData.spherical({ x: d.off[0], y: d.off[1], z: d.off[2] }, { x: 0, y: 0, z: 0 });
+          const joint = world.createImpulseJoint(jd, parent.body, body, true);
+          try { joint.setContactsEnabled(false); } catch {}
+          rec = { joint, kind: 'sph', name: d.name };
+          kit.joints[d.name] = rec;
+        }
+        this.joints.push(rec);
       }
     }
+    kit.missing = null; kit.fresh = false;
     this.pelvis = this.torso = this.byName.torso.body;
     this.head = this.byName.head.body;
     this.position = new THREE.Vector3().copy(position);
@@ -191,7 +251,7 @@ export class DogRagdoll {
     this._sinceFixed = 0; this._fixedCalls = 0; this._g = ctx.physics.gravityY ?? -12.26;
     this.lastImpulse = 0; this.lastImpactPoint = new THREE.Vector3(); this.impactPending = 0;
     ctx.scene.add(this.object);
-    this.update(0);
+    // (meshes already sit at the spawn pose)
   }
 
   fixedUpdate(dt) {
@@ -269,6 +329,7 @@ export class DogRagdoll {
     const j = this.joints[i];
     this.joints.splice(i, 1);
     try { this.ctx.physics.world.removeImpulseJoint(j.joint, true); } catch (e) { console.error('[dog] detach', e); }
+    if (this._kit) (this._kit.missing || (this._kit.missing = new Set())).add(name);
     (this.detached || (this.detached = new Set())).add(name);
     return this.byName[name];
   }
@@ -281,9 +342,23 @@ export class DogRagdoll {
     this.disposed = true;
     const ph = this.ctx.physics;
     for (const c of this.colliders) { try { ph.unregister(c); } catch {} }
-    for (const b of this.bodies) { try { ph.removeBody(b); } catch {} }
-    this.joints.length = 0;
     this.ctx.scene.remove(this.object);
-    this.object.clear();
+    // FIX-HITCH2: back to the breed's kit pool unless a mesh was taken away or the pool is full
+    const kit = this._kit;
+    let pooled = false;
+    if (kit) {
+      const pool = dogKitPool(ph.world, kit.breed);
+      let intact = pool.length < DOG_KIT_MAX;
+      for (let i = 0; intact && i < this.parts.length; i++) if (this.parts[i].mesh.parent !== this.object) intact = false;
+      if (intact) { try { for (const b of this.bodies) b.setEnabled(false); pool.push(kit); pooled = true; } catch { pooled = false; } }
+    }
+    if (!pooled) {
+      for (const b of this.bodies) { try { ph.removeBody(b); } catch {} }
+      this.object.clear();
+    }
+    const t = this.byName.torso, h = this.byName.head;
+    if (t && h) { this.pelvis = this.torso = deadBody(t.mesh.position, t.mesh.quaternion); this.head = deadBody(h.mesh.position, h.mesh.quaternion); }
+    this._kit = null; this.object = _DEAD_OBJ;
+    this.parts = []; this.bodies = []; this.colliders = []; this.joints = []; this.byName = {};
   }
 }

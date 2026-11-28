@@ -24,6 +24,26 @@ function collectTextures(material, out) {
   if (u) for (const k in u) { const v = u[k] && u[k].value; if (v && v.isTexture) out.add(v); }
 }
 
+/**
+ * FIX-HITCH2: throwaway objects whose materials match ones that modes create lazily mid-event (owned by other modules,
+ * so they are mirrored here: only the program-relevant settings matter, colours don't).
+ *   - stunts `_updateArc` (StuntMode.js): the launch-arc dots, an InstancedMesh with
+ *     MeshBasicMaterial({fog:false, toneMapped:false}), created on the first aim phase (~11 s in) -> one 15 ms compile.
+ */
+const _keep = []; // recent lazyMaterialExtras: never disposed right away (disposing the material would release its program)
+function lazyMaterialExtras() {
+  const out = [];
+  const arc = new THREE.InstancedMesh(new THREE.SphereGeometry(0.3, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe14a, fog: false, toneMapped: false }), 1);
+  arc.castShadow = false; arc.receiveShadow = false; arc.renderOrder = 5;
+  out.push(arc);
+  // stunts `_addMarker`: the landing flag's cloth, MeshStandardMaterial side:DoubleSide (no map), casts a shadow; created
+  // when the first attempt is scored (~20 s in, a 70 ms frame)
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.6, side: THREE.DoubleSide, emissive: 0xff0000, emissiveIntensity: 0.25 }));
+  cloth.castShadow = true;
+  out.push(cloth);
+  return out;
+}
+
 export async function prewarmScene(renderer, scene, camera, { extras = [], timeoutMs = 6000, label = 'event' } = {}) {
   const r = renderer?.renderer;
   if (!r || !scene || !camera) return;
@@ -32,7 +52,8 @@ export async function prewarmScene(renderer, scene, camera, { extras = [], timeo
   const p0 = info.programs ? info.programs.length : 0, g0 = info.memory.geometries, x0 = info.memory.textures;
   const group = new THREE.Group();
   group.name = 'prewarm';
-  for (const o of extras) { if (o) { o.position.set(0, -5000, 0); o.visible = true; group.add(o); } }
+  const own = lazyMaterialExtras();
+  for (const o of [...extras, ...own]) { if (o) { o.position.set(0, -5000, 0); o.visible = true; group.add(o); } }
   scene.add(group);
   scene.updateMatrixWorld(true);
   try {
@@ -70,5 +91,10 @@ export async function prewarmScene(renderer, scene, camera, { extras = [], timeo
   } finally {
     scene.remove(group);
     for (const o of extras) if (o && o.parent === group) group.remove(o);
+    // own throwaways: three.js releases a program when the last material using it is disposed, so these stay alive
+    // until a few loads later (by then the event's own material holds the program)
+    for (const o of own) group.remove(o);
+    _keep.push(...own); // keep the material alive so its program is not released before the mode creates its own
+    while (_keep.length > 16) { const o = _keep.shift(); o.geometry?.dispose(); o.material?.dispose(); o.dispose?.(); }
   }
 }

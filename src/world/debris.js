@@ -15,6 +15,19 @@
 // physics body, one extra instanced draw for all of it, kept for the whole event so smashed stuff is still lying there
 // on the next lap. Rubble is capped per quality (the oldest piece far from the camera is recycled) and an explosion
 // kicks nearby rubble back into flying debris. Object pieces (car parts, spawn()) keep the old fade-out.
+//
+// FIX-HITCH2 (physics cost of a full debris pool, chain reactions):
+//  - box pieces keep their Rapier body for the whole event: a free slot's body is DISABLED, not removed, and re-enabled
+//    (moved, resized, re-massed) by the next spawnBox. Removing a body cost ~100 us (25-110 us measured), creating one
+//    ~30 us; disable/enable cost ~1 / ~16 us. A 14-piece break into a full pool used to remove 14 + create 14 bodies.
+//  - a piece settles into rubble as soon as it has really stopped (asleep, or moved < SLOW_V m/s and turned < SLOW_W
+//    rad/s for SETTLE_SLOW s, once it is SETTLE_AGE s old) instead of staying a live body for its whole 8-12 s life.
+//    Awake debris on the ground is what costs Rapier time (~4 ms/step for 420 sliding pieces); a resting piece looks the
+//    same as rubble.
+//  - blast(): a piece kicked by one explosion of a chain is not kicked again for KICK_COOLDOWN s (a 10-barrel chain
+//    used to re-kick, i.e. re-wake, every piece within 12 m ten times), positions come from the per-frame cache (no WASM
+//    call per live piece), and at most RUBBLE_KICK_MAX rubble pieces (within RUBBLE_KICK_R of the radius) fly again
+//    per blast (it used to be "as many as the pool has room for", i.e. up to 400 spawns in one step).
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { bus } from '../core/events.js';
@@ -24,9 +37,25 @@ const LOG = (() => { try { const a = cliArgs(); return !!(a.propScan || a.stats)
 
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
+const _sv = new THREE.Vector3();
 const _c = new THREE.Color();
+// scratch {x,y,z(,w)} for Rapier setters (read synchronously, never retained)
+const _T = { x: 0, y: 0, z: 0 }, _R = { x: 0, y: 0, z: 0, w: 1 }, _I = { x: 0, y: 0, z: 0 }, _J = { x: 0, y: 0, z: 0 };
+const _t3 = (x, y, z) => { _T.x = x; _T.y = y; _T.z = z; return _T; };
+const _r4 = (x, y, z, w) => { _R.x = x; _R.y = y; _R.z = z; _R.w = w; return _R; };
 const POOL = { low: 140, medium: 260, high: 420 };
 const RUBBLE = { low: 1500, medium: 2500, high: 4000 }; // static instances only (12 tris each, no bodies, uploaded on change)
+const SETTLE_AGE = 1.2;      // s: youngest age at which a stopped piece becomes rubble (the flight is never cut short)
+const SETTLE_SLOW = 0.3;     // s: it must have been "stopped" this long
+const SLOW_V = 0.3;          // m/s: "stopped" = slower than this...
+const SLOW_W = 1.2;          // rad/s: ...and turning slower than this
+const KICK_COOLDOWN = 0.35;  // s: a piece is kicked once per chain burst, not once per explosion of the chain
+const RUBBLE_KICK_MAX = 24;  // rubble pieces a single blast turns back into flying debris
+const RUBBLE_KICK_R = 0.8;   // ...only within this fraction of the blast radius (outer ones would just hop and re-settle)
+// Speed caps. Measured before: a barrel chain / car explosion stacked kicks on top of the spawn velocity and threw ~300
+// pieces to 100-700 m (v up to ~130 m/s): awake bodies for 10-20 s, far out of view. 32 m/s still reaches ~40 m.
+const BLAST_VMAX = 32;       // m/s after a blast kick
+const SPAWN_VMAX = 40;       // m/s at spawn (a car smashing a crate at 50 m/s throws the planks at <= 40)
 
 export class DebrisSystem {
   constructor(ctx, { maxPieces } = {}) {
@@ -48,7 +77,10 @@ export class DebrisSystem {
     for (let i = 0; i < this.maxBoxes; i++) {
       this.mesh.setMatrixAt(i, _zero);
       this.mesh.setColorAt(i, _c.set(0xffffff));
-      this.boxes.push({ i, active: false, body: null, age: 0, life: 10, hx: 0.1, hy: 0.1, hz: 0.1, asleep: false });
+      // body/col/ud persist once created (pooled, disabled while the slot is free); x..qw = last known transform (per
+      // frame), slowT = time spent "stopped", kickT = last blast kick (this.time)
+      this.boxes.push({ i, active: false, body: null, col: null, ud: null, age: 0, life: 10, hx: 0.1, hy: 0.1, hz: 0.1, asleep: false,
+        x: 0, y: 0, z: 0, qx: 0, qy: 0, qz: 0, qw: 1, tT: 0, slowT: 0, kickT: -9, rest: 0.15, color: 0xaaaaaa });
       this.free.push(this.maxBoxes - 1 - i);
     }
     this.mesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
@@ -68,7 +100,8 @@ export class DebrisSystem {
       ctx.scene?.add(this.rmesh);
       this.rubbleHigh = 0;
     }
-    this.stats = { toRubble: 0, rubbleRecycled: 0, rubbleKicked: 0 };
+    this.stats = { toRubble: 0, rubbleRecycled: 0, rubbleKicked: 0, early: 0, kicks: 0, kickSkips: 0, created: 0, reused: 0 };
+    this.time = 0;           // s, advanced per fixed step (kick cooldowns)
     // If a Track's PropSystem exists it calls blast() itself; otherwise react to explosions here.
     this.autoBlast = true;
     this._off = bus.on('explosion', (e) => { if (this.autoBlast && e && e.position) this.blast(e.position, e.radius || 10, e.force || 12); });
@@ -93,7 +126,7 @@ export class DebrisSystem {
       const col = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(Math.max(0.03, halfExtents.x), Math.max(0.03, halfExtents.y), Math.max(0.03, halfExtents.z))
         .setMass(mass).setFriction(0.7).setRestitution(0.2)
         .setCollisionGroups(collide === 'prop' ? DEFAULT_GROUPS.prop : DEFAULT_GROUPS.debris), body);
-      const item = { object, body, age: 0, lifetime, baseScale: object.scale.clone() };
+      const item = { object, body, age: 0, lifetime, baseScale: object.scale.clone(), kickT: -9 };
       physics.register(col, { kind: 'debris', ref: item, material });
       if (object.parent) object.parent.remove(object);
       object.position.copy(pos); object.quaternion.copy(quat);
@@ -113,16 +146,42 @@ export class DebrisSystem {
       const b = this.boxes[idx];
       const hx = halfExtents ? halfExtents.x : size[0] / 2, hy = halfExtents ? halfExtents.y : size[1] / 2, hz = halfExtents ? halfExtents.z : size[2] / 2;
       b.hx = Math.max(0.02, hx); b.hy = Math.max(0.02, hy); b.hz = Math.max(0.02, hz);
-      const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(position.x, position.y, position.z).setLinearDamping(0.08).setAngularDamping(0.25)
-        .setDominanceGroup(-2); // cosmetic: yields to props (FIX-HANDLING one-way contacts)
-      if (quaternion) bd.setRotation({ x: quaternion.x, y: quaternion.y, z: quaternion.z, w: quaternion.w });
-      if (velocity) bd.setLinvel(velocity.x, velocity.y, velocity.z);
-      if (angularVelocity) bd.setAngvel({ x: angularVelocity.x, y: angularVelocity.y, z: angularVelocity.z });
-      b.body = physics.world.createRigidBody(bd);
-      const cd = RAPIER.ColliderDesc.cuboid(Math.max(0.03, b.hx), Math.max(0.03, b.hy), Math.max(0.03, b.hz))
-        .setMass(mass).setFriction(0.8).setRestitution(material === 'rubber' ? 0.6 : 0.15).setCollisionGroups(DEFAULT_GROUPS.debris);
-      const c = physics.world.createCollider(cd, b.body);
-      physics.register(c, { kind: 'debris', ref: b, material });
+      const rest = material === 'rubber' ? 0.6 : 0.15;
+      const qx = quaternion ? quaternion.x : 0, qy = quaternion ? quaternion.y : 0, qz = quaternion ? quaternion.z : 0, qw = quaternion ? quaternion.w : 1;
+      if (velocity) { const s2 = velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z; if (s2 > SPAWN_VMAX * SPAWN_VMAX) velocity = _sv.copy(velocity).multiplyScalar(SPAWN_VMAX / Math.sqrt(s2)); }
+      if (!b.body) {
+        const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(position.x, position.y, position.z).setLinearDamping(0.08).setAngularDamping(0.25)
+          .setDominanceGroup(-2); // cosmetic: yields to props (FIX-HANDLING one-way contacts)
+        bd.setRotation({ x: qx, y: qy, z: qz, w: qw });
+        if (velocity) bd.setLinvel(velocity.x, velocity.y, velocity.z);
+        if (angularVelocity) bd.setAngvel({ x: angularVelocity.x, y: angularVelocity.y, z: angularVelocity.z });
+        b.body = physics.world.createRigidBody(bd);
+        const cd = RAPIER.ColliderDesc.cuboid(Math.max(0.03, b.hx), Math.max(0.03, b.hy), Math.max(0.03, b.hz))
+          .setMass(mass).setFriction(0.8).setRestitution(rest).setCollisionGroups(DEFAULT_GROUPS.debris);
+        b.col = physics.world.createCollider(cd, b.body);
+        b.ud = { kind: 'debris', ref: b, material };
+        physics.register(b.col, b.ud);
+        this.stats.created++;
+      } else {
+        // FIX-HITCH2: re-use the slot's disabled body (no create/remove churn). The new collider mass reaches the body's
+        // mass properties at the next step; kicks before that scale by body.mass() (Rapier's current value), so the
+        // velocity change is still right.
+        const body = b.body, col = b.col;
+        body.setTranslation(_t3(position.x, position.y, position.z), false);
+        body.setRotation(_r4(qx, qy, qz, qw), false);
+        body.setLinvel(velocity ? _t3(velocity.x, velocity.y, velocity.z) : _t3(0, 0, 0), false);
+        body.setAngvel(angularVelocity ? _t3(angularVelocity.x, angularVelocity.y, angularVelocity.z) : _t3(0, 0, 0), false);
+        col.setHalfExtents(_t3(Math.max(0.03, b.hx), Math.max(0.03, b.hy), Math.max(0.03, b.hz)));
+        col.setMass(mass);
+        if (b.rest !== rest) col.setRestitution(rest);
+        body.setEnabled(true);
+        body.wakeUp();
+        b.ud.material = material;
+        this.stats.reused++;
+      }
+      b.rest = rest;
+      b.x = position.x; b.y = position.y; b.z = position.z; b.qx = qx; b.qy = qy; b.qz = qz; b.qw = qw;
+      b.slowT = 0; b.kickT = -9; b.tT = this.time;
       b.active = true; b.age = 0; b.life = lifetime * (0.8 + Math.random() * 0.4); b.asleep = false;
       this.mesh.setColorAt(idx, _c.set(color));
       b.color = _c.getHex();
@@ -133,31 +192,59 @@ export class DebrisSystem {
   }
 
   blast(center, radius = 10, force = 12) {
-    const r2 = radius * radius;
-    const kick = (body) => {
-      const t = body.translation();
-      const dx = t.x - center.x, dy = t.y - center.y, dz = t.z - center.z;
+    const r2 = radius * radius, T = this.time;
+    // radial + upward velocity change (same as the old mass-scaled impulse), capped at BLAST_VMAX, and a random spin
+    const kick = (body, x, y, z) => {
+      const dx = x - center.x, dy = y - center.y, dz = z - center.z;
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > r2) return;
+      if (d2 > r2) return false;
       const d = Math.sqrt(d2) || 0.01;
-      const k = force * (1 - d / radius) * body.mass();
-      body.applyImpulse({ x: dx / d * k, y: (Math.max(0, dy / d) + 0.7) * k, z: dz / d * k }, true);
-      body.applyTorqueImpulse({ x: (Math.random() - 0.5) * k * 0.2, y: (Math.random() - 0.5) * k * 0.2, z: (Math.random() - 0.5) * k * 0.2 }, true);
+      const dv = force * (1 - d / radius);
+      const v = body.linvel();
+      let vx = v.x + dx / d * dv, vy = v.y + (Math.max(0, dy / d) + 0.7) * dv, vz = v.z + dz / d * dv;
+      const s2 = vx * vx + vy * vy + vz * vz;
+      if (s2 > BLAST_VMAX * BLAST_VMAX) { const f = BLAST_VMAX / Math.sqrt(s2); vx *= f; vy *= f; vz *= f; }
+      _I.x = vx; _I.y = vy; _I.z = vz;
+      body.setLinvel(_I, true);
+      const k = dv * body.mass();
+      _J.x = (Math.random() - 0.5) * k * 0.2; _J.y = (Math.random() - 0.5) * k * 0.2; _J.z = (Math.random() - 0.5) * k * 0.2;
+      body.applyTorqueImpulse(_J, true);
+      return true;
     };
     try {
-      for (const i of this.live) { const b = this.boxes[i]; if (b.body) { kick(b.body); b.asleep = false; } }
-      for (const it of this.items) kick(it.body);
-      // rubble inside the blast flies again (as many as the live pool has room for)
-      if (this.rubble.length) {
-        for (let k = this.rubble.length - 1; k >= 0 && this.free.length; k--) {
+      // FIX-HITCH2: cached positions (per frame) instead of a translation() call per live piece, and once per chain burst
+      for (let n = 0; n < this.live.length; n++) {
+        const b = this.boxes[this.live[n]];
+        if (!b.body) continue;
+        if (T - b.kickT < KICK_COOLDOWN) { this.stats.kickSkips++; continue; }
+        if (kick(b.body, b.x, b.y, b.z)) { b.kickT = T; b.asleep = false; b.slowT = 0; this.stats.kicks++; }
+      }
+      for (const it of this.items) {
+        if (T - it.kickT < KICK_COOLDOWN) continue;
+        const p = it.object.position;
+        if (kick(it.body, p.x, p.y, p.z)) it.kickT = T;
+      }
+      // rubble close to the blast flies again: the nearest RUBBLE_KICK_MAX pieces (as many as the live pool has room for)
+      if (this.rubble.length && this.free.length) {
+        const rr = radius * RUBBLE_KICK_R, rr2 = rr * rr, cand = this._cand || (this._cand = []);
+        cand.length = 0;
+        for (let k = 0; k < this.rubble.length; k++) {
           const r = this.rubble[k];
           const dx = r.x - center.x, dy = r.y - center.y, dz = r.z - center.z;
-          if (dx * dx + dy * dy + dz * dz > r2) continue;
-          this.rubble.splice(k, 1);
-          this._rubbleClear(r);
-          const b = this.spawnBox({ halfExtents: { x: r.hx, y: r.hy, z: r.hz }, color: r.color, position: _p.set(r.x, r.y, r.z), quaternion: _q.set(r.qx, r.qy, r.qz, r.qw), mass: Math.max(0.3, r.hx * r.hy * r.hz * 8 * 300), lifetime: 9 });
-          if (b && b.body) kick(b.body);
-          this.stats.rubbleKicked++;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 <= rr2) cand.push(k + d2 / (rr2 + 1) * 0.999); // integer part = index, fraction = distance rank
+        }
+        if (cand.length) {
+          const max = Math.min(RUBBLE_KICK_MAX, this.free.length);
+          if (cand.length > max) { cand.sort((a, b) => (a % 1) - (b % 1)); cand.length = max; }
+          cand.sort((a, b) => b - a); // splice from the back
+          for (const c of cand) {
+            const r = this.rubble.splice(Math.floor(c), 1)[0];
+            this._rubbleClear(r);
+            const b = this.spawnBox({ halfExtents: { x: r.hx, y: r.hy, z: r.hz }, color: r.color, position: _p.set(r.x, r.y, r.z), quaternion: _q.set(r.qx, r.qy, r.qz, r.qw), mass: Math.max(0.3, r.hx * r.hy * r.hz * 8 * 300), lifetime: 9 });
+            if (b && b.body && kick(b.body, r.x, r.y, r.z)) b.kickT = T;
+            this.stats.rubbleKicked++;
+          }
         }
       }
     } catch (e) { console.error('[debris] blast failed', e); }
@@ -172,11 +259,11 @@ export class DebrisSystem {
     else this._freeBox(b);
   }
 
-  _toRubble(b) {
+  /** Settle a box piece into static rubble at its body's transform (or at t/r when the caller just read them). */
+  _toRubble(b, t = null, r = null) {
     const body = b.body;
     if (!body || !this.rmesh) { this._freeBox(b); return; }
-    let t, r;
-    try { t = body.translation(); r = body.rotation(); } catch { this._freeBox(b); return; }
+    if (!t || !r) { try { t = body.translation(); r = body.rotation(); } catch { this._freeBox(b); return; } }
     if (t.y < -60) { this._freeBox(b); return; }
     let ri;
     if (this.rubbleFree.length) ri = this.rubbleFree.pop();
@@ -214,8 +301,9 @@ export class DebrisSystem {
   }
 
   fixedUpdate(dt) {
+    this.time += dt;
     for (let i = 0; i < this.postStep.length; i++) { try { this.postStep[i](dt); } catch (e) { console.error('[debris] postStep', e); } }
-    if (LOG && (this._n = (this._n || 0) + 1) % 600 === 0) console.log(`[debris] live=${this.live.length} rubble=${this.rubble.length}/${this.maxRubble} settled=${this.stats.toRubble} recycled=${this.stats.rubbleRecycled} kicked=${this.stats.rubbleKicked} objects=${this.items.length}`);
+    if (LOG && (this._n = (this._n || 0) + 1) % 600 === 0) { const S = this.stats; console.log(`[debris] live=${this.live.length} rubble=${this.rubble.length}/${this.maxRubble} settled=${S.toRubble} (early ${S.early}) recycled=${S.rubbleRecycled} kicked=${S.rubbleKicked} kicks=${S.kicks} cooldownSkips=${S.kickSkips} bodies created=${S.created} reused=${S.reused} objects=${this.items.length}`); }
     for (let k = this.live.length - 1; k >= 0; k--) {
       const b = this.boxes[this.live[k]];
       b.age += dt;
@@ -239,12 +327,28 @@ export class DebrisSystem {
         const b = this.boxes[idx];
         const fadeLeft = b.life - b.age;
         const fading = !this.rmesh && fadeLeft < 0.8; // with rubble, pieces never fade: they settle and stay
-        if (b.asleep && !fading) continue;
+        if (b.asleep && !fading) {
+          // FIX-HITCH2: Rapier put it to sleep = it is resting -> static rubble now (no body until a blast kicks it again)
+          if (this.rmesh) { this._toRubble(b); this.stats.early++; dirty = true; }
+          continue;
+        }
         const body = b.body;
         const t = body.translation();
         // far from the camera: keep simulating (it becomes rubble where it lands); only the old pool mode despawns
         if ((!this.rmesh && (t.x - cx) * (t.x - cx) + (t.z - cz) * (t.z - cz) > 220 * 220) || t.y < -60) { this._freeBox(b); dirty = true; continue; }
         const r = body.rotation();
+        // FIX-HITCH2: "stopped" detection from the frame-to-frame motion (no extra WASM calls): moved < SLOW_V m/s and
+        // turned < SLOW_W rad/s (1 - |q0.q1| ~ angle^2 / 8) for SETTLE_SLOW s -> rubble
+        const sdt = this.time - b.tT; // simulated time since the last read (0 on render frames without a physics step)
+        if (sdt > 1e-6) {
+          const dx = t.x - b.x, dy = t.y - b.y, dz = t.z - b.z;
+          const dq = 1 - Math.abs(b.qx * r.x + b.qy * r.y + b.qz * r.z + b.qw * r.w);
+          const lv = SLOW_V * sdt, la = SLOW_W * sdt;
+          if (dx * dx + dy * dy + dz * dz < lv * lv && dq < la * la * 0.125) b.slowT += sdt; else b.slowT = 0;
+          b.tT = this.time;
+          b.x = t.x; b.y = t.y; b.z = t.z; b.qx = r.x; b.qy = r.y; b.qz = r.z; b.qw = r.w;
+        }
+        if (this.rmesh && b.slowT >= SETTLE_SLOW && b.age >= SETTLE_AGE) { this._toRubble(b, t, r); this.stats.early++; dirty = true; continue; }
         const f = fading ? Math.max(0, fadeLeft / 0.8) : 1;
         _p.set(t.x, t.y, t.z); _q.set(r.x, r.y, r.z, r.w); _s.set(b.hx * 2 * f, b.hy * 2 * f, b.hz * 2 * f);
         _m.compose(_p, _q, _s);
@@ -265,7 +369,8 @@ export class DebrisSystem {
   _freeBox(b) {
     if (!b.active) return;
     b.active = false;
-    if (b.body) { this.ctx.physics.removeBody(b.body); b.body = null; }
+    // FIX-HITCH2: keep the body for the next spawnBox of this slot (disable ~1 us vs remove ~25-110 us)
+    if (b.body) { try { b.body.setEnabled(false); } catch { this.ctx.physics.removeBody(b.body); b.body = null; b.col = null; } }
     this.mesh.setMatrixAt(b.i, _zero);
     this._dirty = true;
     const k = this.live.indexOf(b.i);
@@ -285,6 +390,8 @@ export class DebrisSystem {
     this._off?.();
     for (const it of [...this.items]) this._removeItem(it);
     for (const i of [...this.live]) this._freeBox(this.boxes[i]);
+    // pooled (disabled) bodies: the physics world is freed right after (Game._disposeCtx); just drop the references
+    for (const b of this.boxes) { if (b.col) this.ctx.physics.unregister?.(b.col); b.body = null; b.col = null; b.ud = null; }
     this.mesh.parent?.remove(this.mesh);
     if (this.rmesh) { this.rmesh.parent?.remove(this.rmesh); this.rmesh.dispose?.(); this.rmesh = null; }
     this.rubble.length = 0; this.rubbleFree.length = 0; this.postStep.length = 0;

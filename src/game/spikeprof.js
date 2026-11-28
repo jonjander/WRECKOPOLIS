@@ -115,7 +115,7 @@ export class SpikeProfiler {
     this._wrapLoop();
     bus.on('game:event-loaded', ({ mode }) => {
       this.loadedAt = this.t; this.mode = mode;
-      this.gaps.length = 0; this.works.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0);
+      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0);
       this.newProgFrames = 0; this.cal.length = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
@@ -128,8 +128,12 @@ export class SpikeProfiler {
             const c = this.game.ctx, d = c.debris; let dA = 0, dN = 0, iA = 0, slow = 0;
             for (const i of d.live) { const b = d.boxes[i].body; if (!b) continue; dN++; if (!b.isSleeping()) { dA++; const v = b.linvel(), w = b.angvel(); if (Math.hypot(v.x, v.y, v.z) < 0.3 && Math.hypot(w.x, w.y, w.z) < 0.6) slow++; } }
             for (const it of d.items) if (!it.body.isSleeping()) iA++;
-            let all = 0; c.physics.world.bodies.forEach((b) => { if (b.isDynamic() && !b.isSleeping()) all++; });
-            console.log(`[sleep] t=${this.rel().toFixed(1)} debrisBoxes awake ${dA}/${dN} (slow-but-awake ${slow}) items awake ${iA}/${d.items.length} props awake ${this.game.mode?.track?.props?.active?.length ?? '-'} allAwake ${all}`);
+            let all = 0, dis = 0; c.physics.world.bodies.forEach((b) => { if (!b.isEnabled()) dis++; else if (b.isDynamic() && !b.isSleeping()) all++; });
+            // FIX-HITCH2: what are the awake debris doing? speed / age histogram
+            const sp = [0, 0, 0, 0, 0], ag = [0, 0, 0, 0, 0];
+            let ylo = 1e9, yhi = -1e9, fast = '';
+            for (const i of d.live) { const bx = d.boxes[i]; const b = bx.body; if (!b || b.isSleeping()) continue; const v = b.linvel(); const s = Math.hypot(v.x, v.y, v.z); sp[s < 0.3 ? 0 : s < 1 ? 1 : s < 3 ? 2 : s < 10 ? 3 : 4]++; const a = bx.age; ag[a < 1 ? 0 : a < 2 ? 1 : a < 4 ? 2 : a < 8 ? 3 : 4]++; const t = b.translation(); ylo = Math.min(ylo, t.y); yhi = Math.max(yhi, t.y); if (s > 10 && fast.length < 200) fast += ` (${t.x.toFixed(0)},${t.y.toFixed(1)},${t.z.toFixed(0)} v=${v.x.toFixed(0)},${v.y.toFixed(0)},${v.z.toFixed(0)})`; }
+            console.log(`[sleep] t=${this.rel().toFixed(1)} debrisBoxes awake ${dA}/${dN} (slow-but-awake ${slow}) speed[<.3,<1,<3,<10,10+]=${sp.join('/')} age[<1,<2,<4,<8,8+]=${ag.join('/')} y=${ylo.toFixed(1)}..${yhi.toFixed(1)} items awake ${iA}/${d.items.length} props awake ${this.game.mode?.track?.props?.active?.length ?? '-'} allAwake ${all} disabled ${dis}${fast ? ' fast:' + fast : ''}`);
           } catch (e) { console.warn('[sleep]', e); }
         }, 2000);
       }
@@ -311,7 +315,11 @@ export class SpikeProfiler {
     // late-instrument things created after load (blood system, newly spawned cars / AIs)
     const m = this.game.mode;
     if (m && m === this.mode && (this.frameNo & 31) === 0) {
-      if (m.blood && !m.blood.__prof) { m.blood.__prof = true; this.wrap(m.blood, 'update', 'U.blood'); this.wrap(m.blood, 'fixedUpdate', 'F.blood'); }
+      if (m.blood && !m.blood.__prof) {
+        m.blood.__prof = true; this.wrap(m.blood, 'update', 'U.blood'); this.wrap(m.blood, 'fixedUpdate', 'F.blood');
+        // FIX-HITCH2: ragdoll spawn / freeze costs
+        this.wrap(m.blood, '_hitWalker', 'blood.hit'); this.wrap(m.blood, '_spawnRag', 'blood.spawnRag'); this.wrap(m.blood, '_freeze', 'blood.freeze');
+      }
       for (const car of m.cars?.values?.() || []) this._instrumentCar(car);
     }
     const info = this.game.renderer?.renderer?.info;
@@ -322,6 +330,10 @@ export class SpikeProfiler {
     const recording = this.loadedAt !== null && this.t - this.loadedAt > this.warm && this.game.mode && !this.game.paused;
     if (recording) {
       this.gaps.push(this.gap); this.works.push(work);
+      // FIX-HITCH2: CPU-side work without the render call (the GPU is shared with other apps on the test PC, which
+      // inflates R.* by 2-4x in some frames): the A/B metric for simulation-side hitches
+      const rt = this.index.get('R.total');
+      (this.sims || (this.sims = [])).push(work - (rt !== undefined ? this.vals[rt] : 0));
       for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; this.cntAll[i] += this.counts[i]; if (v > this.maxAll[i]) this.maxAll[i] = v; }
       if (newProgs) this.newProgFrames++;
       // Rapier cost per step vs live debris pieces (robust A/B metric under machine noise)
@@ -377,6 +389,9 @@ export class SpikeProfiler {
     const over = (arr, x) => arr.reduce((n, v) => n + (v > x ? 1 : 0), 0);
     const calMed = pct(this.cal, 0.5);
     console.log(`[prof] SUMMARY cpuCal=${calMed.toFixed(2)}ms frames=${g.length} gap p50=${pct(g, 0.5).toFixed(1)} p95=${pct(g, 0.95).toFixed(1)} p99=${pct(g, 0.99).toFixed(1)} max=${pct(g, 1).toFixed(1)} | >25ms:${over(g, 25)} >33ms:${over(g, 33)} >50ms:${over(g, 50)} | work p50=${pct(w, 0.5).toFixed(1)} p99=${pct(w, 0.99).toFixed(1)} max=${pct(w, 1).toFixed(1)} | newProgFrames=${this.newProgFrames} programs=${this._programs().length}`);
+    const s = this.sims || [];
+    console.log(`[prof] SIM (work - render) p50=${pct(s, 0.5).toFixed(1)} p95=${pct(s, 0.95).toFixed(1)} p99=${pct(s, 0.99).toFixed(1)} max=${pct(s, 1).toFixed(1)} | >10ms:${over(s, 10)} >16ms:${over(s, 16)} >25ms:${over(s, 25)}`);
+    try { const d = this.game.ctx?.debris; if (d?.stats) console.log(`[prof] debris live=${d.live.length} rubble=${d.rubble?.length} stats=${JSON.stringify(d.stats)}`); } catch {}
     const rb = this.rapBins;
     console.log('[prof] rapier ms/step by live debris: ' + [0, 1, 2, 3, 4].map((b) => `${b * 100}${b === 4 ? '+' : '-' + (b * 100 + 99)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
     const tops = [];
@@ -391,7 +406,7 @@ export class SpikeProfiler {
     const ev = [];
     for (let i = 0; i < this.names.length; i++) {
       const n = this.names[i];
-      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
+      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.|blood\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
     }
     ev.sort((x, y) => y[1] - x[1]);
     console.log('[prof] handlers total ms/calls/maxFrame: ' + ev.slice(0, 40).map(([n, v, c, mx]) => `${n}=${v.toFixed(0)}/${c}/${mx.toFixed(1)}`).join(' '));
