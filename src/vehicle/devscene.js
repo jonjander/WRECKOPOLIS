@@ -428,6 +428,7 @@ export async function run(ctx, args) {
     getHudState() { const c = local; return { kind: 'dev', countdown: 0, started: true, speedKmh: c.speedKmh, rpm: c.rpm, maxRpm: c.maxRpm, gear: c.gear, nitro: c.nitro, health: c.health }; },
     isOver() { return false; },
     dispose() {
+      Car.debug = false;
       if (args.closeup) ctx.cameraRig.setOverride(null);
       for (const off of subs) off();
       for (const c of cars.values()) { try { ctx.audio.detachCar?.(c); } catch {} try { ctx.fx.detachCar?.(c); } catch {} c.dispose(); }
