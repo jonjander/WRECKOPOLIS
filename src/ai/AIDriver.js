@@ -164,7 +164,17 @@ export class AIDriver {
     if (!c) return;
     const t0 = performance.now();
     try {
-      this._update(dt, world);
+      if (!(Number.isFinite(car.speed) && Number.isFinite(car.velocity?.x) && Number.isFinite(car.forward?.x))) {
+        c.throttle = 0; c.brake = 0; c.steer = 0; c.handbrake = false; c.nitro = false; // bad physics state: stay neutral
+      } else {
+        this._update(dt, world);
+        // final sanity: valid ranges only, never NaN into the vehicle
+        c.throttle = Number.isFinite(c.throttle) ? clamp(c.throttle, 0, 1) : 0;
+        c.brake = Number.isFinite(c.brake) ? clamp(c.brake, 0, 1) : 0;
+        c.steer = Number.isFinite(c.steer) ? clamp(c.steer, -1, 1) : 0;
+        if (!Number.isFinite(this._lastSteer)) this._lastSteer = 0;
+        c.handbrake = !!c.handbrake; c.nitro = !!c.nitro;
+      }
     } catch (e) {
       if (!this._errLogged) { this._errLogged = true; console.error('[ai] driver error', e && e.stack || e); }
       c.throttle = 0.5; c.brake = 0; c.handbrake = false; c.nitro = false;
