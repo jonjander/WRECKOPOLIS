@@ -1,0 +1,660 @@
+// WORLD: theme decoration for circuits — buildings, sidewalk furniture, destructible clusters, billboards, landmarks.
+// Everything is placed deterministically from the track rng (identical on every peer).
+import * as THREE from 'three';
+import { addBuilding, addBillboard, addHouse, addContainerStack, addCrane, addStaticTree, TINTS } from './buildings.js';
+import { atlasCount, atlasUV } from './textures.js';
+import { col, shade } from './geom.js';
+
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+/** Occupancy grid (2D) for footprint overlap tests. */
+class Occupancy {
+  constructor(cell = 3) { this.cell = cell; this.set = new Set(); }
+  key(gx, gz) { return gx * 100003 + gz; }
+  cellsOf(corners, fn) {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const c of corners) { minX = Math.min(minX, c.x); maxX = Math.max(maxX, c.x); minZ = Math.min(minZ, c.z); maxZ = Math.max(maxZ, c.z); }
+    const cs = this.cell;
+    for (let gx = Math.floor(minX / cs); gx <= Math.floor(maxX / cs); gx++) for (let gz = Math.floor(minZ / cs); gz <= Math.floor(maxZ / cs); gz++) {
+      const px = (gx + 0.5) * cs, pz = (gz + 0.5) * cs;
+      if (pointInQuad(px, pz, corners)) { if (fn(this.key(gx, gz)) === false) return false; }
+    }
+    return true;
+  }
+  free(corners) { return this.cellsOf(corners, (k) => !this.set.has(k)); }
+  mark(corners) { this.cellsOf(corners, (k) => { this.set.add(k); }); }
+}
+function pointInQuad(px, pz, c) {
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = c[i], b = c[(i + 1) % 4];
+    const cr = (b.x - a.x) * (pz - a.z) - (b.z - a.z) * (px - a.x);
+    if (cr !== 0) { const s = Math.sign(cr); if (sign === 0) sign = s; else if (s !== sign) return false; }
+  }
+  return true;
+}
+function footprint(x, z, yaw, w, d, pad = 0) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), hw = w / 2 + pad, hd = d / 2 + pad;
+  return [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([lx, lz]) => ({ x: x + lx * cs + lz * sn, z: z - lx * sn + lz * cs }));
+}
+
+const THEMES = {
+  downtown: {
+    rows: [{ setback: 1.2, wMin: 12, wMax: 28, dMin: 14, dMax: 24, hMin: 10, hMax: 32, shop: 0.85 }, { setback: 26, wMin: 16, wMax: 32, dMin: 16, dMax: 28, hMin: 28, hMax: 90, shop: 0 }],
+    styles: [['brick', 3], ['stucco', 2], ['concrete', 2], ['panel', 1], ['office', 2]],
+    filler: { hMin: 30, hMax: 120, step: 34, styles: [['office', 4], ['concrete', 2], ['panel', 2], ['brick', 1]] },
+    sidewalk: ['lamp', 'hydrant', 'trash', 'newsbox', 'mailbox', 'bench', 'phone', 'planter', 'busstop', 'stand', 'tree', 'sign'],
+    lampEvery: 24,
+  },
+  suburb: {
+    houses: true,
+    sidewalk: ['lamp', 'hydrant', 'mailbox', 'trash', 'tree', 'sign', 'bench'],
+    lampEvery: 34,
+  },
+  industrial: {
+    rows: [{ setback: 2, wMin: 24, wMax: 48, dMin: 20, dMax: 34, hMin: 9, hMax: 16, shop: 0, style: 'warehouse' }],
+    styles: [['warehouse', 5], ['concrete', 1]],
+    sidewalk: ['lamp', 'barrel', 'barrel_y', 'pallets', 'crate', 'boom', 'tires', 'dumpster', 'propane', 'cone', 'forklift'],
+    lampEvery: 30,
+  },
+  beach: {
+    rows: [{ setback: 1.5, wMin: 10, wMax: 20, dMin: 10, dMax: 16, hMin: 6, hMax: 14, shop: 0.9 }],
+    styles: [['stucco', 5], ['panel', 1]],
+    sidewalk: ['palm', 'trash', 'bench', 'stand', 'ball', 'potty', 'newsbox', 'lamp'],
+    lampEvery: 30,
+  },
+};
+
+function pickWeighted(rng, list) {
+  let t = 0; for (const [, w] of list) t += w;
+  let r = rng.next() * t;
+  for (const [v, w] of list) { r -= w; if (r <= 0) return v; }
+  return list[0][0];
+}
+
+export function decorateTrack(track, rng) {
+  const theme = track.def.theme;
+  const L = track.def.layout;
+  const cfg = THEMES[theme] || THEMES.downtown;
+  const occ = new Occupancy(3);
+  track.occupancy = occ;
+  const P = track.path, S = P.samples, n = S.length;
+  // reserve road corridor in occupancy
+  for (let i = 0; i < n; i += 2) {
+    const s = S[i];
+    const yaw = Math.atan2(s.tangent.x, s.tangent.z);
+    const off = Math.max(track.barrierOffset.L[i], track.barrierOffset.R[i]) + 1;
+    occ.mark(footprint(s.position.x, s.position.z, yaw, off * 2, 6));
+  }
+  const ctx = { track, rng, occ, cfg, theme };
+  if (L.water) setupWater(ctx);
+  if (cfg.houses) placeHouses(ctx);
+  else if (cfg.rows) for (const row of cfg.rows) placeRow(ctx, row);
+  if (cfg.filler) placeFiller(ctx);
+  if (L.landmarks) for (const lm of L.landmarks) placeLandmark(ctx, lm);
+  placeSidewalkFurniture(ctx);
+  placeCornerClusters(ctx);
+  placeRunoffs(ctx);
+  placeBillboards(ctx);
+  placeCrosswalks(ctx);
+  if (theme === 'industrial') placeDocks(ctx);
+  if (theme === 'suburb') placeSuburbExtras(ctx);
+  if (theme === 'beach') placeBeachExtras(ctx);
+}
+
+// ------------------------------------------------------------------------------------------------ helpers
+function sideFrame(track, i, sg, offset) {
+  const S = track.path.samples, s = S[i], r = track.rights[i];
+  const x = s.position.x + r.x * sg * offset, z = s.position.z + r.z * sg * offset;
+  // local +z facing the road
+  const fx = -r.x * sg, fz = -r.z * sg;
+  return { x, z, yaw: Math.atan2(fx, fz), y: s.position.y, fx, fz };
+}
+
+function validFootprint(track, corners, minDist) {
+  for (const c of corners) {
+    const rc = track.roadCoords(c.x, c.z);
+    if (!rc) return false;
+    const bo = Math.max(track.barrierOffset.L[rc.i], track.barrierOffset.R[rc.i]);
+    if (rc.d < Math.max(minDist, bo + 0.8)) return false;
+  }
+  // edge midpoints too
+  for (let k = 0; k < 4; k++) {
+    const a = corners[k], b = corners[(k + 1) % 4];
+    const rc = track.roadCoords((a.x + b.x) / 2, (a.z + b.z) / 2);
+    if (!rc) return false;
+    const bo = Math.max(track.barrierOffset.L[rc.i], track.barrierOffset.R[rc.i]);
+    if (rc.d < Math.max(minDist, bo + 0.8)) return false;
+  }
+  return true;
+}
+
+function groundRange(track, corners) {
+  let lo = Infinity, hi = -Infinity;
+  for (const c of corners) { const h = track.groundHeightAt(c.x, c.z); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+  return { lo, hi };
+}
+
+function tintFor(rng, style) {
+  if (style === 'brick') return rng.pick(TINTS.brick);
+  if (style === 'office') return rng.pick(TINTS.glass);
+  if (style === 'warehouse') return rng.pick(TINTS.industrial);
+  if (style === 'stucco') return rng.pick(TINTS.pastel);
+  return rng.pick(TINTS.downtown);
+}
+
+let signCursor = 0;
+function placeRow(ctx, row) {
+  const { track, rng, occ, cfg } = ctx;
+  const P = track.path, n = P.samples.length, total = P.length;
+  const signs = atlasCount('signs');
+  for (const sg of [-1, 1]) {
+    const side = sg < 0 ? 'L' : 'R';
+    let s = rng.range(0, 10);
+    while (s < total) {
+      let w = Math.round(rng.range(row.wMin, row.wMax) / 4) * 4;
+      const d = rng.range(row.dMin, row.dMax);
+      const i = Math.floor(((s + w / 2) / total) * n) % n;
+      const off = track.barrierOffset[side][i] + row.setback + d / 2;
+      const f = sideFrame(track, i, sg, off);
+      let ok = false;
+      for (let tries = 0; tries < 3 && !ok; tries++) {
+        const fp = footprint(f.x, f.z, f.yaw, w, d);
+        if (validFootprint(track, fp, track.hw + track.sw + 1) && occ.free(fp)) {
+          ok = true;
+          occ.mark(fp);
+          const gr = groundRange(track, fp);
+          const style = row.style || pickWeighted(rng, cfg.styles);
+          const h = Math.round(rng.range(row.hMin, row.hMax) / 3.5) * 3.5 + 0.2;
+          const front = track.groundHeightAt(f.x + f.fx * d / 2, f.z + f.fz * d / 2);
+          const shop = rng.chance(row.shop || 0) && style !== 'office' && style !== 'warehouse';
+          addBuilding(track, {
+            x: f.x, z: f.z, y: Math.max(gr.lo, front - 0.1), yBase: gr.lo, yaw: f.yaw, w, d, h, style, tint: tintFor(rng, style), rng,
+            shop, signIndex: shop ? (signCursor++ % signs) : null, setback: h > 30 && rng.chance(0.5),
+            billboard: !shop && h < 30 && rng.chance(0.18) ? rng.int(0, atlasCount('billboards') - 1) : null,
+            graffiti: rng.chance(0.3) ? rng.int(0, atlasCount('graffiti') - 1) : null,
+          });
+        } else { w = Math.max(8, w - 4); }
+      }
+      s += w + rng.range(0.5, 3);
+    }
+  }
+}
+
+function placeFiller(ctx) {
+  const { track, rng, occ, cfg } = ctx;
+  const F = cfg.filler, f = track.field;
+  const step = F.step;
+  const x0 = f.x0, z0 = f.z0, x1 = f.x0 + f.nx * f.cell, z1 = f.z0 + f.nz * f.cell;
+  for (let x = x0 + step; x < x1 - step; x += step) for (let z = z0 + step; z < z1 - step; z += step) {
+    const px = x + rng.range(-5, 5), pz = z + rng.range(-5, 5);
+    const rc = track.roadCoords(px, pz);
+    if (!rc || rc.d < 50) continue;
+    const s = track.path.samples[rc.i];
+    const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rng.chance(0.5) ? 0 : Math.PI / 2);
+    const w = Math.round(rng.range(16, 28) / 4) * 4, d = rng.range(16, 28);
+    const fp = footprint(px, pz, yaw, w, d);
+    if (!occ.free(fp)) continue;
+    occ.mark(fp);
+    const gr = groundRange(track, fp);
+    const style = pickWeighted(rng, F.styles);
+    const farK = THREE.MathUtils.clamp((rc.d - 50) / 120, 0, 1);
+    const h = Math.round(rng.range(F.hMin, F.hMax) * (0.6 + farK * 0.6) / 3.5) * 3.5;
+    addBuilding(track, { x: px, z: pz, y: gr.lo, yBase: gr.lo, yaw, w, d, h, style, tint: tintFor(rng, style), rng, shop: false, signIndex: null, setback: rng.chance(0.5), billboard: null, graffiti: null });
+  }
+}
+
+function placeHouses(ctx) {
+  const { track, rng, occ } = ctx;
+  const P = track.path, n = P.samples.length, total = P.length;
+  const roofs = [0xc0392b, 0x8a4a2a, 0x5a6a7a, 0x3a5a8a, 0x6a3a2a, 0x2a6a4a];
+  for (const sg of [-1, 1]) {
+    const side = sg < 0 ? 'L' : 'R';
+    let s = rng.range(0, 12);
+    while (s < total) {
+      const lot = rng.range(24, 32);
+      const i = Math.floor(((s + lot / 2) / total) * n) % n;
+      const w = rng.range(10, 14), d = rng.range(9, 12);
+      const garage = rng.chance(0.6);
+      const off = track.barrierOffset[side][i] + 1.5 + d / 2;
+      const f = sideFrame(track, i, sg, off);
+      // shift house so garage fits within lot
+      const fp = footprint(f.x, f.z, f.yaw, w + (garage ? 13 : 2), d + 2);
+      if (validFootprint(track, fp, track.hw + track.sw + 1) && occ.free(fp)) {
+        occ.mark(fp);
+        const gr = groundRange(track, fp);
+        addHouse(track, { x: f.x, z: f.z, y: gr.lo + 0.1, yBase: gr.lo, yaw: f.yaw, w, d, floors: rng.chance(0.5) ? 2 : 1, tint: rng.pick(TINTS.house), roofColor: rng.pick(roofs), rng, garage });
+        // backyard trees
+        const back = sideFrame(track, i, sg, off + d / 2 + 6);
+        if (rng.chance(0.8)) addStaticTree(track, back.x + rng.range(-5, 5), track.groundHeightAt(back.x, back.z), back.z + rng.range(-5, 5), rng, rng.chance(0.3) ? 'pine' : 'round');
+      }
+      s += lot;
+    }
+  }
+  // second ring of houses (scenery) + trees
+  const f = track.field;
+  for (let k = 0; k < 260; k++) {
+    const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
+    const rc = track.roadCoords(x, z);
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 30 || rc.d > 200) continue;
+    if (rng.chance(0.45)) {
+      const s = track.path.samples[rc.i];
+      const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rc.lat > 0 ? -Math.PI / 2 : Math.PI / 2);
+      const w = rng.range(10, 14), d = rng.range(9, 12);
+      const fp = footprint(x, z, yaw, w + 2, d + 2);
+      if (!occ.free(fp)) continue;
+      occ.mark(fp);
+      const gr = groundRange(track, fp);
+      addHouse(track, { x, z, y: gr.lo + 0.1, yBase: gr.lo, yaw, w, d, floors: rng.chance(0.5) ? 2 : 1, tint: rng.pick(TINTS.house), roofColor: rng.pick(roofs), rng, garage: false });
+    } else {
+      const fp = footprint(x, z, 0, 4, 4);
+      if (!occ.free(fp)) continue;
+      addStaticTree(track, x, track.groundHeightAt(x, z), z, rng, rng.chance(0.35) ? 'pine' : 'round');
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ props
+function propAt(track, kind, x, z, yaw) {
+  const y = track.groundHeightAt(x, z);
+  return track.props.add(kind, x, y, z, yaw);
+}
+
+function placeSidewalkFurniture(ctx) {
+  const { track, rng, cfg } = ctx;
+  const P = track.path, S = P.samples, n = S.length, total = P.length;
+  const hw = track.hw, sw = track.sw;
+  const ds = total / n;
+  const pool = cfg.sidewalk;
+  for (const sg of [-1, 1]) {
+    // lamps at the outer sidewalk edge
+    const lampKind = ctx.theme === 'beach' ? 'palm' : 'lamp';
+    for (let s = rng.range(0, 10); s < total; s += cfg.lampEvery) {
+      const i = Math.floor(s / ds) % n;
+      if (S[i].curvature > 0.03) continue;
+      const f = sideFrame(track, i, sg, hw + sw - 0.6);
+      propAt(track, lampKind, f.x, f.z, f.yaw);
+    }
+    // furniture between lamps
+    for (let s = rng.range(4, 9); s < total; s += rng.range(5, 10)) {
+      const i = Math.floor(s / ds) % n;
+      const kind = rng.pick(pool);
+      if (kind === 'lamp' || kind === 'palm') continue;
+      const inner = kind === 'tree' || kind === 'planter' || kind === 'busstop' || kind === 'phone' || kind === 'dumpster' || kind === 'forklift';
+      const off = inner ? hw + sw - 1.4 : hw + rng.range(1.2, sw - 1.0);
+      const f = sideFrame(track, i, sg, off);
+      let yaw = f.yaw;
+      if (kind === 'bench' || kind === 'busstop' || kind === 'stand') yaw = f.yaw; // face the road
+      else yaw = f.yaw + rng.range(-0.3, 0.3);
+      propAt(track, kind, f.x, f.z, yaw);
+      if (kind === 'trash' && rng.chance(0.4)) { const g = sideFrame(track, (i + 1) % n, sg, off); propAt(track, 'trash', g.x, g.z, yaw); }
+    }
+  }
+}
+
+function placeCornerClusters(ctx) {
+  const { track, rng } = ctx;
+  const P = track.path, S = P.samples, n = S.length;
+  const hw = track.hw;
+  // find corner apexes (curvature local maxima)
+  const apex = [];
+  for (let i = 0; i < n; i++) {
+    const c = S[i].curvature;
+    if (c < 0.014) continue;
+    let isMax = true;
+    for (let k = -12; k <= 12; k++) if (S[(i + k + n) % n].curvature > c) { isMax = false; break; }
+    if (isMax && (!apex.length || i - apex[apex.length - 1] > 20)) apex.push(i);
+  }
+  for (const i of apex) {
+    const turnRight = S[i].curvatureSigned > 0;
+    const outer = turnRight ? -1 : 1; // outer side sign
+    // tire stacks + explosive barrels on the outer sidewalk past the apex
+    for (let k = -14; k <= 22; k += 3) {
+      const j = (i + k + n) % n;
+      const f = sideFrame(track, j, outer, hw + track.sw - 1.1);
+      propAt(track, rng.chance(0.75) ? 'tires' : 'tirewall', f.x, f.z, f.yaw);
+    }
+    // a little explosive party
+    const j0 = (i + 6) % n;
+    const base = sideFrame(track, j0, outer, hw + 2.2);
+    const kinds = ['boom', 'boom', 'barrel', 'boom', 'barrel_y', 'propane', 'crate', 'crate'];
+    for (let k = 0; k < kinds.length; k++) {
+      const a = k * 2.4, r = 0.7 + (k % 3) * 0.75;
+      propAt(track, kinds[k], base.x + Math.cos(a) * r, base.z + Math.sin(a) * r, rng.next() * 6);
+    }
+    // cones lining the inner apex on the road edge
+    const inner = -outer;
+    for (let k = -10; k <= 10; k += 2) {
+      const j = (i + k + n) % n;
+      const f = sideFrame(track, j, inner, hw - 0.6);
+      propAt(track, 'cone', f.x, f.z, 0);
+    }
+  }
+  // road works chicane on long straights: barriers + cones + crates in one lane
+  let last = -999;
+  for (let i = 0; i < n; i += 6) {
+    if (i - last < 160) continue;
+    let straight = true;
+    for (let k = 0; k < 40; k++) if (S[(i + k) % n].curvature > 0.006) { straight = false; break; }
+    if (!straight || i < 60 || i > n - 40) continue;
+    last = i;
+    const sg = rng.sign();
+    for (let k = 0; k < 18; k += 2) {
+      const j = (i + k) % n;
+      const f = sideFrame(track, j, sg, hw - 2.2);
+      propAt(track, k % 4 === 0 ? 'barrier' : 'cone', f.x, f.z, f.yaw + Math.PI / 2);
+    }
+    const c = sideFrame(track, (i + 9) % n, sg, hw - 4.0);
+    propAt(track, 'crate', c.x, c.z, rng.next());
+    propAt(track, 'pallets', c.x + 1.3, c.z + 0.4, rng.next());
+    propAt(track, 'boom', c.x - 1.0, c.z - 1.0, 0);
+  }
+}
+
+function placeRunoffs(ctx) {
+  const { track, rng, theme } = ctx;
+  const P = track.path, S = P.samples, n = S.length;
+  const fenceKind = theme === 'suburb' ? 'picket' : theme === 'industrial' ? 'woodfence' : 'woodfence';
+  for (const r of track.runoffs || []) {
+    const sides = r.side === 'both' ? [-1, 1] : [r.side === 'L' ? -1 : 1];
+    const i0 = Math.floor(r.t0 * n), len = Math.floor((((r.t1 - r.t0) + 1) % 1) * n);
+    for (const sg of sides) {
+      const side = sg < 0 ? 'L' : 'R';
+      // fence line at the normal barrier distance
+      for (let k = 4; k < len - 4; k += 1) {
+        const i = (i0 + k) % n;
+        const extra = track.barrierOffset[side][i] - (track.hw + track.sw);
+        if (extra < 4) continue;
+        if (k % 2) continue;
+        const f = sideFrame(track, i, sg, track.hw + track.sw + 0.2);
+        propAt(track, fenceKind, f.x, f.z, f.yaw);
+      }
+      // lot contents
+      const lotKinds = theme === 'suburb' ? ['gnome', 'gnome', 'trash', 'hay', 'cart', 'junkcar', 'ball', 'stand', 'potty']
+        : theme === 'industrial' ? ['crate', 'pallets', 'barrel', 'boom', 'propane', 'junkcar2', 'tires', 'dumpster', 'forklift']
+          : ['junkcar', 'junkcar2', 'junkcar3', 'dumpster', 'crate', 'boom', 'cart', 'potty', 'stand', 'tires'];
+      for (let k = 6; k < len - 6; k += 4) {
+        const i = (i0 + k) % n;
+        const extra = track.barrierOffset[side][i] - (track.hw + track.sw);
+        if (extra < 8) continue;
+        const f = sideFrame(track, i, sg, track.hw + track.sw + rng.range(3, extra - 2));
+        propAt(track, rng.pick(lotKinds), f.x, f.z, rng.next() * 6.28);
+      }
+    }
+  }
+}
+
+function placeBillboards(ctx) {
+  const { track, rng } = ctx;
+  const P = track.path, S = P.samples, n = S.length, total = P.length;
+  const count = atlasCount('billboards');
+  let k = 0;
+  for (let s = 80; s < total - 40; s += rng.range(150, 230)) {
+    const i = Math.floor((s / total) * n);
+    const sg = rng.sign();
+    const side = sg < 0 ? 'L' : 'R';
+    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 2.5);
+    const fp = footprint(f.x, f.z, f.yaw, 14, 2);
+    if (!track.occupancy.free(fp)) continue;
+    track.occupancy.mark(fp);
+    addBillboard(track, V(f.x, track.groundHeightAt(f.x, f.z), f.z), f.yaw, (k++) % count, 13, 5.5);
+  }
+}
+
+function placeCrosswalks(ctx) {
+  const { track, rng } = ctx;
+  if (ctx.theme === 'industrial') return;
+  const P = track.path, S = P.samples, n = S.length, hw = track.hw;
+  const dec = track.sets.get('decal');
+  let last = -999;
+  for (let i = 30; i < n - 30; i += 4) {
+    if (i - last < 110) continue;
+    let straight = true;
+    for (let k = -8; k <= 8; k++) if (S[(i + k + n) % n].curvature > 0.006) { straight = false; break; }
+    if (!straight) continue;
+    // keep away from jumps
+    const t = i / n;
+    if (track.jumps.some((j) => t > j.t0 - 0.02 && t < j.t1 + 0.02)) continue;
+    last = i;
+    const s = S[i], r = track.rights[i], tg = s.tangent, p = s.position;
+    const w = 2.6, y = p.y + 0.025;
+    const q = (a, b) => V(p.x + r.x * a + tg.x * b, y, p.z + r.z * a + tg.z * b);
+    dec.quad(q(-hw, -w), q(hw, -w), q(hw, w), q(-hw, w), [0, 0, hw * 2 / 6, 1], [1, 1, 1], V(0, 1, 0));
+    // traffic lights on both corners
+    for (const sg of [-1, 1]) {
+      const f = sideFrame(track, (i + sg * 3 + n) % n, sg, hw + 0.9);
+      propAt(track, 'traffic', f.x, f.z, f.yaw);
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ theme specials
+function setupWater(ctx) {
+  const { track } = ctx;
+  const W = track.def.layout.water;
+  track.waterLevel = W.level ?? -1.2;
+  // water on one side of the line (a·x + b·z > c) => harbor
+  track.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c;
+}
+
+function placeDocks(ctx) {
+  const { track, rng, occ } = ctx;
+  const f = track.field;
+  // container stacks + cranes in free land spots
+  let cranes = 0;
+  for (let k = 0; k < 500; k++) {
+    const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
+    const rc = track.roadCoords(x, z);
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 6 || rc.d > 170) continue;
+    if (track.waterMask && track.waterMask(x, z)) {
+      // cranes stand on the quay edge
+      continue;
+    }
+    const s = track.path.samples[rc.i];
+    const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rng.chance(0.5) ? 0 : Math.PI / 2);
+    const rows = rng.int(1, 3), cols = rng.int(2, 5), lv = rng.int(1, 4);
+    const fp = footprint(x, z, yaw, cols * 2.7 + 1, rows * 12.8 + 1);
+    if (!occ.free(fp) || !validFootprint(track, fp, 0)) continue;
+    occ.mark(fp);
+    addContainerStack(track, x, groundRange(track, fp).lo, z, yaw, rows, cols, lv, rng);
+  }
+  // cranes along the waterline
+  const W = track.def.layout.water;
+  const S = track.path.samples, n = S.length;
+  for (let i = 0; i < n && cranes < 6; i += 37) {
+    const s = S[i];
+    for (const sg of [-1, 1]) {
+      const side = sg < 0 ? 'L' : 'R';
+      const fr = sideFrame(track, i, sg, track.barrierOffset[side][i] + 14);
+      if (!track.waterMask(fr.x + fr.fx * -14, fr.z + fr.fz * -14)) continue;
+      const fp = footprint(fr.x, fr.z, fr.yaw, 20, 14);
+      if (!occ.free(fp)) continue;
+      occ.mark(fp);
+      // boom points away from the road (over water): crane local -z => away from road => yaw = fr.yaw
+      addCrane(track, fr.x, groundRange(track, fp).lo, fr.z, fr.yaw, rng.pick([0xe8b020, 0xd8402a, 0x2a8ad8]));
+      cranes++;
+    }
+  }
+  void W;
+  // moored ship hulls far in the water (scenery)
+  const fl = track.sets.get('flat');
+  for (let k = 0; k < 3; k++) {
+    const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
+    if (!track.waterMask(x, z)) continue;
+    const rc = track.roadCoords(x, z);
+    if (rc && rc.d < 60) continue;
+    const yaw = rng.next() * 3;
+    const y = track.waterLevel;
+    fl.box(x, y + 2, z, 18, 8, 90, yaw, { color: col(rng.pick([0xc0302a, 0x2a4a9a, 0x1a8a5a])), top: col(0xb0a090) });
+    fl.box(x - Math.sin(yaw) * 30, y + 10, z - Math.cos(yaw) * 30, 14, 9, 14, yaw, { color: col(0xf4f4f4) });
+  }
+}
+
+function placeSuburbExtras(ctx) {
+  const { track, rng } = ctx;
+  const P = track.path, S = P.samples, n = S.length, hw = track.hw, sw = track.sw;
+  // picket fences + mailboxes + gnomes in front of houses (between barrier zone and houses are hedges; lawns behind)
+  for (const sg of [-1, 1]) {
+    const side = sg < 0 ? 'L' : 'R';
+    for (let i = 0; i < n; i += 2) {
+      const extra = track.barrierOffset[side][i] - (hw + sw);
+      if (extra < 5) continue;
+      if (i % 4 === 0) { const f = sideFrame(track, i, sg, hw + sw + 0.3); propAt(track, 'picket', f.x, f.z, f.yaw); }
+    }
+    for (let i = 7; i < n; i += 13) {
+      const f = sideFrame(track, i, sg, hw + sw - 0.5);
+      propAt(track, 'mailbox', f.x, f.z, f.yaw);
+      if (rng.chance(0.4)) { const g = sideFrame(track, (i + 2) % n, sg, hw + sw - 0.8); propAt(track, 'trash', g.x, g.z, rng.next() * 6); }
+    }
+  }
+  // lawn goodies inside widened verges
+  for (const sg of [-1, 1]) {
+    const side = sg < 0 ? 'L' : 'R';
+    for (let i = 3; i < n; i += 5) {
+      const extra = track.barrierOffset[side][i] - (hw + sw);
+      if (extra < 6) continue;
+      const f = sideFrame(track, i, sg, hw + sw + rng.range(2, extra - 1.5));
+      const k = rng.pick(['gnome', 'gnome', 'ball', 'hay', 'cart', 'trash', 'tree', 'junkcar', 'potty', 'stand']);
+      propAt(track, k, f.x, f.z, rng.next() * 6);
+    }
+  }
+}
+
+function placeBeachExtras(ctx) {
+  const { track, rng } = ctx;
+  const f = track.field;
+  for (let k = 0; k < 200; k++) {
+    const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
+    const rc = track.roadCoords(x, z);
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 4 || rc.d > 160) continue;
+    if (track.waterMask && track.waterMask(x, z)) continue;
+    const fp = footprint(x, z, 0, 3, 3);
+    if (!track.occupancy.free(fp)) continue;
+    addStaticTree(track, x, track.groundHeightAt(x, z), z, rng, 'palm');
+  }
+}
+
+/** Landmarks: overpass, parking garage, gas station, strip mall, construction site (from layout.landmarks). */
+function placeLandmark(ctx, lm) {
+  const { track, rng, occ } = ctx;
+  const P = track.path, S = P.samples, n = S.length;
+  const i = Math.floor(lm.t * n) % n;
+  const s = S[i], r = track.rights[i], p = s.position;
+  const fl = track.sets.get('flat'), met = track.sets.get('metal');
+  if (lm.kind === 'overpass') {
+    const yaw = Math.atan2(r.x, r.z); // deck runs along the right vector (perpendicular to road)
+    const span = 150, y = p.y + 8.5;
+    const fy = Math.atan2(s.tangent.x, s.tangent.z);
+    fl.box(p.x, y, p.z, 14, 1.4, span, yaw, { color: col(0xd8d4cc), top: col(0x8a8a90) });
+    const sp = track.sets.get('sponsors');
+    // deck side panels with sponsor strip (both faces)
+    for (const sg of [-1, 1]) {
+      const c = V(p.x + s.tangent.x * 7.05 * sg, y, p.z + s.tangent.z * 7.05 * sg);
+      const a0 = V(c.x - r.x * span / 2, y - 0.7, c.z - r.z * span / 2), a1 = V(c.x + r.x * span / 2, y - 0.7, c.z + r.z * span / 2);
+      const q = [a0, a1, V(a1.x, y + 1.2, a1.z), V(a0.x, y + 1.2, a0.z)];
+      if (sg < 0) sp.quad(q[0], q[1], q[2], q[3], [0, 0, span / 16, 1], [1, 1, 1]); else sp.quad(q[1], q[0], q[3], q[2], [0, 0, span / 16, 1], [1, 1, 1]);
+    }
+    for (const d of [-1, 1]) for (const off of [track.barrierOffset.R[i] + 3, 40, 65]) {
+      const x = p.x + r.x * off * d, z = p.z + r.z * off * d;
+      const gy = track.groundHeightAt(x, z);
+      fl.box(x, (gy + y) / 2, z, 2.2, y - gy, 2.2, fy, { color: col(0xc8c4bc) });
+      track._staticBox(x, (gy + y) / 2, z, 1.1, (y - gy) / 2, 1.1, fy);
+    }
+    track._staticBox(p.x, y, p.z, 7, 0.7, span / 2, yaw);
+    // a bus driving forever on the overpass? keep it static: a parked truck silhouette
+    fl.box(p.x + r.x * 20, y + 2.2, p.z + r.z * 20, 2.6, 3, 9, yaw, { color: col(0xf0c020) });
+    occ.mark(footprint(p.x, p.z, yaw, 16, span));
+  } else if (lm.kind === 'garage') {
+    // multi-storey parking garage beside the track
+    const sg = lm.side === 'L' ? -1 : 1, side = lm.side || 'R';
+    const w = 40, d = 30;
+    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 2 + d / 2);
+    const fp = footprint(f.x, f.z, f.yaw, w, d);
+    if (!occ.free(fp)) return;
+    occ.mark(fp);
+    const gy = groundRange(track, fp).lo;
+    const cs = Math.cos(f.yaw), sn = Math.sin(f.yaw);
+    const T = (lx, lz) => ({ x: f.x + lx * cs + lz * sn, z: f.z - lx * sn + lz * cs });
+    for (let lv = 0; lv < 4; lv++) {
+      const y = gy + lv * 3.4;
+      fl.box(f.x, y + 0.2, f.z, w, 0.4, d, f.yaw, { color: col(0xd0ccc4), top: col(0x9a9aa0) });
+      // parapet bands with stripes
+      for (const lz of [-d / 2, d / 2]) { const c = T(0, lz); fl.box(c.x, y + 1.0, c.z, w, 1.0, 0.3, f.yaw, { color: lv % 2 ? col(0xf0c020) : col(0xe8e4dc) }); }
+      for (const lx of [-w / 2, w / 2]) { const c = T(lx, 0); fl.box(c.x, y + 1.0, c.z, 0.3, 1.0, d, f.yaw, { color: col(0xe8e4dc) }); }
+      for (let cx = -w / 2 + 4; cx < w / 2; cx += 8) for (const cz of [-d / 2 + 2, d / 2 - 2]) { const c = T(cx, cz); fl.box(c.x, y + 1.9, c.z, 0.6, 3.0, 0.6, f.yaw, { color: col(0xc0bcb4) }); }
+      // parked cars
+      for (let cx = -w / 2 + 4; cx < w / 2 - 2; cx += 4.5) {
+        if (rng.chance(0.4)) continue;
+        const c = T(cx, -d / 2 + 6);
+        fl.box(c.x, y + 1.0, c.z, 1.8, 1.2, 4.2, f.yaw, { color: col(rng.pick([0xd03030, 0x3070d0, 0xf0c020, 0x30a050, 0xf0f0f0, 0xff8020])) });
+      }
+    }
+    const c = T(0, 0);
+    track._staticBox(c.x, gy + 7, c.z, w / 2, 7, d / 2, f.yaw);
+    // big sign on the roof
+    const sgn = T(0, d / 2 - 1);
+    addBillboard(track, V(sgn.x, gy + 13.6, sgn.z), f.yaw, rng.int(0, atlasCount('billboards') - 1), 16, 1);
+  } else if (lm.kind === 'gasstation') {
+    const sg = lm.side === 'L' ? -1 : 1, side = lm.side || 'R';
+    const f = sideFrame(track, i, sg, track.hw + track.sw + 9);
+    const gy = track.groundHeightAt(f.x, f.z);
+    const cs = Math.cos(f.yaw), sn = Math.sin(f.yaw);
+    const T = (lx, lz) => ({ x: f.x + lx * cs + lz * sn, z: f.z - lx * sn + lz * cs });
+    // canopy
+    fl.box(f.x, gy + 5.2, f.z, 22, 0.8, 10, f.yaw, { color: col(0xffffff), colors: { pz: col(0xe0281e), nz: col(0xe0281e), px: col(0xe0281e), nx: col(0xe0281e) } });
+    track.sets.get('neon').box(f.x, gy + 4.75, f.z, 21, 0.1, 9, f.yaw, { color: col(0xfff8e0) });
+    for (const lx of [-7, 0, 7]) {
+      const c = T(lx, 0);
+      fl.box(c.x, gy + 2.6, c.z, 0.5, 5.2, 0.5, f.yaw, { color: col(0xf4f4f4) });
+      const pmp = T(lx, 2.2);
+      propAt(track, 'propane', pmp.x, pmp.z, f.yaw);
+      const pmp2 = T(lx + 1.2, -2.2);
+      propAt(track, 'boom', pmp2.x, pmp2.z, 0);
+    }
+    // shop behind
+    const sh = T(0, -12);
+    addBuilding(track, { x: sh.x, z: sh.z, y: gy, yBase: gy, yaw: f.yaw, w: 16, d: 9, h: 4.2, style: 'stucco', tint: 0xfff4e0, rng, shop: true, signIndex: 15, setback: false, billboard: null, graffiti: null });
+    // price sign pole
+    const ps = T(12, 4);
+    fl.box(ps.x, gy + 4, ps.z, 0.4, 8, 0.4, f.yaw, { color: col(0x808890) });
+    track.sets.get('sign').quad(V(ps.x - cs * 2, gy + 7, ps.z + sn * 2), V(ps.x + cs * 2, gy + 7, ps.z - sn * 2), V(ps.x + cs * 2, gy + 8, ps.z - sn * 2), V(ps.x - cs * 2, gy + 8, ps.z + sn * 2), (() => { const u = atlasUV('signs', 7); return [u.u0, u.v0, u.u1, u.v1]; })(), [1, 1, 1]);
+    occ.mark(footprint(f.x, f.z, f.yaw, 26, 28));
+  } else if (lm.kind === 'construction') {
+    // construction site in a runoff lot: scaffolding, dirt mounds, cones, hay, explosive barrels
+    const sg = lm.side === 'L' ? -1 : 1;
+    for (let k = 0; k < 24; k++) {
+      const j = (i + rng.int(-25, 25) + n) % n;
+      const side = sg < 0 ? 'L' : 'R';
+      const extra = track.barrierOffset[side][j] - (track.hw + track.sw);
+      if (extra < 6) continue;
+      const f = sideFrame(track, j, sg, track.hw + track.sw + rng.range(2, extra - 2));
+      propAt(track, rng.pick(['cone', 'cone', 'barrier', 'hay', 'pallets', 'boom', 'crate', 'potty', 'propane']), f.x, f.z, rng.next() * 6);
+    }
+    // crane tower (static) behind
+    const side = sg < 0 ? 'L' : 'R';
+    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 10);
+    const gy = track.groundHeightAt(f.x, f.z);
+    for (let k = 0; k < 10; k++) met.box(f.x, gy + 2 + k * 4, f.z, 2, 0.3, 2, 0, { color: col(0xf0c020) });
+    for (const [dx, dz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) met.box(f.x + dx, gy + 20, f.z + dz, 0.25, 40, 0.25, 0, { color: col(0xf0c020) });
+    met.box(f.x + Math.sin(f.yaw) * 14, gy + 40.5, f.z + Math.cos(f.yaw) * 14, 1.6, 1.4, 44, f.yaw, { color: col(0xf0c020) });
+    track._staticBox(f.x, gy + 20, f.z, 1.2, 20, 1.2, 0, 'metal');
+  } else if (lm.kind === 'stripmall') {
+    const sg = lm.side === 'L' ? -1 : 1, side = lm.side || 'R';
+    const w = 64, d = 16;
+    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 14 + d / 2);
+    const fp = footprint(f.x, f.z, f.yaw, w, d + 26);
+    if (!occ.free(fp)) return;
+    occ.mark(fp);
+    const gy = groundRange(track, fp).lo;
+    const cs = Math.cos(f.yaw), sn = Math.sin(f.yaw);
+    const T = (lx, lz) => ({ x: f.x + lx * cs + lz * sn, z: f.z - lx * sn + lz * cs });
+    for (let k = 0; k < 4; k++) {
+      const c = T(-w / 2 + 8 + k * 16, 0);
+      addBuilding(track, { x: c.x, z: c.z, y: gy, yBase: gy, yaw: f.yaw, w: 16, d, h: 5.0, style: 'stucco', tint: rng.pick(TINTS.pastel), rng, shop: true, signIndex: (signCursor++) % atlasCount('signs'), setback: false, billboard: null, graffiti: null });
+    }
+    // parking lot (plain asphalt) in front with carts + junk cars
+    const lot = track.sets.get('roadPlain');
+    const a = T(-w / 2, d / 2), b = T(w / 2, d / 2), c2 = T(w / 2, d / 2 + 13), d2 = T(-w / 2, d / 2 + 13);
+    lot.quad(V(a.x, gy + 0.06, a.z), V(d2.x, gy + 0.06, d2.z), V(c2.x, gy + 0.06, c2.z), V(b.x, gy + 0.06, b.z), [0, 0, 13 / 8, w / 8], [1, 1, 1], V(0, 1, 0));
+  }
+}

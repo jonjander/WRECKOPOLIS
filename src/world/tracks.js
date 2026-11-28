@@ -2,10 +2,50 @@
 // type: 'circuit' (race laps), 'arena' (derby bowl), 'stunt' (stunt arenas are built by modes/stunts using environment)
 // theme: 'downtown' | 'suburb' | 'industrial' | 'beach' | 'arena'   timeOfDay: 'day' | 'sunset' | 'dawn' | 'overcast' | 'night'
 // USER REQUIREMENT: the game must be BRIGHT and cheerful — sunny days / golden hour. No dark or depressing default tracks.
+//
+// layout (circuits):
+//   corners   [[x, z, y, radius?], ...]  closed polygon; corners are filleted with `radius`; elevation interpolated between corners
+//   width     road width (m) ; sidewalk (m) ; radius default corner radius ; startFrac (start line position on edge 0)
+//   jumps     [{pos:[x,z], h, up, down}]   kicker ramps built into the road profile
+//   runoffs   [{pos:[x,z], len, side:'L'|'R'|'outer'|'both', depth}]   barrier pushed back -> breakable fences + junk lot
+//   landmarks [{kind:'overpass'|'garage'|'gasstation'|'stripmall'|'construction', pos:[x,z], side}]
+//   barrier   'jersey' | 'hedge' | 'guardrail' | 'concrete' ; extraL/extraR extra verge width
+//   water     {nx, nz, c, level} harbor where nx*x + nz*z > c
+//   terrain   {hills, baseY, paved:true|false|'near', sandy}
 export const TRACKS = [
-  { id: 'downtown', name: 'Neon Downtown', type: 'circuit', theme: 'downtown', timeOfDay: 'day', laps: 3, seed: 1001 },
-  { id: 'suburbs', name: 'Maple Heights', type: 'circuit', theme: 'suburb', timeOfDay: 'day', laps: 3, seed: 2002 },
-  { id: 'docks', name: 'Rustwater Docks', type: 'circuit', theme: 'industrial', timeOfDay: 'sunset', laps: 3, seed: 3003 },
+  {
+    id: 'downtown', name: 'Neon Downtown', type: 'circuit', theme: 'downtown', timeOfDay: 'day', laps: 3, seed: 1001,
+    layout: {
+      width: 18, sidewalk: 4.5, radius: 34, startFrac: 0.62, barrier: 'jersey',
+      corners: [[-300, -170, 0], [280, -170, 0, 36], [300, 40, 4, 34], [140, 60, 6, 30], [130, 220, 3, 34], [-120, 230, 1, 40], [-150, 80, 0, 30], [-310, 40, 0, 36]],
+      jumps: [{ pos: [60, 224], h: 5.5, up: 36, down: 58 }],
+      runoffs: [{ pos: [-150, 80], len: 110, side: 'outer', depth: 20 }, { pos: [300, 40], len: 120, side: 'outer', depth: 18 }, { pos: [-300, -170], len: 100, side: 'outer', depth: 18 }],
+      landmarks: [{ kind: 'overpass', pos: [80, -170] }, { kind: 'garage', pos: [292, -60], side: 'L' }],
+      terrain: { paved: true },
+    },
+  },
+  {
+    id: 'suburbs', name: 'Maple Heights', type: 'circuit', theme: 'suburb', timeOfDay: 'day', laps: 3, seed: 2002,
+    layout: {
+      width: 17, sidewalk: 3.5, radius: 40, startFrac: 0.55, barrier: 'hedge', extraL: 7, extraR: 7,
+      corners: [[-320, -120, 0], [200, -160, 0, 45], [330, -40, 3, 40], [300, 150, 7, 40], [120, 200, 9, 36], [40, 100, 5, 30], [-100, 140, 2, 36], [-260, 220, 0, 40], [-380, 60, 0, 40]],
+      jumps: [{ pos: [-30, 118], h: 5.0, up: 34, down: 52 }],
+      runoffs: [{ pos: [40, 100], len: 130, side: 'outer', depth: 22 }, { pos: [-380, 60], len: 120, side: 'outer', depth: 18 }],
+      landmarks: [{ kind: 'gasstation', pos: [-60, -140], side: 'R' }, { kind: 'stripmall', pos: [318, 50], side: 'L' }, { kind: 'construction', pos: [40, 100], side: 'L' }],
+      terrain: { paved: false, hills: 8 },
+    },
+  },
+  {
+    id: 'docks', name: 'Rustwater Docks', type: 'circuit', theme: 'industrial', timeOfDay: 'sunset', laps: 3, seed: 3003,
+    layout: {
+      width: 18, sidewalk: 3.0, radius: 36, startFrac: 0.6, barrier: 'jersey',
+      corners: [[-280, -100, 0], [240, -100, 0, 40], [300, 60, 1, 36], [160, 140, 4, 30], [-40, 120, 7, 36], [-160, 200, 1, 36], [-300, 120, 0, 36]],
+      jumps: [{ pos: [-95, 158], h: 7.0, up: 40, down: 62 }],
+      runoffs: [{ pos: [300, 60], len: 130, side: 'outer', depth: 22 }, { pos: [-300, 120], len: 110, side: 'outer', depth: 20 }, { pos: [160, 140], len: 90, side: 'outer', depth: 16 }],
+      water: { nx: 0, nz: -1, c: 128, level: -1.6 },
+      terrain: { paved: true },
+    },
+  },
   { id: 'scrapbowl', name: 'The Scrapbowl', type: 'arena', theme: 'arena', timeOfDay: 'day', seed: 4004 },
 ];
 

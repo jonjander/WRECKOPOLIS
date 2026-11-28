@@ -1,0 +1,443 @@
+// WORLD: destructible props ("hysterically much stuff that breaks").
+// PropSystem: instanced visuals per prop type, sleeping dynamic Rapier bodies that wake on contact, break into pooled debris
+// when the contact impulse exceeds the type's threshold, explosive props (red barrels, propane) detonate with shockwaves and
+// chain-react. Listens to bus 'explosion' and blasts every prop + debris piece in the radius.
+//
+//   const ps = new PropSystem(ctx)          ctx: {scene, physics, debris, quality, camera}
+//   ps.add(kind, x, y, z, yaw)              during track build (deterministic placement by the caller); y = ground height
+//   ps.finalize(group)                      creates instanced meshes + bodies
+//   ps.fixedUpdate(dt) / ps.update(dt, camera) / ps.dispose()
+//   ps.props                                [{kind, type, body, index, broken, ...}]
+// Events emitted: 'prop:hit' {prop, car, point, impulse, material, kind, value?}, 'prop:broken' {prop, car, position, material, kind, value, nitro},
+//                 'explosion' {position, radius, force, source:'barrel'|'propane', car}
+// Explosion force semantics: `force` ≈ velocity change (m/s) applied at the center, falling off linearly to 0 at `radius`.
+import * as THREE from 'three';
+import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
+import { bus } from '../core/events.js';
+import { MeshBuilder, col, shade } from './geom.js';
+
+const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1);
+const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
+const _v = new THREE.Vector3(), _e = new THREE.Euler();
+const UP = new THREE.Vector3(0, 1, 0);
+
+// ------------------------------------------------------------------------------------------------ geometry builders
+const C = {
+  orange: col(0xff6a10), white: col(0xf4f4f0), red: col(0xe0281e), darkred: col(0xa01810), yellow: col(0xffcc1a), blue: col(0x2a62d8),
+  navy: col(0x1d3a8a), green: col(0x2f9e44), dkgreen: col(0x1f6b30), gray: col(0x9aa0a6), dkgray: col(0x4a4e54), black: col(0x1c1c20),
+  wood: col(0xc89458), dkwood: col(0x8a5a30), steel: col(0xb8bec6), glass: col(0x9fd8ff), brown: col(0x7a4a24), pink: col(0xff7fb0),
+  teal: col(0x18b0a8), purple: col(0x8a3ad0), skin: col(0xf0c090), hay: col(0xe8c050), cream: col(0xfff2c8), lime: col(0x9adf2a),
+};
+
+function gCone(b) { b.box(0, 0.03, 0, 0.5, 0.06, 0.5, 0, { color: C.orange }); b.cylinder(0, 0.06, 0, 0.03, 0.2, 0.64, 8, C.orange); b.cylinder(0, 0.3, 0, 0.11, 0.14, 0.14, 8, C.white, { capTop: false }); }
+function gBarrier(b) {
+  for (const s of [-0.7, 0.7]) { b.box(s, 0.5, 0.18, 0.08, 1.0, 0.08, 0, { color: C.white }); b.box(s, 0.5, -0.18, 0.08, 1.0, 0.08, 0, { color: C.white }); }
+  for (let i = 0; i < 5; i++) b.box(-0.6 + i * 0.3, 0.8, 0, 0.3, 0.22, 0.06, 0, { color: i % 2 ? C.white : C.orange });
+  b.box(0, 1.0, 0, 0.12, 0.12, 0.12, 0, { color: C.yellow });
+}
+function gPicket(b) {
+  b.box(0, 0.45, 0, 3, 0.08, 0.05, 0, { color: C.white }); b.box(0, 0.85, 0, 3, 0.08, 0.05, 0, { color: C.white });
+  for (let i = 0; i < 10; i++) { const x = -1.35 + i * 0.3; b.box(x, 0.55, 0.04, 0.12, 1.1, 0.04, 0, { color: C.white }); }
+}
+function gWoodFence(b) {
+  b.box(0, 0.5, 0, 3, 0.1, 0.06, 0, { color: C.dkwood }); b.box(0, 1.2, 0, 3, 0.1, 0.06, 0, { color: C.dkwood });
+  for (let i = 0; i < 8; i++) b.box(-1.31 + i * 0.375, 0.8, 0.05, 0.34, 1.6, 0.04, 0, { color: i % 2 ? C.wood : shade(C.wood, 0.9) });
+}
+function gCrate(b) {
+  b.box(0, 0.5, 0, 1, 1, 1, 0, { color: C.wood });
+  for (const y of [0.06, 0.94]) for (const s of [0.505, -0.505]) { b.box(0, y, s, 1.02, 0.12, 0.02, 0, { color: C.dkwood }); b.box(s, y, 0, 0.02, 0.12, 1.02, 0, { color: C.dkwood }); }
+  b.box(0, 0.5, 0.51, 0.12, 1.0, 0.02, 0.7, { color: C.dkwood }); b.box(0, 0.5, -0.51, 0.12, 1.0, 0.02, -0.7, { color: C.dkwood });
+}
+function gBarrel(color, stripe) {
+  return (b) => {
+    b.cylinder(0, 0, 0, 0.3, 0.3, 0.9, 10, color, { capColor: shade(color, 0.8) });
+    b.cylinder(0, 0.28, 0, 0.31, 0.31, 0.05, 10, stripe, { capTop: false }); b.cylinder(0, 0.6, 0, 0.31, 0.31, 0.05, 10, stripe, { capTop: false });
+  };
+}
+function gExplosive(b) {
+  b.cylinder(0, 0, 0, 0.3, 0.3, 0.9, 10, C.red, { capColor: C.darkred });
+  b.cylinder(0, 0.38, 0, 0.305, 0.305, 0.16, 10, C.yellow, { capTop: false });
+  b.box(0, 0.46, 0.3, 0.16, 0.13, 0.02, 0, { color: C.black });
+}
+function gPropane(b) {
+  b.cylinder(0, 0, 0, 0.22, 0.25, 0.06, 10, C.dkgray);
+  b.cylinder(0, 0.06, 0, 0.25, 0.25, 0.95, 10, C.white, { capTop: false });
+  b.cylinder(0, 1.01, 0, 0.08, 0.25, 0.18, 10, C.white);
+  b.cylinder(0, 1.19, 0, 0.05, 0.05, 0.08, 6, C.steel);
+  b.cylinder(0, 0.5, 0, 0.255, 0.255, 0.1, 10, C.red, { capTop: false });
+}
+function gTires(b) { for (let i = 0; i < 4; i++) { b.cylinder(0, i * 0.25, 0, 0.42, 0.42, 0.24, 10, C.black, { capColor: col(0x2a2a2e) }); } b.cylinder(0, 1.0, 0, 0.2, 0.2, 0.01, 8, col(0x111111)); }
+function gTrash(b) { b.cylinder(0, 0, 0, 0.27, 0.24, 0.85, 10, C.steel, { capTop: false }); b.cylinder(0, 0.85, 0, 0.29, 0.29, 0.06, 10, shade(C.steel, 0.85)); b.box(0, 0.96, 0, 0.2, 0.05, 0.05, 0, { color: C.dkgray }); for (let i = 0; i < 4; i++) b.cylinder(0, 0.15 + i * 0.2, 0, 0.275, 0.275, 0.03, 10, shade(C.steel, 0.75), { capTop: false }); }
+function gDumpster(b) { b.box(0, 0.75, 0, 2, 1.3, 1.3, 0, { color: C.green }); b.box(0, 1.45, -0.1, 2.05, 0.1, 1.15, 0.0, { color: C.dkgreen }); b.box(0, 0.1, 0, 2.1, 0.2, 1.35, 0, { color: C.dkgray }); for (const s of [-0.7, 0.7]) b.box(s, 0.75, 0.66, 0.1, 1.3, 0.04, 0, { color: C.dkgreen }); }
+function gMailbox(b) { b.box(0, 0.2, 0, 0.1, 0.4, 0.1, 0, { color: C.dkgray }); for (const s of [-0.18, 0.18]) b.box(s, 0.25, 0, 0.06, 0.5, 0.42, 0, { color: C.navy }); b.box(0, 0.8, 0, 0.5, 0.6, 0.45, 0, { color: C.blue }); b.cylinder(0, 1.1, 0, 0.0, 0.0, 0.0, 3, C.blue); b.box(0, 1.12, 0, 0.5, 0.08, 0.45, 0, { color: C.navy }); b.box(0, 0.95, 0.23, 0.3, 0.06, 0.02, 0, { color: C.white }); }
+function gHydrant(b) { b.cylinder(0, 0, 0, 0.2, 0.2, 0.08, 8, C.red); b.cylinder(0, 0.08, 0, 0.14, 0.15, 0.5, 8, C.red, { capTop: false }); b.cylinder(0, 0.58, 0, 0.06, 0.15, 0.14, 8, C.yellow); b.box(0, 0.4, 0, 0.42, 0.1, 0.1, 0, { color: C.yellow }); b.box(0, 0.4, 0, 0.1, 0.1, 0.36, 0, { color: C.red }); }
+function gNewsbox(b) { b.box(0, 0.25, 0, 0.12, 0.5, 0.12, 0, { color: C.dkgray }); b.box(0, 0.8, 0, 0.5, 0.6, 0.42, 0, { color: C.yellow }); b.box(0, 0.86, 0.215, 0.38, 0.3, 0.01, 0, { color: C.glass }); b.box(0, 1.12, 0, 0.52, 0.06, 0.44, 0, { color: C.red }); }
+function gPhone(b) {
+  b.box(0, 0.05, 0, 1.0, 0.1, 1.0, 0, { color: C.dkgray }); b.box(0, 2.25, 0, 1.05, 0.25, 1.05, 0, { color: C.red });
+  for (const [x, z] of [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45]]) b.box(x, 1.15, z, 0.1, 2.1, 0.1, 0, { color: C.red });
+  b.box(0, 1.2, -0.45, 0.8, 1.9, 0.04, 0, { color: C.red }); b.box(0, 1.25, 0.45, 0.8, 1.6, 0.03, 0, { color: C.glass }); b.box(0.45, 1.25, 0, 0.03, 1.6, 0.8, 0, { color: C.glass }); b.box(-0.45, 1.25, 0, 0.03, 1.6, 0.8, 0, { color: C.glass });
+  b.box(0, 2.25, 0.53, 0.7, 0.16, 0.02, 0, { color: C.white }); b.box(0, 1.4, -0.38, 0.25, 0.4, 0.1, 0, { color: C.dkgray });
+}
+function gBench(b) { for (const s of [-0.75, 0.75]) b.box(s, 0.22, 0, 0.08, 0.44, 0.5, 0, { color: C.dkgray }); for (let i = 0; i < 3; i++) b.box(0, 0.46, -0.18 + i * 0.16, 1.8, 0.05, 0.12, 0, { color: C.dkgreen }); for (let i = 0; i < 2; i++) b.box(0, 0.65 + i * 0.16, -0.3, 1.8, 0.11, 0.04, 0, { color: C.dkgreen }); }
+function gLamp(b) { b.cylinder(0, 0, 0, 0.16, 0.2, 0.5, 8, C.dkgray); b.cylinder(0, 0.5, 0, 0.07, 0.1, 5.7, 6, col(0x5a6068)); b.box(0, 6.1, 0.7, 0.1, 0.1, 1.5, 0, { color: col(0x5a6068) }); b.box(0, 6.0, 1.4, 0.35, 0.16, 0.6, 0, { color: C.dkgray }); b.box(0, 5.91, 1.4, 0.28, 0.03, 0.5, 0, { color: C.cream }); }
+function gTraffic(b) {
+  b.cylinder(0, 0, 0, 0.12, 0.14, 4.6, 6, C.dkgray); b.box(0, 4.5, 1.4, 0.1, 0.1, 2.9, 0, { color: C.dkgray });
+  b.box(0, 3.9, 2.6, 0.4, 1.1, 0.35, 0, { color: C.yellow });
+  b.box(0, 4.25, 2.79, 0.22, 0.22, 0.04, 0, { color: C.red }); b.box(0, 3.92, 2.79, 0.22, 0.22, 0.04, 0, { color: col(0xffa000) }); b.box(0, 3.59, 2.79, 0.22, 0.22, 0.04, 0, { color: C.lime });
+}
+function gSign(b) { b.box(0, 1.2, 0, 0.07, 2.4, 0.07, 0, { color: C.steel }); b.cylinder(0, 2.1, 0.05, 0.38, 0.38, 0.04, 8, C.red, { capTop: false }); b.box(0, 2.3, 0.05, 0.7, 0.7, 0.04, Math.PI / 8, { color: C.red }); b.box(0, 2.3, 0.075, 0.5, 0.13, 0.01, 0, { color: C.white }); }
+function gBusStop(b) {
+  b.box(0, 2.45, 0, 3.2, 0.1, 1.4, 0, { color: C.steel }); for (const x of [-1.5, 1.5]) b.box(x, 1.2, -0.6, 0.1, 2.4, 0.1, 0, { color: C.steel });
+  b.box(0, 1.3, -0.62, 2.9, 2.0, 0.04, 0, { color: C.glass }); b.box(-1.5, 1.3, 0, 0.04, 2.0, 1.1, 0, { color: C.glass });
+  b.box(1.5, 1.4, 0, 0.12, 2.0, 1.2, 0, { color: C.pink }); b.box(0, 0.48, -0.4, 2.2, 0.08, 0.35, 0, { color: C.dkgray });
+}
+function gStand(b) {
+  b.box(0, 0.5, 0, 2, 1.0, 1.0, 0, { color: C.white }); b.box(0, 0.35, 0.51, 2, 0.3, 0.02, 0, { color: C.red });
+  for (const x of [-0.95, 0.95]) for (const z of [-0.45, 0.45]) b.box(x, 1.55, z, 0.06, 1.1, 0.06, 0, { color: C.steel });
+  for (let i = 0; i < 6; i++) b.box(-0.84 + i * 0.335, 2.15, 0.05, 0.335, 0.12, 1.3, 0, { color: i % 2 ? C.white : C.red });
+  const fruit = [C.orange, C.yellow, C.lime, C.red, col(0x7a2ad0)];
+  for (let i = 0; i < 10; i++) b.sphere(-0.8 + (i % 5) * 0.4, 1.12, -0.15 + Math.floor(i / 5) * 0.3, 0.13, fruit[i % 5], 5, 3);
+}
+function gPotty(b) { b.box(0, 1.1, 0, 1.1, 2.2, 1.1, 0, { color: C.blue }); b.box(0, 2.25, 0, 1.15, 0.1, 1.15, 0, { color: C.white }); b.box(0, 1.1, 0.56, 0.8, 1.9, 0.02, 0, { color: shade(C.blue, 0.85) }); b.box(0.2, 1.7, 0.575, 0.2, 0.08, 0.01, 0, { color: C.red }); }
+function gCart(b) { b.box(0, 0.75, 0, 0.55, 0.45, 0.85, 0, { color: C.steel }); b.box(0, 1.05, -0.48, 0.55, 0.05, 0.05, 0, { color: C.red }); for (const x of [-0.22, 0.22]) for (const z of [-0.35, 0.35]) b.box(x, 0.08, z, 0.05, 0.16, 0.12, 0, { color: C.black }); b.box(0, 0.35, 0, 0.5, 0.05, 0.8, 0, { color: C.steel }); }
+function gPallets(b) { for (let i = 0; i < 4; i++) { const y = i * 0.15; b.box(0, y + 0.03, 0, 1.2, 0.04, 1.2, 0, { color: C.wood }); for (const x of [-0.5, 0, 0.5]) b.box(x, y + 0.09, 0, 0.12, 0.08, 1.2, 0, { color: C.dkwood }); } }
+function gHay(b) { b.box(0, 0.45, 0, 1.2, 0.9, 0.9, 0, { color: C.hay }); b.box(0, 0.45, 0, 1.22, 0.06, 0.92, 0, { color: col(0xb08a30) }); }
+function gBall(b) { const cs = [C.red, C.white, C.blue, C.yellow]; for (let i = 0; i < 4; i++) b.box(0, 0.5, 0, 0.9 - i * 0.01, 0.9 - i * 0.01, 0.9 - i * 0.01, i * Math.PI / 8, { color: cs[i] }); }
+function gGnome(b) { b.box(0, 0.12, 0, 0.26, 0.24, 0.2, 0, { color: C.blue }); b.box(0, 0.32, 0, 0.24, 0.2, 0.18, 0, { color: C.green }); b.box(0, 0.48, 0, 0.16, 0.14, 0.15, 0, { color: C.skin }); b.box(0, 0.44, 0.06, 0.14, 0.1, 0.06, 0, { color: C.white }); b.cylinder(0, 0.55, 0, 0.0, 0.11, 0.22, 6, C.red); }
+function gJunkCar(color) {
+  return (b) => {
+    b.box(0, 0.62, 0, 1.85, 0.6, 4.2, 0, { color }); b.box(0, 1.12, -0.25, 1.6, 0.5, 2.0, 0, { color: shade(color, 0.92) });
+    b.box(0, 1.15, 0.77, 1.5, 0.42, 0.04, 0, { color: C.glass }); b.box(0, 1.15, -1.26, 1.5, 0.4, 0.04, 0, { color: C.glass });
+    for (const x of [-0.85, 0.85]) for (const z of [-1.35, 1.35]) b.box(x, 0.33, z, 0.25, 0.62, 0.62, 0, { color: C.black });
+    b.box(0, 0.5, 2.12, 1.8, 0.18, 0.08, 0, { color: C.steel }); b.box(0, 0.5, -2.12, 1.8, 0.18, 0.08, 0, { color: C.steel });
+    b.box(0.6, 0.72, 2.11, 0.3, 0.14, 0.04, 0, { color: C.cream }); b.box(-0.6, 0.72, 2.11, 0.3, 0.14, 0.04, 0, { color: C.cream });
+  };
+}
+function gPlanter(b) { b.box(0, 0.3, 0, 1.2, 0.6, 1.2, 0, { color: col(0xd8cfc0) }); b.box(0, 0.62, 0, 1.0, 0.06, 1.0, 0, { color: C.brown }); b.sphere(0, 0.95, 0, 0.45, col(0x3fae3a), 6, 4); b.sphere(0.25, 0.85, 0.2, 0.18, C.pink, 5, 3); b.sphere(-0.25, 0.85, -0.15, 0.16, C.yellow, 5, 3); }
+function gTree(b) { b.cylinder(0, 0, 0, 0.14, 0.2, 2.6, 6, C.brown); b.sphere(0, 3.4, 0, 1.5, col(0x48b83c), 7, 5); b.sphere(0.7, 2.9, 0.3, 0.9, col(0x3a9e34), 6, 4); b.sphere(-0.6, 3.1, -0.4, 1.0, col(0x56c445), 6, 4); }
+function gPalm(b) {
+  for (let i = 0; i < 6; i++) b.cylinder(Math.sin(i * 0.35) * 0.25 * i / 6, i * 1.1, 0, 0.16, 0.2, 1.12, 6, i % 2 ? col(0x9a7448) : col(0x86643c), { capTop: false });
+  const leaf = col(0x2fb84a);
+  for (let k = 0; k < 7; k++) { const a = k / 7 * Math.PI * 2; b.box(Math.cos(a) * 1.3 + 0.25, 6.4, Math.sin(a) * 1.3, 2.6, 0.08, 0.6, -a, { color: k % 2 ? leaf : shade(leaf, 0.85) }); }
+}
+function gForklift(b) {
+  b.box(0, 0.75, 0, 1.2, 1.0, 2.0, 0, { color: C.yellow }); b.box(0, 1.9, -0.2, 1.1, 0.08, 1.2, 0, { color: C.dkgray });
+  for (const x of [-0.5, 0.5]) for (const z of [-0.6, 0.4]) b.box(x, 1.35, z, 0.07, 1.1, 0.07, 0, { color: C.dkgray });
+  for (const x of [-0.25, 0.25]) b.box(x, 1.5, 1.08, 0.08, 2.6, 0.12, 0, { color: C.dkgray });
+  for (const x of [-0.25, 0.25]) b.box(x, 0.12, 1.6, 0.12, 0.06, 1.0, 0, { color: C.dkgray });
+  for (const x of [-0.62, 0.62]) for (const z of [-0.65, 0.6]) b.box(x, 0.3, z, 0.22, 0.6, 0.6, 0, { color: C.black });
+  b.box(0, 0.75, -1.1, 1.1, 0.8, 0.3, 0, { color: C.dkgray });
+}
+function gWreck(b) { gJunkCar(col(0x8a6a4a))(b); b.box(0, 1.5, -0.25, 1.4, 0.06, 1.6, 0.2, { color: col(0x6a4a30) }); }
+function gTireWall(b) { for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) b.cylinder(-0.85 + i * 0.85, j * 0.32, 0, 0.42, 0.42, 0.3, 9, j % 2 ? C.black : col(0x2a2a2e), { capColor: col(0x18181a) }); }
+function gJersey(b) { b.box(0, 0.12, 0, 2.0, 0.24, 0.6, 0, { color: C.white }); b.box(0, 0.55, 0, 2.0, 0.65, 0.3, 0, { color: C.white }); b.box(0, 0.55, 0, 2.01, 0.22, 0.31, 0, { color: C.red }); }
+
+// ------------------------------------------------------------------------------------------------ prop type table
+// shape: ['box', hx, hy, hz] (centered at y=hy) | ['cyl', halfHeight, radius] | ['ball', r]
+// brk: impulse (N·s) needed to break (Infinity = never breaks, only gets knocked around)
+// pieces: debris pieces [{n, s:[x,y,z], c:color array, m:mass}]
+export const PROP_TYPES = {
+  cone: { geo: gCone, shape: ['cyl', 0.36, 0.22], mass: 4, brk: Infinity, mat: 'plastic', score: 5, nitro: 0.004, maxPer: 400 },
+  barrier: { geo: gBarrier, shape: ['box', 0.8, 0.55, 0.22], mass: 14, brk: 30, mat: 'wood', score: 15, nitro: 0.01, pieces: [{ n: 5, s: [0.3, 0.2, 0.06], c: [C.orange, C.white] }, { n: 3, s: [0.08, 1, 0.08], c: [C.white] }] },
+  picket: { geo: gPicket, shape: ['box', 1.5, 0.55, 0.06], mass: 18, brk: 25, mat: 'wood', score: 10, nitro: 0.01, pieces: [{ n: 7, s: [0.12, 1.1, 0.04], c: [C.white] }, { n: 2, s: [1.4, 0.08, 0.05], c: [C.white] }] },
+  woodfence: { geo: gWoodFence, shape: ['box', 1.5, 0.85, 0.06], mass: 30, brk: 40, mat: 'wood', score: 12, nitro: 0.012, pieces: [{ n: 7, s: [0.34, 1.6, 0.04], c: [C.wood, C.dkwood] }] },
+  crate: { geo: gCrate, shape: ['box', 0.5, 0.5, 0.5], mass: 25, brk: 60, mat: 'wood', score: 20, nitro: 0.015, pieces: [{ n: 8, s: [1.0, 0.14, 0.04], c: [C.wood, C.dkwood] }] },
+  barrel: { geo: gBarrel(C.blue, C.navy), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
+  barrel_y: { geo: gBarrel(C.yellow, C.dkgray), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
+  barrel_g: { geo: gBarrel(C.green, C.dkgreen), shape: ['cyl', 0.45, 0.3], mass: 28, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
+  boom: { geo: gExplosive, shape: ['cyl', 0.45, 0.3], mass: 28, brk: 45, mat: 'metal', score: 60, nitro: 0.05, explosive: 'barrel', pieces: [{ n: 6, s: [0.4, 0.5, 0.05], c: [C.red, C.darkred, C.black] }] },
+  propane: { geo: gPropane, shape: ['cyl', 0.62, 0.25], mass: 30, brk: 40, mat: 'metal', score: 60, nitro: 0.05, explosive: 'propane', pieces: [{ n: 5, s: [0.35, 0.5, 0.05], c: [C.white, C.red] }] },
+  tires: { geo: gTires, shape: ['cyl', 0.5, 0.42], mass: 40, brk: 90, mat: 'rubber', score: 15, nitro: 0.01, pieces: [{ n: 4, s: [0.8, 0.24, 0.8], c: [C.black], m: 8, mat: 'rubber' }] },
+  trash: { geo: gTrash, shape: ['cyl', 0.48, 0.28], mass: 12, brk: 45, mat: 'metal', score: 15, nitro: 0.01, pieces: [{ n: 1, s: [0.58, 0.06, 0.58], c: [C.steel] }, { n: 7, s: [0.18, 0.12, 0.14], c: [C.white, C.lime, C.brown, C.yellow] }] },
+  dumpster: { geo: gDumpster, shape: ['box', 1.05, 0.78, 0.68], mass: 380, brk: Infinity, mat: 'metal', score: 25, nitro: 0.01 },
+  mailbox: { geo: gMailbox, shape: ['box', 0.26, 0.6, 0.24], mass: 35, brk: 90, mat: 'metal', score: 25, nitro: 0.015, pieces: [{ n: 3, s: [0.5, 0.3, 0.05], c: [C.blue, C.navy] }, { n: 8, s: [0.22, 0.01, 0.12], c: [C.white, C.cream] }] },
+  hydrant: { geo: gHydrant, shape: ['cyl', 0.36, 0.2], mass: 60, brk: 120, mat: 'metal', score: 40, nitro: 0.03, pieces: [{ n: 4, s: [0.18, 0.2, 0.18], c: [C.red, C.yellow] }] },
+  newsbox: { geo: gNewsbox, shape: ['box', 0.26, 0.58, 0.23], mass: 22, brk: 55, mat: 'metal', score: 20, nitro: 0.012, pieces: [{ n: 2, s: [0.5, 0.3, 0.05], c: [C.yellow, C.red] }, { n: 10, s: [0.3, 0.01, 0.22], c: [C.white, col(0xdedede)] }] },
+  phone: { geo: gPhone, shape: ['box', 0.52, 1.18, 0.52], mass: 110, brk: 200, mat: 'glass', score: 50, nitro: 0.03, pieces: [{ n: 6, s: [0.4, 0.5, 0.02], c: [C.glass] }, { n: 4, s: [0.1, 1.0, 0.1], c: [C.red] }, { n: 1, s: [1.0, 0.25, 1.0], c: [C.red] }] },
+  bench: { geo: gBench, shape: ['box', 0.9, 0.45, 0.3], mass: 40, brk: 100, mat: 'wood', score: 20, nitro: 0.012, pieces: [{ n: 5, s: [0.9, 0.05, 0.12], c: [C.dkgreen] }, { n: 2, s: [0.08, 0.44, 0.5], c: [C.dkgray] }] },
+  lamp: { geo: gLamp, shape: ['box', 0.16, 3.1, 0.16], mass: 110, brk: Infinity, mat: 'metal', score: 30, nitro: 0.02, tall: true },
+  traffic: { geo: gTraffic, shape: ['box', 0.16, 2.4, 0.16], mass: 130, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02, tall: true },
+  sign: { geo: gSign, shape: ['box', 0.08, 1.3, 0.08], mass: 14, brk: Infinity, mat: 'metal', score: 15, nitro: 0.01, tall: true },
+  busstop: { geo: gBusStop, shape: ['box', 1.6, 1.25, 0.7], mass: 180, brk: 260, mat: 'glass', score: 70, nitro: 0.04, pieces: [{ n: 9, s: [0.6, 0.6, 0.02], c: [C.glass] }, { n: 3, s: [0.1, 2.4, 0.1], c: [C.steel] }, { n: 1, s: [3.0, 0.1, 1.3], c: [C.steel] }] },
+  stand: { geo: gStand, shape: ['box', 1.0, 1.1, 0.6], mass: 70, brk: 90, mat: 'wood', score: 50, nitro: 0.03, pieces: [{ n: 4, s: [1.0, 0.5, 0.04], c: [C.white, C.red] }, { n: 14, s: [0.22, 0.22, 0.22], c: [C.orange, C.yellow, C.lime, C.red, col(0x7a2ad0)], m: 0.5, mat: 'rubber' }] },
+  potty: { geo: gPotty, shape: ['box', 0.56, 1.15, 0.56], mass: 60, brk: 120, mat: 'plastic', score: 45, nitro: 0.03, pieces: [{ n: 5, s: [1.0, 1.0, 0.05], c: [C.blue, shade(C.blue, 0.8)] }, { n: 1, s: [1.1, 0.1, 1.1], c: [C.white] }, { n: 6, s: [0.25, 0.01, 0.12], c: [C.white] }] },
+  cart: { geo: gCart, shape: ['box', 0.3, 0.55, 0.45], mass: 18, brk: Infinity, mat: 'metal', score: 10, nitro: 0.008 },
+  pallets: { geo: gPallets, shape: ['box', 0.6, 0.3, 0.6], mass: 30, brk: 50, mat: 'wood', score: 12, nitro: 0.01, pieces: [{ n: 8, s: [1.2, 0.04, 0.14], c: [C.wood, C.dkwood] }] },
+  hay: { geo: gHay, shape: ['box', 0.6, 0.45, 0.45], mass: 70, brk: 110, mat: 'wood', score: 15, nitro: 0.01, pieces: [{ n: 8, s: [0.4, 0.3, 0.3], c: [C.hay, col(0xd0a840)], m: 4 }] },
+  ball: { geo: gBall, shape: ['ball', 0.45], mass: 1.5, brk: Infinity, mat: 'rubber', score: 5, nitro: 0.004, bouncy: true },
+  gnome: { geo: gGnome, shape: ['box', 0.14, 0.33, 0.12], mass: 6, brk: 18, mat: 'concrete', score: 35, nitro: 0.02, pieces: [{ n: 5, s: [0.14, 0.14, 0.12], c: [C.red, C.blue, C.green, C.skin] }] },
+  junkcar: { geo: gJunkCar(col(0x4a8ad0)), shape: ['box', 0.93, 0.7, 2.1], mass: 950, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02 },
+  junkcar2: { geo: gJunkCar(col(0xe0a020)), shape: ['box', 0.93, 0.7, 2.1], mass: 950, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02 },
+  junkcar3: { geo: gJunkCar(col(0xd04848)), shape: ['box', 0.93, 0.7, 2.1], mass: 950, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02 },
+  wreck: { geo: gWreck, shape: ['box', 0.93, 0.75, 2.1], mass: 800, brk: Infinity, mat: 'metal', score: 30, nitro: 0.02 },
+  planter: { geo: gPlanter, shape: ['box', 0.6, 0.45, 0.6], mass: 260, brk: 700, mat: 'concrete', score: 35, nitro: 0.02, pieces: [{ n: 6, s: [0.4, 0.3, 0.3], c: [col(0xd8cfc0)], m: 20, mat: 'concrete' }, { n: 4, s: [0.3, 0.3, 0.3], c: [col(0x3fae3a), C.pink], m: 2 }] },
+  tree: { geo: gTree, shape: ['box', 0.2, 2.0, 0.2], mass: 160, brk: Infinity, mat: 'wood', score: 25, nitro: 0.015, tall: true },
+  palm: { geo: gPalm, shape: ['box', 0.2, 3.2, 0.2], mass: 160, brk: Infinity, mat: 'wood', score: 25, nitro: 0.015, tall: true },
+  forklift: { geo: gForklift, shape: ['box', 0.62, 0.95, 1.1], mass: 1200, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02 },
+  tirewall: { geo: gTireWall, shape: ['box', 1.3, 0.32, 0.42], mass: 60, brk: Infinity, mat: 'rubber', score: 8, nitro: 0.005 },
+  jersey: { geo: gJersey, shape: ['box', 1.0, 0.45, 0.3], mass: 500, brk: Infinity, mat: 'concrete', score: 10, nitro: 0.005 },
+};
+
+const MAX_PIECES_PER_BREAK = { low: 5, medium: 9, high: 14 };
+
+export class PropSystem {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.props = [];
+    this.byType = new Map();     // kind -> {type, list:[prop], mesh}
+    this.active = [];            // props currently awake (visual sync)
+    this.pendingBreaks = [];
+    this.pendingBlasts = [];     // delayed chain detonations {prop, at}
+    this.time = 0;
+    this.scan = 0;
+    this.maxPieces = MAX_PIECES_PER_BREAK[ctx.quality || 'high'] || 9;
+    this.material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.08 });
+    this.colliderToProp = new Map();
+    this._offs = [];
+  }
+
+  add(kind, x, y, z, yaw = 0) {
+    const type = PROP_TYPES[kind];
+    if (!type) { console.warn('[props] unknown kind', kind); return null; }
+    const p = { kind, type, x, y, z, yaw, body: null, collider: null, index: -1, broken: false, awake: false, hitBy: null, lastHit: -9, knocked: false, armed: false };
+    this.props.push(p);
+    return p;
+  }
+
+  finalize(group) {
+    const { physics } = this.ctx;
+    // group by kind
+    for (const p of this.props) {
+      let e = this.byType.get(p.kind);
+      if (!e) { e = { type: p.type, list: [] }; this.byType.set(p.kind, e); }
+      p.index = e.list.length; e.list.push(p);
+    }
+    for (const [kind, e] of this.byType) {
+      const b = new MeshBuilder();
+      e.type.geo(b);
+      const geo = b.build();
+      const mesh = new THREE.InstancedMesh(geo, this.material, e.list.length);
+      mesh.name = 'props_' + kind;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      e.mesh = mesh;
+      for (const p of e.list) {
+        _q.setFromAxisAngle(UP, p.yaw);
+        _p.set(p.x, p.y, p.z);
+        _m.compose(_p, _q, _s);
+        mesh.setMatrixAt(p.index, _m);
+      }
+      mesh.computeBoundingSphere();
+      // generous bounds so moved props never get culled wrongly
+      if (mesh.boundingSphere) mesh.boundingSphere.radius += 40;
+      group.add(mesh);
+    }
+    // bodies
+    for (const p of this.props) this._createBody(p);
+    this._offs.push(physics.onContactForce((evt) => this._onContact(evt)));
+    this._offs.push(bus.on('explosion', (e) => this._onExplosion(e)));
+    if (this.ctx.debris) this.ctx.debris.autoBlast = false;
+  }
+
+  _createBody(p) {
+    const { physics } = this.ctx;
+    const t = p.type, sh = t.shape;
+    _q.setFromAxisAngle(UP, p.yaw);
+    let cy;
+    let cd;
+    if (sh[0] === 'box') { cd = RAPIER.ColliderDesc.cuboid(sh[1], sh[2], sh[3]); cy = sh[2]; }
+    else if (sh[0] === 'cyl') { cd = RAPIER.ColliderDesc.cylinder(sh[1], sh[2]); cy = sh[1]; }
+    else { cd = RAPIER.ColliderDesc.ball(sh[1]); cy = sh[1]; }
+    p.cy = cy;
+    const bd = RAPIER.RigidBodyDesc.dynamic().setTranslation(p.x, p.y + cy + 0.005, p.z).setRotation({ x: _q.x, y: _q.y, z: _q.z, w: _q.w })
+      .setLinearDamping(t.mass > 300 ? 0.4 : 0.08).setAngularDamping(t.mass > 300 ? 0.8 : 0.3).setCanSleep(true);
+    const body = physics.world.createRigidBody(bd);
+    cd.setMass(t.mass).setFriction(t.mat === 'rubber' ? 0.9 : 0.6).setRestitution(t.bouncy ? 0.8 : 0.15)
+      .setCollisionGroups(DEFAULT_GROUPS.prop)
+      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+      .setContactForceEventThreshold(Math.max(200, Math.min(isFinite(t.brk) ? t.brk : 1e9, t.mass * 3) * 60 * 0.5));
+    // collider offset: body origin is at collider center
+    const c = physics.world.createCollider(cd, body);
+    physics.register(c, { kind: 'prop', ref: p, material: t.mat });
+    body.sleep();
+    p.body = body; p.collider = c;
+    this.colliderToProp.set(c.handle, p);
+  }
+
+  _onContact(evt) {
+    let p, other;
+    if (evt.u1 && evt.u1.kind === 'prop') { p = evt.u1.ref; other = evt.u2; }
+    else if (evt.u2 && evt.u2.kind === 'prop') { p = evt.u2.ref; other = evt.u1; }
+    if (!p || p.broken || !p.type) return;
+    const impulse = evt.force / 60;
+    const car = other && other.kind === 'car' ? other.ref : null;
+    if (!p.awake) this._activate(p);
+    if (car && this.time - p.lastHit > 0.35 && impulse > 15) {
+      p.lastHit = this.time;
+      const first = !p.knocked;
+      p.knocked = true;
+      p.hitBy = car;
+      const t = p.body.translation();
+      bus.emit('prop:hit', { prop: p, car, point: new THREE.Vector3(t.x, t.y, t.z), impulse, material: p.type.mat, kind: p.kind, value: first ? Math.round(p.type.score * 0.3) : 0, nitro: first ? p.type.nitro * 0.3 : 0 });
+    }
+    let eff = impulse;
+    if (!car) eff *= other && other.kind === 'static' ? 0.6 : 0.9;
+    if (eff > p.type.brk && !p.queued) {
+      p.queued = true;
+      this.pendingBreaks.push({ p, car: car || p.hitBy, impulse: eff, carBody: car ? car.body : null });
+    }
+  }
+
+  _activate(p) {
+    if (p.awake || p.broken) return;
+    p.awake = true;
+    this.active.push(p);
+  }
+
+  _onExplosion(e) {
+    if (!e || !e.position) return;
+    try {
+      const c = e.position, R = e.radius || 10, F = e.force || 14;
+      const r2 = R * R;
+      for (const p of this.props) {
+        if (p.broken || !p.body) continue;
+        const t = p.body.translation();
+        const dx = t.x - c.x, dy = t.y - c.y, dz = t.z - c.z;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > r2) continue;
+        const d = Math.sqrt(d2) || 0.05;
+        const fall = 1 - d / R;
+        if (p.type.explosive && !p.armed) {
+          p.armed = true;
+          this.pendingBlasts.push({ p, at: this.time + 0.1 + Math.random() * 0.2, car: e.car || null });
+          continue;
+        }
+        if (isFinite(p.type.brk) && fall > 0.35 && p.type.brk < 400 && !p.queued) {
+          p.queued = true;
+          this.pendingBreaks.push({ p, car: e.car || null, impulse: p.type.brk * 2, blast: { c, F: F * fall } });
+          continue;
+        }
+        this._activate(p);
+        const m = p.body.mass();
+        const k = F * fall * m;
+        p.body.applyImpulse({ x: dx / d * k, y: (Math.max(0, dy / d) * 0.5 + 0.75) * k, z: dz / d * k }, true);
+        p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * k * 0.3, y: (Math.random() - 0.5) * k * 0.2, z: (Math.random() - 0.5) * k * 0.3 }, true);
+      }
+      this.ctx.debris?.blast(c, R * 1.2, F);
+    } catch (err) { console.error('[props] explosion failed', err); }
+  }
+
+  _break(job) {
+    const p = job.p;
+    if (p.broken || !p.body) return;
+    const { physics, debris } = this.ctx;
+    const body = p.body;
+    const t = body.translation(), r = body.rotation(), lv = body.linvel();
+    const pos = new THREE.Vector3(t.x, t.y, t.z);
+    _q.set(r.x, r.y, r.z, r.w);
+    // impact velocity: blend of the hitting car's velocity and the prop's own
+    let vx = lv.x, vy = lv.y, vz = lv.z;
+    if (job.carBody) { try { const cv = job.carBody.linvel(); vx = vx * 0.3 + cv.x * 0.8; vy = Math.max(vy, 0) + 2.5; vz = vz * 0.3 + cv.z * 0.8; } catch { /* body gone */ } }
+    p.broken = true;
+    this.colliderToProp.delete(p.collider.handle);
+    physics.removeBody(body);
+    p.body = null;
+    const e = this.byType.get(p.kind);
+    e.mesh.setMatrixAt(p.index, _zero);
+    e.mesh.instanceMatrix.needsUpdate = true;
+    const ai = this.active.indexOf(p); if (ai >= 0) this.active.splice(ai, 1);
+    // debris
+    if (debris && p.type.pieces) {
+      let budget = this.maxPieces;
+      for (const pc of p.type.pieces) {
+        const n = Math.min(pc.n, budget); budget -= n;
+        for (let i = 0; i < n; i++) {
+          _v.set((Math.random() - 0.5) * 0.8, Math.random() * p.cy * 1.6, (Math.random() - 0.5) * 0.8).applyQuaternion(_q);
+          const ppos = new THREE.Vector3(t.x + _v.x, t.y - p.cy + 0.15 + Math.abs(_v.y), t.z + _v.z);
+          let bvx = vx, bvy = vy, bvz = vz;
+          if (job.blast) {
+            const dx = ppos.x - job.blast.c.x, dz = ppos.z - job.blast.c.z, dl = Math.hypot(dx, dz) || 1;
+            bvx += dx / dl * job.blast.F; bvz += dz / dl * job.blast.F; bvy += job.blast.F * 0.9;
+          }
+          const sp = 3.5;
+          debris.spawnBox({
+            size: pc.s, color: new THREE.Color().setRGB(...pc.c[i % pc.c.length]),
+            position: ppos, quaternion: new THREE.Quaternion().setFromEuler(_e.set(Math.random() * 6, Math.random() * 6, Math.random() * 6)),
+            velocity: new THREE.Vector3(bvx + (Math.random() - 0.5) * sp, bvy + Math.random() * sp * 1.2, bvz + (Math.random() - 0.5) * sp),
+            angularVelocity: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14),
+            mass: pc.m || Math.max(0.3, p.type.mass / 12), lifetime: 8 + Math.random() * 4, material: pc.mat || p.type.mat,
+          });
+        }
+        if (budget <= 0) break;
+      }
+    }
+    bus.emit('prop:broken', { prop: p, car: job.car || null, position: pos, material: p.type.mat, kind: p.kind, value: p.type.score, nitro: p.type.nitro });
+    if (p.type.explosive) {
+      bus.emit('explosion', { position: pos.clone(), radius: p.kind === 'propane' ? 11 : 10, force: 14, source: p.type.explosive, car: job.car || null });
+    }
+  }
+
+  fixedUpdate(dt) {
+    this.time += dt;
+    try {
+      if (this.pendingBreaks.length) {
+        const jobs = this.pendingBreaks; this.pendingBreaks = [];
+        for (const j of jobs) this._break(j);
+      }
+      if (this.pendingBlasts.length) {
+        for (let i = this.pendingBlasts.length - 1; i >= 0; i--) {
+          const b = this.pendingBlasts[i];
+          if (this.time >= b.at) { this.pendingBlasts.splice(i, 1); if (!b.p.broken) this._break({ p: b.p, car: b.car, impulse: 1e9 }); }
+        }
+      }
+    } catch (e) { console.error('[props] fixedUpdate failed', e); }
+  }
+
+  update(dt, camera) {
+    try {
+      // round-robin scan for props woken by other props (prop-prop chains)
+      const n = this.props.length;
+      if (n) {
+        const k = Math.min(n, 96);
+        for (let i = 0; i < k; i++) {
+          this.scan = (this.scan + 1) % n;
+          const p = this.props[this.scan];
+          if (!p.awake && !p.broken && p.body && !p.body.isSleeping()) this._activate(p);
+        }
+      }
+      for (let i = this.active.length - 1; i >= 0; i--) {
+        const p = this.active[i];
+        if (p.broken || !p.body) { this.active.splice(i, 1); continue; }
+        const body = p.body;
+        const t = body.translation(), r = body.rotation();
+        if (t.y < -80) { // fell out of the world: remove quietly
+          p.queued = true; this._break({ p, car: null, impulse: 0 }); continue;
+        }
+        _q.set(r.x, r.y, r.z, r.w);
+        // body origin = collider center; visual origin = base
+        _v.set(0, -p.cy, 0).applyQuaternion(_q);
+        _p.set(t.x + _v.x, t.y + _v.y, t.z + _v.z);
+        _m.compose(_p, _q, _s);
+        const e = this.byType.get(p.kind);
+        e.mesh.setMatrixAt(p.index, _m);
+        e.dirty = true;
+        if (body.isSleeping()) { p.awake = false; this.active.splice(i, 1); }
+      }
+      for (const e of this.byType.values()) if (e.dirty) { e.mesh.instanceMatrix.needsUpdate = true; e.dirty = false; }
+    } catch (err) { console.error('[props] update failed', err); }
+  }
+
+  get drawCalls() { return this.byType.size; }
+
+  dispose() {
+    for (const off of this._offs) { try { off(); } catch {} }
+    this._offs = [];
+    const physics = this.ctx.physics;
+    for (const p of this.props) if (p.body) { physics.removeBody(p.body); p.body = null; }
+    for (const e of this.byType.values()) { e.mesh.parent?.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.dispose?.(); }
+    this.byType.clear();
+    this.material.dispose();
+    this.props = []; this.active = []; this.pendingBreaks = []; this.pendingBlasts = [];
+    if (this.ctx.debris) this.ctx.debris.autoBlast = true;
+  }
+}

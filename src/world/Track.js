@@ -1,11 +1,11 @@
-// STUB (owned by WORLD agent): builds a playable track from a TrackDef. Defines the Track contract.
+// WORLD: builds a playable track from a TrackDef (see tracks.js). Defines the Track contract.
 //
 // Contract:
 //   const track = await buildTrack(def, ctx)   // ctx: {scene, physics, renderer, quality, debris}
 //   track.def
 //   track.environment          (from createEnvironment)
 //   track.spawnPoints          [{position: Vector3, quaternion: Quaternion}] >= 24 grid slots, slot 0 = pole
-//   track.checkpoints          [{position, quaternion, width, index}] ordered along the lap; index 0 = start/finish line
+//   track.checkpoints          [{position, quaternion, width, index, t}] ordered along the lap; index 0 = start/finish line
 //   track.path                 TrackPath (centerline) — see class below. For arenas: a loop around the arena (AI wander path)
 //   track.isArena              bool
 //   track.bounds               {min: Vector3, max: Vector3}  (respawn if a car leaves these / falls below min.y)
@@ -13,10 +13,26 @@
 //   track.fixedUpdate(dt)      (props physics bookkeeping)
 //   track.update(dt, camera)   (sync visual props, animate signs, environment.update)
 //   track.dispose()
+// Extra API (WORLD):
+//   track.isInWater(pos) -> bool         true if pos is below the water surface (docks harbor, stadium lake). Modes respawn such cars.
+//   track.waterLevel                     number|null
+//   track.getMinimap() -> {points: [[x,z],...], bounds:{minX,maxX,minZ,maxZ}}
+//   track.path.samples[i].curvature      |1/m| ; .curvatureSigned (+ = turning right) ; track.path.curvatureAt(t)
+//   track.groundHeightAt(x, z)           ground/road height (analytic, matches the meshes)
+//   track.props                          PropSystem (destructibles) ; track.jumps [{t0, t1, tTop}] lap fractions of jump ramps
+//   track.width                          road width (m)
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { createEnvironment } from './environment.js';
-import { makeRng } from '../core/rng.js';
+import { makeRng, valueNoise2D } from '../core/rng.js';
+import { getTex } from './textures.js';
+import { MeshBuilder, BuilderSet, col, shade } from './geom.js';
+import { PropSystem } from './props.js';
+import { decorateTrack } from './decor.js';
+import { buildArena } from './arena.js';
+
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+const FWD = new THREE.Vector3(0, 0, 1);
 
 /** Closed centerline path with arc-length parameterization. */
 export class TrackPath {
@@ -26,11 +42,21 @@ export class TrackPath {
     this.length = this.curve.getLength();
     this.samples = [];
     const n = Math.max(200, Math.ceil(this.length / 2));
+    const pts = this.curve.getSpacedPoints(n);
     for (let i = 0; i < n; i++) {
       const t = i / n;
-      const p = this.curve.getPointAt(t);
+      const p = pts[i];
       const tan = this.curve.getTangentAt(t);
-      this.samples.push({ t, position: p, tangent: tan, width: Array.isArray(width) ? width[i % width.length] : width });
+      this.samples.push({ t, position: p, tangent: tan, width: Array.isArray(width) ? width[i % width.length] : width, curvature: 0, curvatureSigned: 0 });
+    }
+    // curvature (horizontal), smoothed over ±6 m
+    const S = this.samples;
+    for (let i = 0; i < n; i++) {
+      const a = S[(i - 3 + n) % n].tangent, b = S[(i + 3) % n].tangent;
+      const ang = Math.atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z * b.z); // + = turning toward +right? (see sign fix below)
+      const ds = (this.length / n) * 6;
+      S[i].curvatureSigned = ang / ds; // + = turning right (toward right = (-tz, 0, tx))
+      S[i].curvature = Math.abs(ang / ds);
     }
   }
   /** {position, tangent, width, right} at lap fraction t (wraps). right = horizontal right-hand vector. */
@@ -40,6 +66,12 @@ export class TrackPath {
     const right = new THREE.Vector3(-tan.z, 0, tan.x).normalize(); // forward x up = right (+X = left convention)
     const i = Math.floor(t * this.samples.length) % this.samples.length;
     return { position: p, tangent: tan, width: this.samples[i].width, right };
+  }
+  /** |curvature| (1/m) at lap fraction t. */
+  curvatureAt(t) {
+    t = ((t % 1) + 1) % 1;
+    const n = this.samples.length, f = t * n, i = Math.floor(f) % n, j = (i + 1) % n, k = f - Math.floor(f);
+    return this.samples[i].curvature * (1 - k) + this.samples[j].curvature * k;
   }
   /** Closest point on the centerline. hintT speeds up the search (local window). Returns {t, distance, position, tangent, lateral (signed, + = right of centerline)} */
   getClosest(pos, hintT = null) {
@@ -54,9 +86,8 @@ export class TrackPath {
         if (d < bestD) { bestD = d; best = i; }
       }
     };
-    if (hintT !== null) { const c = Math.floor(hintT * n); scan(c - 30, c + 30); }
-    if (hintT === null || bestD > 900) scan(0, n - 1);
-    // refine between neighbors
+    if (hintT !== null && hintT !== undefined) { const c = Math.floor(hintT * n); scan(c - 30, c + 30); }
+    if (hintT === null || hintT === undefined || bestD > 900) scan(0, n - 1);
     const a = S[best], b = S[(best + 1) % n];
     const ab = new THREE.Vector3().subVectors(b.position, a.position);
     const ap = new THREE.Vector3().subVectors(pos, a.position);
@@ -70,151 +101,628 @@ export class TrackPath {
   }
 }
 
+/** Build dense centerline points from corner list [[x,z,y,r?],...] with filleted corners; starts at `startFrac` along the first edge. */
+export function filletLoop(corners, defaultR = 32, startFrac = 0.6) {
+  const n = corners.length;
+  const P = corners.map((c) => new THREE.Vector2(c[0], c[1]));
+  const Y = corners.map((c) => c[2] || 0);
+  const pts = []; // {x,z,y}
+  const segs = [];
+  for (let i = 0; i < n; i++) {
+    const a = P[(i - 1 + n) % n], b = P[i], c = P[(i + 1) % n];
+    const d1 = b.clone().sub(a), d2 = c.clone().sub(b);
+    const l1 = d1.length(), l2 = d2.length(); d1.normalize(); d2.normalize();
+    const cosT = THREE.MathUtils.clamp(d1.dot(d2), -1, 1);
+    const theta = Math.acos(cosT);
+    let r = corners[i][3] || defaultR;
+    let L = r * Math.tan(theta / 2);
+    const maxL = Math.min(l1, l2) * 0.48;
+    if (L > maxL) { L = maxL; r = L / Math.max(1e-3, Math.tan(theta / 2)); }
+    segs.push({ b, d1, d2, L, r, theta, y: Y[i] });
+  }
+  // walk: for corner i: arc from (b - d1 L) to (b + d2 L); then straight to next corner's arc start
+  const arcPts = (s) => {
+    const out = [];
+    const p0 = s.b.clone().addScaledVector(s.d1, -s.L);
+    if (s.theta < 0.02) { out.push(s.b.clone()); return out; }
+    const cross = s.d1.x * s.d2.y - s.d1.y * s.d2.x;
+    const nrm = new THREE.Vector2(-s.d1.y, s.d1.x).multiplyScalar(Math.sign(cross));
+    const center = p0.clone().addScaledVector(nrm, s.r);
+    const a0 = Math.atan2(p0.y - center.y, p0.x - center.x);
+    const steps = Math.max(2, Math.ceil(s.theta / 0.12));
+    for (let k = 0; k <= steps; k++) {
+      const a = a0 + Math.sign(cross) * s.theta * (k / steps);
+      out.push(new THREE.Vector2(center.x + Math.cos(a) * s.r, center.y + Math.sin(a) * s.r));
+    }
+    return out;
+  };
+  // start point on edge 0->1
+  const e0a = segs[0].b.clone().addScaledVector(segs[0].d2, segs[0].L);
+  const e0b = segs[1].b.clone().addScaledVector(segs[1].d1, -segs[1].L);
+  const start = e0a.clone().lerp(e0b, startFrac);
+  const flat = [start];
+  const pushStraight = (from, to) => {
+    const len = from.distanceTo(to);
+    const steps = Math.max(1, Math.floor(len / 10));
+    for (let k = 1; k <= steps; k++) flat.push(from.clone().lerp(to, k / steps));
+  };
+  pushStraight(start, e0b);
+  for (let k = 1; k <= n; k++) {
+    const i = k % n;
+    const arc = arcPts(segs[i]);
+    for (let j = 1; j < arc.length; j++) flat.push(arc[j]);
+    const endArc = arc[arc.length - 1];
+    if (k < n) {
+      const nextStart = segs[(i + 1) % n].b.clone().addScaledVector(segs[(i + 1) % n].d1, -segs[(i + 1) % n].L);
+      pushStraight(endArc, nextStart);
+    } else {
+      // back to start
+      const len = endArc.distanceTo(start);
+      const steps = Math.max(1, Math.floor(len / 10));
+      for (let q = 1; q < steps; q++) flat.push(endArc.clone().lerp(start, q / steps));
+    }
+  }
+  // drop near-duplicates
+  const clean = [];
+  for (const p of flat) if (!clean.length || clean[clean.length - 1].distanceTo(p) > 2.5) clean.push(p);
+  if (clean.length > 2 && clean[clean.length - 1].distanceTo(clean[0]) < 2.5) clean.pop();
+  // elevation: interpolate corner heights by nearest-corner arc distance (cosine)
+  const cum = [0];
+  for (let i = 1; i < clean.length; i++) cum.push(cum[i - 1] + clean[i].distanceTo(clean[i - 1]));
+  const total = cum[cum.length - 1] + clean[clean.length - 1].distanceTo(clean[0]);
+  // corner positions along the loop
+  const cornerS = segs.map((s) => { let best = 0, bd = Infinity; for (let i = 0; i < clean.length; i++) { const d = clean[i].distanceTo(s.b); if (d < bd) { bd = d; best = i; } } return cum[best]; });
+  const order = cornerS.map((s, i) => ({ s, y: segs[i].y })).sort((a, b) => a.s - b.s);
+  const yAt = (s) => {
+    for (let k = 0; k < order.length; k++) {
+      const A = order[k], B = order[(k + 1) % order.length];
+      const sa = A.s, sb = k + 1 < order.length ? B.s : B.s + total;
+      let ss = s; if (ss < sa) ss += total;
+      if (ss >= sa && ss <= sb) { const f = (ss - sa) / Math.max(1e-3, sb - sa); return A.y + (B.y - A.y) * (0.5 - 0.5 * Math.cos(Math.PI * f)); }
+    }
+    return order[0].y;
+  };
+  return { points: clean.map((p, i) => ({ x: p.x, z: p.y, s: cum[i], y: yAt(cum[i]) })), total };
+}
+
 export async function buildTrack(def, ctx) {
   const t = new Track(def, ctx);
-  await t.build();
+  try { await t.build(); } catch (e) { console.error('[world] track build failed', e && e.stack || e); throw e; }
   return t;
 }
 
 class Track {
   constructor(def, ctx) {
     this.def = def; this.ctx = ctx;
-    this.group = new THREE.Group();
+    this.group = new THREE.Group(); this.group.name = 'track_' + def.id;
     this.isArena = def.type === 'arena';
-    this.props = [];
     this.checkpoints = [];
     this.spawnPoints = [];
+    this.materials = {};
+    this.disposables = [];
+    this.animated = [];
+    this.jumps = [];
+    this.waterLevel = null;
+    this.waterMask = null;
+    this.bodies = [];
   }
 
   async build() {
     const { scene, physics } = this.ctx;
-    const rng = makeRng(this.def.seed || 1);
-    this.environment = createEnvironment(scene, { theme: this.def.theme, timeOfDay: this.def.timeOfDay, quality: this.ctx.quality });
+    const def = this.def;
+    const rng = makeRng(def.seed || 1);
+    this.rng = rng;
+    this.environment = createEnvironment(scene, { theme: def.theme, timeOfDay: def.timeOfDay, renderer: this.ctx.renderer, quality: this.ctx.quality, seed: def.seed });
     scene.add(this.group);
+    this._makeMaterials();
+    this.props = new PropSystem(this.ctx);
+    this.staticBody = physics.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.bodies.push(this.staticBody);
+    this.sets = new BuilderSet();
 
-    // centerline
-    const pts = [];
-    const N = 12;
-    for (let i = 0; i < N; i++) {
-      const a = (i / N) * Math.PI * 2;
-      const r = (this.isArena ? 45 : 160) + (this.isArena ? 0 : rng.range(-40, 40));
-      pts.push(new THREE.Vector3(Math.cos(a) * r * 1.3, 0, Math.sin(a) * r));
+    if (this.isArena) {
+      await buildArena(this, rng);
+    } else {
+      this._buildCircuit(rng);
     }
-    const width = this.isArena ? 20 : 16;
-    this.path = new TrackPath(pts, width);
+    this.sets.buildInto(this.group, this.materials, { shadowless: ['road', 'sidewalk', 'terrain', 'decal', 'water', 'sign', 'crowd'] });
+    this.props.finalize(this.group);
+    this.group.updateMatrixWorld(true);
+  }
 
-    // ground
-    const groundMat = new THREE.MeshStandardMaterial({ color: 0x4a5a3a, roughness: 1 });
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(1200, 1200), groundMat);
-    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
-    this.group.add(ground);
-    const gb = physics.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    const gc = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(600, 0.5, 600).setTranslation(0, -0.5, 0).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), gb);
-    physics.register(gc, { kind: 'static', material: 'concrete', surface: 'grass' });
-
-    // road ribbon
-    const S = this.path.samples, n = S.length;
-    const verts = [], idx = [];
-    for (let i = 0; i < n; i++) {
-      const s = this.path.sample(i / n);
-      const l = s.position.clone().addScaledVector(s.right, -width / 2);
-      const r = s.position.clone().addScaledVector(s.right, width / 2);
-      verts.push(l.x, 0.02, l.z, r.x, 0.02, r.z);
-      const a = i * 2, b = ((i + 1) % n) * 2;
-      idx.push(a, b, a + 1, a + 1, b, b + 1);
+  // -------------------------------------------------------------------------------- materials
+  _makeMaterials() {
+    const M = this.materials;
+    const std = (o) => { const m = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.0, ...o }); return m; };
+    M.road = std({ map: getTex('road'), roughness: 0.9 });
+    M.roadPlain = std({ map: getTex('road_plain'), roughness: 0.9, vertexColors: true });
+    M.dirt = std({ map: getTex('road_dirt'), roughness: 1, vertexColors: true });
+    M.sidewalk = std({ map: getTex('sidewalk'), vertexColors: true });
+    M.terrain = std({ map: getTex('terrain_detail'), vertexColors: true, roughness: 1 });
+    M.flat = std({ vertexColors: true, roughness: 0.7 });
+    M.metal = std({ vertexColors: true, roughness: 0.4, metalness: 0.5 });
+    M.roof = std({ map: getTex('roof'), vertexColors: true });
+    M.wood = std({ map: getTex('wood'), vertexColors: true });
+    M.hazard = std({ map: getTex('hazard'), vertexColors: true });
+    M.sponsors = std({ map: getTex('sponsors'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('sponsors'), emissiveIntensity: 0.15 });
+    M.container = std({ map: getTex('container'), vertexColors: true, roughness: 0.6, metalness: 0.2 });
+    for (const f of ['office', 'brick', 'stucco', 'concrete', 'panel', 'warehouse', 'siding']) {
+      M['f_' + f] = std({ map: getTex('facade_' + f), vertexColors: true, roughness: f === 'office' ? 0.35 : 0.85, metalness: f === 'office' ? 0.25 : 0 });
     }
-    const rg = new THREE.BufferGeometry();
-    rg.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    rg.setIndex(idx); rg.computeVertexNormals();
-    const road = new THREE.Mesh(rg, new THREE.MeshStandardMaterial({ color: 0x333338, roughness: 0.9, side: THREE.DoubleSide }));
-    road.receiveShadow = true;
-    this.group.add(road);
+    M.garage = std({ map: getTex('garage_door'), vertexColors: true });
+    M.storefront = std({ map: getTex('storefront'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('storefront'), emissiveIntensity: 0.12 });
+    M.sign = std({ map: getTex('signs'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('signs'), emissiveIntensity: 0.9, roughness: 0.5 });
+    M.billboard = std({ map: getTex('billboards'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('billboards'), emissiveIntensity: 0.18 });
+    M.graffiti = std({ map: getTex('graffiti'), vertexColors: true, transparent: false, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    M.decal = std({ map: getTex('crosswalk'), vertexColors: true, alphaTest: 0.4, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, roughness: 0.8 });
+    M.checker = std({ map: getTex('checker'), vertexColors: true, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    M.banner = std({ map: getTex('banner'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('banner'), emissiveIntensity: 0.25, side: THREE.DoubleSide });
+    M.crowd = std({ map: getTex('crowd'), vertexColors: true, alphaTest: 0.3, side: THREE.DoubleSide });
+    M.glass = std({ color: 0x9fd8ff, vertexColors: true, roughness: 0.1, metalness: 0.6, transparent: true, opacity: 0.55 });
+    M.neon = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    M.water = std({ map: getTex('water'), vertexColors: true, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.9 });
+    M.leaves = std({ vertexColors: true, roughness: 0.9 });
+    M.crowdTex = M.crowd;
+  }
 
-    // walls (fixed cuboids along both edges)
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x999999, roughness: 0.8 });
-    const wb = physics.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    const step = 4;
-    for (let i = 0; i < n; i += step) {
-      const s0 = this.path.sample(i / n), s1 = this.path.sample((i + step) / n);
-      for (const side of [-1, 1]) {
-        const a = s0.position.clone().addScaledVector(s0.right, side * (width / 2 + 1));
-        const b = s1.position.clone().addScaledVector(s1.right, side * (width / 2 + 1));
-        const mid = a.clone().add(b).multiplyScalar(0.5);
-        const len = a.distanceTo(b);
-        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-        const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-        const c = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, 1, len / 2 + 0.3).setTranslation(mid.x, 1, mid.z).setRotation(q).setFriction(0.3).setCollisionGroups(DEFAULT_GROUPS.static), wb);
-        physics.register(c, { kind: 'static', material: 'concrete' });
-        const m = new THREE.Mesh(new THREE.BoxGeometry(1, 2, len + 0.6), wallMat);
-        m.position.set(mid.x, 1, mid.z); m.quaternion.copy(q); m.castShadow = true; m.receiveShadow = true;
-        this.group.add(m);
+  _staticBox(x, y, z, hx, hy, hz, yaw = 0, material = 'concrete', surface) {
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const cd = RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+      .setFriction(0.35).setCollisionGroups(DEFAULT_GROUPS.static);
+    const c = this.ctx.physics.world.createCollider(cd, this.staticBody);
+    this.ctx.physics.register(c, { kind: 'static', material, surface });
+    return c;
+  }
+
+  _trimesh(builderOrArrays, surface, material = 'concrete', friction = 1.0) {
+    const pos = builderOrArrays.pos, idx = builderOrArrays.idx;
+    const cd = RAPIER.ColliderDesc.trimesh(new Float32Array(pos), new Uint32Array(idx)).setFriction(friction).setCollisionGroups(DEFAULT_GROUPS.static);
+    const c = this.ctx.physics.world.createCollider(cd, this.staticBody);
+    this.ctx.physics.register(c, { kind: 'static', material, surface });
+    return c;
+  }
+
+  // -------------------------------------------------------------------------------- circuit
+  _buildCircuit(rng) {
+    const def = this.def, L = def.layout;
+    const width = L.width || 18;
+    this.width = width;
+    const hw = width / 2, sw = L.sidewalk ?? 4.5;
+    this.hw = hw; this.sw = sw;
+    const loop = filletLoop(L.corners, L.radius || 34, L.startFrac ?? 0.6);
+    // jumps: add ramp profiles along arc length
+    const total = loop.total;
+    const nearestS = (pos) => { let best = 0, bd = Infinity; for (const p of loop.points) { const d = (p.x - pos[0]) ** 2 + (p.z - pos[1]) ** 2; if (d < bd) { bd = d; best = p.s; } } return best; };
+    const jumpDefs = (L.jumps || []).map((j) => { const up = j.up || 38; let s0 = j.pos ? nearestS(j.pos) - up : j.at * total; if (s0 < 0) s0 += total; return { s0, up, down: j.down || 55, h: j.h || 5.5 }; });
+    for (const p of loop.points) {
+      for (const j of jumpDefs) {
+        let ds = p.s - j.s0; if (ds < -total / 2) ds += total;
+        if (ds >= 0 && ds <= j.up) { const f = ds / j.up; p.y += j.h * f * f; }
+        else if (ds > j.up && ds <= j.up + j.down) { const f = (ds - j.up) / j.down; p.y += j.h * (1 - (f < 0.5 ? 0 : 0) - (0.5 - 0.5 * Math.cos(Math.PI * f))); }
       }
     }
-
-    // checkpoints (every ~1/16 of the lap)
-    const CP = this.isArena ? 4 : 16;
-    for (let i = 0; i < CP; i++) {
-      const s = this.path.sample(i / CP);
-      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), s.tangent.clone().setY(0).normalize());
-      this.checkpoints.push({ position: s.position.clone(), quaternion: q, width: width + 4, index: i, t: i / CP });
+    const pts = loop.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+    this.path = new TrackPath(pts, width);
+    const P = this.path, S = P.samples, n = S.length;
+    for (const j of jumpDefs) this.jumps.push({ t0: j.s0 / total, tTop: (j.s0 + j.up) / total, t1: (j.s0 + j.up + j.down) / total });
+    // per-sample right vectors + barrier offsets
+    this.rights = S.map((s) => new THREE.Vector3(-s.tangent.z, 0, s.tangent.x).normalize());
+    const bo = { L: new Float32Array(n), R: new Float32Array(n) }; // barrier offset left/right (positive distances)
+    const base = hw + sw;
+    const nearestI = (pos) => { let best = 0, bd = Infinity; for (let i = 0; i < n; i++) { const p = S[i].position; const dd = (p.x - pos[0]) ** 2 + (p.z - pos[1]) ** 2; if (dd < bd) { bd = dd; best = i; } } return best; };
+    const ds = P.length / n;
+    const runoffs = (L.runoffs || []).map((r) => {
+      if (!r.pos) return r;
+      const i = nearestI(r.pos), half = (r.len || 100) / 2 / ds;
+      let side = r.side;
+      if (side === 'outer') side = S[i].curvatureSigned > 0 ? 'L' : 'R';
+      return { t0: (((i - half) / n) + 1) % 1, t1: (((i + half) / n) + 1) % 1, side, depth: r.depth };
+    });
+    this.runoffs = runoffs;
+    for (const lm of L.landmarks || []) if (lm.pos) lm.t = nearestI(lm.pos) / n;
+    for (let i = 0; i < n; i++) {
+      const t = i / n;
+      let extraL = 0, extraR = 0;
+      for (const r of runoffs) {
+        let d = t - r.t0; if (d < 0) d += 1;
+        const len = (r.t1 - r.t0 + 1) % 1;
+        if (d <= len) {
+          const ramp = 30 / P.length;
+          const k = Math.min(1, d / ramp, (len - d) / ramp);
+          const e = (0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, k))) * (r.depth || 16);
+          if (r.side === 'L' || r.side === 'both') extraL = Math.max(extraL, e);
+          if (r.side === 'R' || r.side === 'both') extraR = Math.max(extraR, e);
+        }
+      }
+      bo.L[i] = base + (L.extraL || 0) + extraL; bo.R[i] = base + (L.extraR || 0) + extraR;
     }
-
-    // grid: 2 columns, staggered, behind the line
+    this.barrierOffset = bo;
+    this._buildField();
+    this._buildRoad();
+    this._buildTerrain(rng);
+    this._buildBarriers();
+    this._buildStartGantry();
+    // checkpoints
+    const CP = 16;
+    for (let i = 0; i < CP; i++) {
+      const s = P.sample(i / CP);
+      const q = new THREE.Quaternion().setFromUnitVectors(FWD, s.tangent.clone().setY(0).normalize());
+      this.checkpoints.push({ position: s.position.clone(), quaternion: q, width: width + 6, index: i, t: i / CP });
+    }
+    // starting grid: 2 wide, staggered, behind the line
     for (let i = 0; i < 24; i++) {
-      const back = 8 + i * 5;
-      const tt = 1 - back / this.path.length;
-      const s = this.path.sample(tt);
-      const lateral = (i % 2 === 0 ? -1 : 1) * width * 0.22;
-      const pos = s.position.clone().addScaledVector(s.right, lateral); pos.y = 1.0;
-      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), s.tangent.clone().setY(0).normalize());
+      const back = 10 + i * 4.2 + Math.floor(i / 2) * 3.5;
+      const tt = 1 - back / P.length;
+      const s = P.sample(tt);
+      const lateral = (i % 2 === 0 ? -1 : 1) * width * 0.23;
+      const pos = s.position.clone().addScaledVector(s.right, lateral); pos.y += 0.9;
+      const q = new THREE.Quaternion().setFromUnitVectors(FWD, s.tangent.clone().setY(0).normalize());
       this.spawnPoints.push({ position: pos, quaternion: q });
     }
+    decorateTrack(this, rng);
+    // bounds
+    const bb = new THREE.Box3();
+    for (const s of S) bb.expandByPoint(s.position);
+    this.bounds = { min: new THREE.Vector3(bb.min.x - 260, Math.min(bb.min.y, this.waterLevel ?? 0) - 25, bb.min.z - 260), max: new THREE.Vector3(bb.max.x + 260, bb.max.y + 300, bb.max.z + 260) };
+  }
 
-    // a few dynamic boxes as placeholder props
-    const boxMat = new THREE.MeshStandardMaterial({ color: 0xc08040 });
-    for (let i = 0; i < 40; i++) {
-      const s = this.path.sample(rng.next());
-      const pos = s.position.clone().addScaledVector(s.right, rng.sign() * rng.range(2, width / 2 - 1));
-      const body = physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(pos.x, 0.5, pos.z).setCanSleep(true));
-      const col = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.5, 0.5, 0.5).setMass(30).setCollisionGroups(DEFAULT_GROUPS.prop), body);
-      body.sleep();
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), boxMat);
-      mesh.castShadow = true;
-      this.group.add(mesh);
-      const prop = { body, mesh, kind: 'crate' };
-      physics.register(col, { kind: 'prop', ref: prop, material: 'wood' });
-      this.props.push(prop);
+  /** Rasterize nearest-centerline-sample field on a grid (for heights, building placement, distance queries). */
+  _buildField() {
+    const S = this.path.samples, n = S.length;
+    const bb = new THREE.Box3();
+    for (const s of S) bb.expandByPoint(s.position);
+    const margin = 240, cell = 4;
+    const x0 = Math.floor((bb.min.x - margin) / cell) * cell, z0 = Math.floor((bb.min.z - margin) / cell) * cell;
+    const nx = Math.ceil((bb.max.x + margin - x0) / cell) + 1, nz = Math.ceil((bb.max.z + margin - z0) / cell) + 1;
+    const dist = new Float32Array(nx * nz).fill(1e9), idx = new Int32Array(nx * nz).fill(-1);
+    const R = 110;
+    const rc = Math.ceil(R / cell);
+    for (let i = 0; i < n; i++) {
+      const p = S[i].position;
+      const cx = Math.round((p.x - x0) / cell), cz = Math.round((p.z - z0) / cell);
+      for (let dz = -rc; dz <= rc; dz++) {
+        const gz = cz + dz; if (gz < 0 || gz >= nz) continue;
+        for (let dx = -rc; dx <= rc; dx++) {
+          const gx = cx + dx; if (gx < 0 || gx >= nx) continue;
+          const wx = x0 + gx * cell - p.x, wz = z0 + gz * cell - p.z;
+          const d = wx * wx + wz * wz;
+          const k = gz * nx + gx;
+          if (d < dist[k]) { dist[k] = d; idx[k] = i; }
+        }
+      }
     }
+    for (let k = 0; k < dist.length; k++) dist[k] = dist[k] < 1e8 ? Math.sqrt(dist[k]) : 1e4;
+    this.field = { x0, z0, cell, nx, nz, dist, idx };
+  }
 
-    this.bounds = { min: new THREE.Vector3(-600, -20, -600), max: new THREE.Vector3(600, 300, 600) };
+  /** Nearest centerline sample index for a world xz (via field + local refinement). */
+  nearestSample(x, z) {
+    const f = this.field;
+    const gx = Math.round((x - f.x0) / f.cell), gz = Math.round((z - f.z0) / f.cell);
+    if (gx < 0 || gz < 0 || gx >= f.nx || gz >= f.nz) return -1;
+    let i = f.idx[gz * f.nx + gx];
+    if (i < 0) return -1;
+    const S = this.path.samples, n = S.length;
+    let best = i, bd = Infinity;
+    for (let k = -4; k <= 4; k++) { const j = (i + k + n) % n; const p = S[j].position; const d = (p.x - x) ** 2 + (p.z - z) ** 2; if (d < bd) { bd = d; best = j; } }
+    return best;
+  }
+
+  /** {i, lat (signed, + right), d (abs lateral), y (road y)} for world xz. */
+  roadCoords(x, z) {
+    const i = this.nearestSample(x, z);
+    if (i < 0) return null;
+    const s = this.path.samples[i], r = this.rights[i];
+    const dx = x - s.position.x, dz = z - s.position.z;
+    const lat = dx * r.x + dz * r.z;
+    return { i, lat, d: Math.abs(lat), y: s.position.y, along: dx * s.tangent.x + dz * s.tangent.z };
+  }
+
+  /** Analytic ground height used for placing things (matches road / sidewalk / terrain). */
+  groundHeightAt(x, z) {
+    if (this.isArena && this.arenaHeightAt) return this.arenaHeightAt(x, z);
+    const rc = this.roadCoords(x, z);
+    if (!rc) return 0;
+    const hw = this.hw, sw = this.sw;
+    if (rc.d <= hw) return rc.y;
+    if (rc.d <= hw + 0.35) return rc.y + 0.16 * ((rc.d - hw) / 0.35);
+    if (rc.d <= hw + sw) return rc.y + 0.16;
+    return this._terrainH(x, z);
+  }
+
+  _terrainH(x, z) {
+    const T = this.terrain; if (!T) return 0;
+    const fx = (x - T.x0) / T.cell, fz = (z - T.z0) / T.cell;
+    const gx = Math.max(0, Math.min(T.nx - 2, Math.floor(fx))), gz = Math.max(0, Math.min(T.nz - 2, Math.floor(fz)));
+    const tx = THREE.MathUtils.clamp(fx - gx, 0, 1), tz = THREE.MathUtils.clamp(fz - gz, 0, 1);
+    const h = T.h, nx = T.nx;
+    const a = h[gz * nx + gx], b = h[gz * nx + gx + 1], c = h[(gz + 1) * nx + gx], d = h[(gz + 1) * nx + gx + 1];
+    return (a * (1 - tx) + b * tx) * (1 - tz) + (c * (1 - tx) + d * tx) * tz;
+  }
+
+  _buildRoad() {
+    const P = this.path, S = P.samples, n = S.length, hw = this.hw, sw = this.sw;
+    const road = this.sets.get('road'), side = this.sets.get('sidewalk'), curbB = this.sets.get('flat');
+    const phys = new MeshBuilder();
+    const white = [1, 1, 1];
+    const theme = this.def.theme;
+    const swCol = theme === 'industrial' ? col(0xd8d0c4) : theme === 'suburb' ? col(0xf2efe8) : col(0xf0ece4);
+    let s = 0;
+    const cross = []; // per sample cross-section points
+    for (let i = 0; i <= n; i++) {
+      const k = i % n;
+      const sp = S[k], r = this.rights[k], p = sp.position;
+      if (i > 0) s += S[k].position.distanceTo(S[i - 1].position);
+      const kerb = sp.curvature > 0.012; // red/white racing kerbs in corners
+      const off = (lat, dy) => new THREE.Vector3(p.x + r.x * lat, p.y + dy, p.z + r.z * lat);
+      cross.push({ s, kerb, pts: {
+        Lo: off(-this.barrierOffset.L[k] + 0.0, 0.16), Ls: off(-hw - sw, 0.16), Lc: off(-hw - 0.35, 0.16), Le: off(-hw, 0.0),
+        Re: off(hw, 0.0), Rc: off(hw + 0.35, 0.16), Rs: off(hw + sw, 0.16), Ro: off(this.barrierOffset.R[k], 0.16),
+        LsD: off(-hw - sw, -0.8), RsD: off(hw + sw, -0.8),
+      } });
+    }
+    const upN = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < n; i++) {
+      const A = cross[i], B = cross[i + 1];
+      const v0 = A.s / 16, v1 = B.s / 16;
+      // road surface (u: 0 at left edge -> 1 right edge)
+      road.quad(A.pts.Le, A.pts.Re, B.pts.Re, B.pts.Le, null, white, upN);
+      // fix uvs of last quad (quad() maps u along p0->p1) => we want u across, v along
+      const uvBase = road.uv.length - 8;
+      road.uv[uvBase] = 0; road.uv[uvBase + 1] = v0; road.uv[uvBase + 2] = 1; road.uv[uvBase + 3] = v0;
+      road.uv[uvBase + 4] = 1; road.uv[uvBase + 5] = v1; road.uv[uvBase + 6] = 0; road.uv[uvBase + 7] = v1;
+      // kerbs (curb slope) colored
+      const kc = (A.kerb && B.kerb) ? ((Math.floor(A.s / 3) % 2) ? col(0xe8262a) : white) : shade(swCol, 0.85);
+      curbB.quad(A.pts.Lc, A.pts.Le, B.pts.Le, B.pts.Lc, null, kc);
+      curbB.quad(A.pts.Re, A.pts.Rc, B.pts.Rc, B.pts.Re, null, kc);
+      // sidewalks (texture 2 m)
+      const sv0 = A.s / 2, sv1 = B.s / 2;
+      const swq = (a, b, c, d, w) => { side.quad(a, b, c, d, null, swCol, upN); const u = side.uv.length - 8; side.uv[u] = 0; side.uv[u + 1] = sv0; side.uv[u + 2] = w / 2; side.uv[u + 3] = sv0; side.uv[u + 4] = w / 2; side.uv[u + 5] = sv1; side.uv[u + 6] = 0; side.uv[u + 7] = sv1; };
+      swq(A.pts.Ls, A.pts.Lc, B.pts.Lc, B.pts.Ls, sw);
+      swq(A.pts.Rc, A.pts.Rs, B.pts.Rs, B.pts.Rc, sw);
+      // skirts (outer vertical faces) so no gaps toward terrain
+      curbB.quad(A.pts.LsD, A.pts.Ls, B.pts.Ls, B.pts.LsD, null, shade(swCol, 0.7));
+      curbB.quad(B.pts.RsD, B.pts.Rs, A.pts.Rs, A.pts.RsD, null, shade(swCol, 0.7));
+      // physics strip: Ls..Rs (+ skirts not needed)
+      const pa = [A.pts.Ls, A.pts.Lc, A.pts.Le, A.pts.Re, A.pts.Rc, A.pts.Rs];
+      const pb = [B.pts.Ls, B.pts.Lc, B.pts.Le, B.pts.Re, B.pts.Rc, B.pts.Rs];
+      const base = phys.pos.length / 3;
+      for (const q of pa) phys.pos.push(q.x, q.y, q.z);
+      for (const q of pb) phys.pos.push(q.x, q.y, q.z);
+      for (let j = 0; j < 5; j++) phys.idx.push(base + j, base + 6 + j, base + j + 1, base + j + 1, base + 6 + j, base + 6 + j + 1);
+    }
+    this._trimesh(phys, 'asphalt', 'concrete', 1.0);
+    this.cross = cross;
+  }
+
+  _buildTerrain(rng) {
+    const f = this.field, hw = this.hw, sw = this.sw, S = this.path.samples;
+    const noise = valueNoise2D((this.def.seed || 1) + 99);
+    const cell = 8;
+    const x0 = f.x0, z0 = f.z0;
+    const nx = Math.ceil((f.nx - 1) * f.cell / cell) + 1, nz = Math.ceil((f.nz - 1) * f.cell / cell) + 1;
+    const h = new Float32Array(nx * nz);
+    const colors = new Float32Array(nx * nz * 3);
+    const theme = this.def.theme;
+    const grass = col(theme === 'industrial' ? 0x9aa86a : theme === 'suburb' ? 0x5cc44a : 0x7cc456);
+    const grass2 = col(theme === 'industrial' ? 0xb8a878 : 0x8fd860);
+    const paved = col(theme === 'industrial' ? 0xcfc4b0 : 0xd8d2c8);
+    const dirt = col(0xc8a070);
+    const sand = col(0xf0dca0);
+    const tm = this.def.layout.terrain || {};
+    for (let gz = 0; gz < nz; gz++) for (let gx = 0; gx < nx; gx++) {
+      const x = x0 + gx * cell, z = z0 + gz * cell;
+      const k = gz * nx + gx;
+      const rc = this.roadCoords(x, z);
+      const nz0 = noise(x * 0.01, z * 0.01), nz1 = noise(x * 0.05 + 7, z * 0.05 + 3);
+      let roadY = rc ? rc.y : 0;
+      const d = rc ? rc.d : 1e4;
+      const edge = hw + sw;
+      const hills = (tm.hills || 0) * (nz0 - 0.4) * 2;
+      const far = (tm.baseY ?? 0) + hills;
+      let y;
+      if (d < edge - 0.5) y = roadY - 0.35;
+      else {
+        const k2 = THREE.MathUtils.smoothstep(d, edge + 8, edge + 90);
+        y = THREE.MathUtils.lerp(roadY + 0.08, far, k2);
+      }
+      let c = d < edge + 30 && tm.paved !== false ? paved : (nz1 > 0.55 ? grass2 : grass);
+      if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
+      if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 4; c = sand; }
+      if (tm.sandy) c = nz1 > 0.6 ? dirt : sand;
+      h[k] = y;
+      const j = 0.92 + nz1 * 0.16;
+      colors[k * 3] = c[0] * j; colors[k * 3 + 1] = c[1] * j; colors[k * 3 + 2] = c[2] * j;
+    }
+    this.terrain = { x0, z0, cell, nx, nz, h };
+    // mesh
+    const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2);
+    for (let gz = 0; gz < nz; gz++) for (let gx = 0; gx < nx; gx++) {
+      const k = gz * nx + gx;
+      pos[k * 3] = x0 + gx * cell; pos[k * 3 + 1] = h[k]; pos[k * 3 + 2] = z0 + gz * cell;
+      uv[k * 2] = gx * cell / 6; uv[k * 2 + 1] = gz * cell / 6;
+    }
+    const idx = new Uint32Array((nx - 1) * (nz - 1) * 6);
+    let q = 0;
+    for (let gz = 0; gz < nz - 1; gz++) for (let gx = 0; gx < nx - 1; gx++) {
+      const a = gz * nx + gx, b = a + 1, c = a + nx, d = c + 1;
+      idx[q++] = a; idx[q++] = c; idx[q++] = b; idx[q++] = b; idx[q++] = c; idx[q++] = d;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, this.materials.terrain);
+    mesh.receiveShadow = true; mesh.name = 'terrain';
+    mesh.matrixAutoUpdate = false;
+    this.group.add(mesh);
+    const cd = RAPIER.ColliderDesc.trimesh(pos, idx).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static);
+    const c = this.ctx.physics.world.createCollider(cd, this.staticBody);
+    this.ctx.physics.register(c, { kind: 'static', material: 'concrete', surface: this.def.theme === 'industrial' ? 'dirt' : 'grass' });
+    // water plane
+    if (this.waterLevel !== null && this.waterMask) {
+      const wb = this.sets.get('water');
+      const W = 1400;
+      const cx = (this.field.x0 + (this.field.nx * this.field.cell) / 2), cz = (this.field.z0 + (this.field.nz * this.field.cell) / 2);
+      const y = this.waterLevel;
+      wb.quad(new THREE.Vector3(cx - W, y, cz + W), new THREE.Vector3(cx + W, y, cz + W), new THREE.Vector3(cx + W, y, cz - W), new THREE.Vector3(cx - W, y, cz - W), [0, 0, W / 12, W / 12], [1, 1, 1]);
+    }
+  }
+
+  _buildBarriers() {
+    const S = this.path.samples, n = S.length;
+    const style = this.def.layout.barrier || 'jersey';
+    const fl = this.sets.get('flat'), spons = this.sets.get('sponsors');
+    const step = 4;
+    for (const side of ['L', 'R']) {
+      const sg = side === 'L' ? -1 : 1;
+      const offs = this.barrierOffset[side];
+      for (let i = 0; i < n; i += step) {
+        const j = (i + step) % n;
+        const pa = S[i].position, pb = S[j].position, ra = this.rights[i], rb = this.rights[j];
+        const a = new THREE.Vector3(pa.x + ra.x * sg * (offs[i] + 0.4), pa.y, pa.z + ra.z * sg * (offs[i] + 0.4));
+        const b = new THREE.Vector3(pb.x + rb.x * sg * (offs[j] + 0.4), pb.y, pb.z + rb.z * sg * (offs[j] + 0.4));
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 0.1) continue;
+        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+        const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = Math.min(a.y, b.y);
+        this._staticBox(mx, my + 1.6, mz, 0.4, 2.2, len / 2 + 0.25, yaw, 'concrete');
+        // visible barrier (follows the slope a->b)
+        const yA = a.y + 0.16, yB = b.y + 0.16;
+        const nrm = new THREE.Vector3(-sg * Math.cos(yaw), 0, sg * Math.sin(yaw)); // facing the road
+        const off = (p, d) => new THREE.Vector3(p.x + nrm.x * d, p.y, p.z + nrm.z * d);
+        const A0 = new THREE.Vector3(a.x, yA - 0.4, a.z), B0 = new THREE.Vector3(b.x, yB - 0.4, b.z);
+        if (style === 'jersey' || style === 'concrete') {
+          const hgt = style === 'jersey' ? 1.15 : 1.4;
+          const fA = off(A0, 0.38), fB = off(B0, 0.38);
+          const front = [fA, fB, new THREE.Vector3(fB.x, yB + hgt, fB.z), new THREE.Vector3(fA.x, yA + hgt, fA.z)];
+          if (sg > 0) front.reverse();
+          // sponsor band on the upper face, white concrete below
+          const mid = 0.45;
+          const fm = (p, y) => new THREE.Vector3(p.x, y, p.z);
+          const q0 = [fm(fA, yA - 0.4), fm(fB, yB - 0.4), fm(fB, yB + mid), fm(fA, yA + mid)];
+          const q1 = [fm(fA, yA + mid), fm(fB, yB + mid), fm(fB, yB + hgt), fm(fA, yA + hgt)];
+          const sU0 = (i * 2) / 64, sU1 = ((i + step) * 2) / 64;
+          if (sg < 0) { fl.quad(q0[0], q0[1], q0[2], q0[3], null, col(0xf2f0ea)); spons.quad(q1[0], q1[1], q1[2], q1[3], [sU0, 0, sU1, 1], [1, 1, 1]); }
+          else { fl.quad(q0[1], q0[0], q0[3], q0[2], null, col(0xf2f0ea)); spons.quad(q1[1], q1[0], q1[3], q1[2], [-sU1, 0, -sU0, 1], [1, 1, 1]); }
+          // top
+          const tA = off(A0, -0.38), tB = off(B0, -0.38);
+          const top = [fm(fA, yA + hgt), fm(fB, yB + hgt), fm(tB, yB + hgt), fm(tA, yA + hgt)];
+          if (sg < 0) fl.quad(top[0], top[1], top[2], top[3], null, col(0xd8d4cc)); else fl.quad(top[1], top[0], top[3], top[2], null, col(0xd8d4cc));
+          const back = [fm(tB, yB - 0.4), fm(tA, yA - 0.4), fm(tA, yA + hgt), fm(tB, yB + hgt)];
+          if (sg < 0) fl.quad(back[0], back[1], back[2], back[3], null, col(0xb8b4ac)); else fl.quad(back[1], back[0], back[3], back[2], null, col(0xb8b4ac));
+        } else if (style === 'hedge') {
+          const hb = this.sets.get('leaves');
+          const c0 = col(0x3f9e38), c1 = col(0x56b848);
+          hb.box(mx, my + 0.7, mz, 1.3, 1.8, len + 0.3, yaw, { color: (i / step) % 2 ? c0 : c1, colors: { py: c1 } });
+        } else if (style === 'guardrail') {
+          const fA = off(A0, 0.2), fB = off(B0, 0.2);
+          const fm = (p, y) => new THREE.Vector3(p.x, y, p.z);
+          const gq = [fm(fA, yA + 0.45), fm(fB, yB + 0.45), fm(fB, yB + 0.85), fm(fA, yA + 0.85)];
+          const met = this.sets.get('metal');
+          if (sg < 0) met.quad(gq[0], gq[1], gq[2], gq[3], null, col(0xd8dde2)); else met.quad(gq[1], gq[0], gq[3], gq[2], null, col(0xd8dde2));
+          met.box(a.x, a.y + 0.4, a.z, 0.12, 0.9, 0.12, yaw, { color: col(0x9aa0a6) });
+          // low concrete curb behind
+          fl.box(mx, my + 0.05, mz, 0.6, 0.5, len, yaw, { color: col(0xd0ccc4) });
+        }
+      }
+    }
+  }
+
+  _buildStartGantry() {
+    const s = this.path.sample(0);
+    const hw = this.hw, p = s.position, r = s.right, yaw = Math.atan2(s.tangent.x, s.tangent.z);
+    const fl = this.sets.get('flat'), met = this.sets.get('metal');
+    const span = hw + 2.2;
+    for (const sg of [-1, 1]) {
+      const x = p.x + r.x * span * sg, z = p.z + r.z * span * sg;
+      met.box(x, p.y + 4.5, z, 0.9, 9, 0.9, yaw, { color: col(0xe8e8ec) });
+      fl.box(x, p.y + 0.4, z, 1.6, 0.8, 1.6, yaw, { color: col(0xe0281e) });
+      this._staticBox(x, p.y + 4.5, z, 0.45, 4.5, 0.45, yaw, 'metal');
+    }
+    // truss beam + banner
+    met.box(p.x, p.y + 8.7, p.z, 0.6, 0.6, 1, yaw, { color: col(0xe8e8ec) });
+    const beam = new THREE.Vector3(r.x * span, 0, r.z * span);
+    const bl = this.sets.get('banner');
+    for (const fz of [-0.35, 0.35]) {
+      const c = new THREE.Vector3(p.x + s.tangent.x * fz, p.y + 7.6, p.z + s.tangent.z * fz);
+      const a0 = c.clone().sub(beam), a1 = c.clone().add(beam);
+      const h = 2.0;
+      const q = [new THREE.Vector3(a0.x, c.y - h / 2, a0.z), new THREE.Vector3(a1.x, c.y - h / 2, a1.z), new THREE.Vector3(a1.x, c.y + h / 2, a1.z), new THREE.Vector3(a0.x, c.y + h / 2, a0.z)];
+      if (fz < 0) bl.quad(q[0], q[1], q[2], q[3], [0, 0, 1, 1], [1, 1, 1]); else bl.quad(q[1], q[0], q[3], q[2], [0, 0, 1, 1], [1, 1, 1]);
+    }
+    const bm = new MeshBuilder();
+    met.box(p.x, p.y + 8.85, p.z, span * 2 + 1, 0.5, 1.0, yaw, { color: col(0xd0d4da) });
+    // checkered start line decal across the road
+    const ck = this.sets.get('checker');
+    const t = s.tangent, w = 1.6;
+    const y = p.y + 0.03;
+    const L0 = new THREE.Vector3(p.x - r.x * hw - t.x * w, y, p.z - r.z * hw - t.z * w), R0 = new THREE.Vector3(p.x + r.x * hw - t.x * w, y, p.z + r.z * hw - t.z * w);
+    const R1 = new THREE.Vector3(p.x + r.x * hw + t.x * w, y, p.z + r.z * hw + t.z * w), L1 = new THREE.Vector3(p.x - r.x * hw + t.x * w, y, p.z - r.z * hw + t.z * w);
+    ck.quad(L0, R0, R1, L1, [0, 0, 4, 1], [1, 1, 1], new THREE.Vector3(0, 1, 0));
+    void bm;
   }
 
   getRespawn(t) {
+    t = ((t % 1) + 1) % 1;
+    for (const j of this.jumps) {
+      const len = (j.t1 - j.t0 + 1) % 1;
+      let d = t - j.t0; if (d < 0) d += 1;
+      if (d <= len) { t = (j.t1 + 0.004) % 1; break; }
+    }
     const s = this.path.sample(t);
     const pos = s.position.clone(); pos.y += 1.2;
-    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), s.tangent.clone().setY(0).normalize());
+    const q = new THREE.Quaternion().setFromUnitVectors(FWD, s.tangent.clone().setY(0).normalize());
     return { position: pos, quaternion: q };
   }
 
-  fixedUpdate(dt) {}
+  isInWater(pos) {
+    if (this.waterLevel === null || !pos) return false;
+    if (pos.y > this.waterLevel + 0.2) return false;
+    if (this.isInWaterXZ) return this.isInWaterXZ(pos.x, pos.z);
+    if (!this.waterMask) return false;
+    const rc = this.roadCoords(pos.x, pos.z);
+    if (rc && rc.d < this.hw + this.sw + 2) return false;
+    return this.waterMask(pos.x, pos.z);
+  }
+
+  getMinimap() {
+    if (this._minimap) return this._minimap;
+    const S = this.path.samples;
+    const points = [];
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < S.length; i += 2) {
+      const p = S[i].position; points.push([p.x, p.z]);
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+    }
+    const pad = 20;
+    this._minimap = { points, bounds: { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad } };
+    return this._minimap;
+  }
+
+  fixedUpdate(dt) {
+    try { this.props?.fixedUpdate(dt); } catch (e) { console.error('[track] fixedUpdate', e); }
+  }
 
   update(dt, camera) {
-    for (const p of this.props) {
-      if (p.body.isSleeping()) continue;
-      const t = p.body.translation(), r = p.body.rotation();
-      p.mesh.position.set(t.x, t.y, t.z); p.mesh.quaternion.set(r.x, r.y, r.z, r.w);
-    }
-    // first frame: place sleeping props
-    if (!this._placed) {
-      this._placed = true;
-      for (const p of this.props) { const t = p.body.translation(); p.mesh.position.set(t.x, t.y, t.z); }
-    }
-    this.environment.update(dt, camera);
+    try {
+      this.props?.update(dt, camera);
+      for (const a of this.animated) a(dt, camera);
+      this.environment?.update(dt, camera);
+    } catch (e) { console.error('[track] update', e); }
   }
 
   dispose() {
+    try { this.props?.dispose(); } catch (e) { console.error(e); }
+    const physics = this.ctx.physics;
+    for (const b of this.bodies) { try { physics.removeBody(b); } catch {} }
+    this.bodies = [];
     this.ctx.scene.remove(this.group);
-    this.environment.dispose();
-    this.group.traverse((o) => { o.geometry?.dispose?.(); });
+    this.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+    for (const m of Object.values(this.materials)) { try { m.dispose(); } catch {} }
+    for (const d of this.disposables) { try { d.dispose(); } catch {} }
+    this.environment?.dispose();
   }
 }

@@ -1,0 +1,197 @@
+// WORLD: "The Scrapbowl" derby arena — oval dirt bowl with banked concrete edges, central kicker ramps,
+// junk piles full of destructibles, grandstands with crowds, floodlights and sponsor walls.
+import * as THREE from 'three';
+import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
+import { TrackPath } from './Track.js';
+import { MeshBuilder, col, shade } from './geom.js';
+import { addBillboard } from './buildings.js';
+import { atlasCount } from './textures.js';
+
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const FWD = new THREE.Vector3(0, 0, 1);
+
+export async function buildArena(track, rng) {
+  const A = 78, B = 56;            // floor ellipse radii
+  const BANK = 0.16, BANK_H = 4.2; // bank width (fraction of radius) and height
+  const WALL_H = 3.2;
+  track.width = 22; track.hw = 11; track.sw = 0;
+  const sets = track.sets;
+  const fl = sets.get('flat');
+  const dirtB = sets.get('dirt');
+  const SEG = 96, RINGS = 10;
+  const heightAtU = (u) => (u <= 1 ? 0 : u >= 1 + BANK ? BANK_H : BANK_H * Math.pow((u - 1) / BANK, 1.6));
+  track.arenaHeightAt = (x, z) => heightAtU(Math.sqrt((x / A) ** 2 + (z / B) ** 2));
+  // floor + bank mesh (polar grid)
+  const phys = new MeshBuilder();
+  const us = [];
+  for (let k = 0; k <= RINGS; k++) us.push((k / RINGS));
+  for (let k = 1; k <= 6; k++) us.push(1 + BANK * (k / 6));
+  const dirtC = col(0xc89a62), bankC = col(0xd8d4cc);
+  const grid = [];
+  for (let j = 0; j < us.length; j++) {
+    const row = [];
+    for (let i = 0; i <= SEG; i++) {
+      const a = (i / SEG) * Math.PI * 2;
+      const u = us[j];
+      row.push(V(Math.cos(a) * A * u, heightAtU(u), Math.sin(a) * B * u));
+    }
+    grid.push(row);
+  }
+  for (let j = 0; j < us.length - 1; j++) for (let i = 0; i < SEG; i++) {
+    const p00 = grid[j][i], p01 = grid[j][i + 1], p10 = grid[j + 1][i], p11 = grid[j + 1][i + 1];
+    const onBank = us[j] >= 1;
+    const tgt = onBank ? fl : dirtB;
+    const c = onBank ? ((Math.floor(i / 2) % 2) ? bankC : col(0xe8262a)) : dirtC;
+    if (onBank && j < us.length - 2) tgt.quad(p00, p10, p11, p01, null, (i % 2) ? bankC : shade(bankC, 0.94));
+    else if (onBank) tgt.quad(p00, p10, p11, p01, null, c);
+    else tgt.quad(p00, p10, p11, p01, [p00.x / 10, p00.z / 10, p11.x / 10, p11.z / 10], shade(c, 0.95 + ((i + j) % 2) * 0.05));
+    const base = phys.pos.length / 3;
+    for (const p of [p00, p01, p10, p11]) phys.pos.push(p.x, p.y, p.z);
+    phys.idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+  }
+  // fix dirt uvs: planar
+  const db = sets.get('dirt');
+  for (let k = 0; k < db.pos.length / 3; k++) { db.uv[k * 2] = db.pos[k * 3] / 10; db.uv[k * 2 + 1] = db.pos[k * 3 + 2] / 10; }
+  track._trimesh(phys, 'dirt', 'concrete', 0.95);
+  // outer ground (parking lot / grass) as one big box collider + quad
+  const G = 400;
+  const gr = sets.get('terrain');
+  gr.quad(V(-G, -0.02, G), V(G, -0.02, G), V(G, -0.02, -G), V(-G, -0.02, -G), [0, 0, G / 3, G / 3], col(0x78c050), V(0, 1, 0));
+  const gc = RAPIER.ColliderDesc.cuboid(G, 0.5, G).setTranslation(0, -0.52, 0).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static);
+  track.ctx.physics.register(track.ctx.physics.world.createCollider(gc, track.staticBody), { kind: 'static', material: 'concrete', surface: 'grass' });
+  // wall ring: concrete with sponsor band, colliders
+  const uW = 1 + BANK;
+  const sp = sets.get('sponsors');
+  for (let i = 0; i < SEG; i++) {
+    const a0 = (i / SEG) * Math.PI * 2, a1 = ((i + 1) / SEG) * Math.PI * 2;
+    const p0 = V(Math.cos(a0) * A * uW, BANK_H, Math.sin(a0) * B * uW), p1 = V(Math.cos(a1) * A * uW, BANK_H, Math.sin(a1) * B * uW);
+    // inner face (facing center): sponsor band + top
+    const q = [p1, p0, V(p0.x, BANK_H + WALL_H, p0.z), V(p1.x, BANK_H + WALL_H, p1.z)];
+    sp.quad(q[0], q[1], q[2], q[3], [i * 0.25, 0, i * 0.25 + 0.25, 1], [1, 1, 1]);
+    const o0 = V(p0.x * 1.012, 0, p0.z * 1.012), o1 = V(p1.x * 1.012, 0, p1.z * 1.012);
+    fl.quad(V(p1.x, BANK_H + WALL_H, p1.z), V(p0.x, BANK_H + WALL_H, p0.z), V(o0.x, BANK_H + WALL_H, o0.z), V(o1.x, BANK_H + WALL_H, o1.z), null, col(0xe8e4dc));
+    fl.quad(V(o0.x, -0.5, o0.z), V(o1.x, -0.5, o1.z), V(o1.x, BANK_H + WALL_H, o1.z), V(o0.x, BANK_H + WALL_H, o0.z), null, col(0xc8c4bc));
+    const mx = (p0.x + p1.x) / 2, mz = (p0.z + p1.z) / 2, len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+    const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+    track._staticBox(mx * 1.01, BANK_H + 1.5, mz * 1.01, 0.6, 4.5, len / 2 + 0.3, yaw, 'concrete');
+  }
+  // central ramps: two kickers facing each other + a center table-top
+  const ramp = (cx, cz, yaw, w, l, h, flatTop = 0) => {
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    const T = (lx, ly, lz) => V(cx + lx * cs + lz * sn, ly, cz - lx * sn + lz * cs);
+    const hw = w / 2;
+    const pts = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, h, l / 2 - flatTop), T(-hw, h, l / 2 - flatTop)];
+    const wood = sets.get('wood');
+    wood.quad(pts[0], pts[1], pts[2], pts[3], [0, 0, w / 2, l / 2], col(0xf0d8b0));
+    const hz = sets.get('hazard');
+    // sides (triangles as quads)
+    hz.quad(T(hw, 0, -l / 2), T(hw, 0, l / 2), T(hw, h, l / 2), T(hw, h, l / 2 - flatTop), [0, 0, l / 2, h / 2], [1, 1, 1]);
+    hz.quad(T(-hw, 0, l / 2), T(-hw, 0, -l / 2), T(-hw, h, l / 2 - flatTop), T(-hw, h, l / 2), [0, 0, l / 2, h / 2], [1, 1, 1]);
+    hz.quad(T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2), T(hw, h, l / 2), [0, 0, w / 2, h / 2], [1, 1, 1]);
+    if (flatTop > 0) wood.quad(T(-hw, h, l / 2 - flatTop), T(hw, h, l / 2 - flatTop), T(hw, h, l / 2), T(-hw, h, l / 2), [0, 0, w / 2, flatTop / 2], col(0xe8c898));
+    const pb = new MeshBuilder();
+    const corners = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2 - flatTop), T(hw, h, l / 2 - flatTop), T(hw, h, l / 2), T(-hw, h, l / 2)];
+    for (const c of corners) pb.pos.push(c.x, c.y, c.z);
+    // faces: ramp top (0,1,5,4), flat top (4,5,6,7), back (2,3,7,6), sides, bottom
+    const f = [[0, 1, 5, 4], [4, 5, 6, 7], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7], [0, 3, 2, 1]];
+    for (const q of f) pb.idx.push(q[0], q[2], q[1], q[0], q[3], q[2], q[0], q[1], q[2], q[0], q[2], q[3]);
+    track._trimesh(pb, 'metal', 'wood', 0.9);
+  };
+  ramp(-30, 0, Math.PI / 2, 8, 12, 2.6, 2);
+  ramp(30, 0, -Math.PI / 2, 8, 12, 2.6, 2);
+  ramp(0, -26, 0, 7, 10, 2.0, 0);
+  ramp(0, 26, Math.PI, 7, 10, 2.0, 0);
+  // center spine (table top with ramps both sides)
+  ramp(0, 0, Math.PI / 2 + 0.0, 10, 9, 2.2, 3);
+  ramp(-6, 0, -Math.PI / 2, 10, 9, 2.2, 0.01);
+  // junk piles (props!) around the bowl
+  const piles = [[-50, -28], [50, 28], [-48, 30], [48, -30], [0, -44], [0, 44], [-62, 0], [62, 0]];
+  for (const [px, pz] of piles) {
+    for (let k = 0; k < 14; k++) {
+      const a = rng.next() * Math.PI * 2, r = rng.range(0.5, 6);
+      const kind = rng.pick(['tires', 'tires', 'barrel', 'barrel_y', 'boom', 'boom', 'crate', 'tirewall', 'pallets', 'propane', 'cone']);
+      track.props.add(kind, px + Math.cos(a) * r, 0, pz + Math.sin(a) * r, rng.next() * 6.28);
+    }
+    track.props.add(rng.pick(['wreck', 'junkcar', 'junkcar2', 'junkcar3']), px + rng.range(-3, 3), 0, pz + rng.range(-3, 3), rng.next() * 6.28);
+  }
+  // tire walls lining the bank foot
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    if (i % 4 === 0) continue;
+    const x = Math.cos(a) * A * 0.97, z = Math.sin(a) * B * 0.97;
+    track.props.add('tirewall', x, 0, z, -a + Math.PI / 2);
+  }
+  // cones scattered
+  for (let k = 0; k < 40; k++) { const a = rng.next() * Math.PI * 2, u = rng.range(0.25, 0.85); track.props.add('cone', Math.cos(a) * A * u, 0, Math.sin(a) * B * u, 0); }
+  // grandstands outside the wall
+  const crowd = sets.get('crowd');
+  const standSeg = 24;
+  for (let i = 0; i < standSeg; i++) {
+    if (i % 6 === 0) continue; // gaps for entrances
+    const a0 = (i / standSeg) * Math.PI * 2, a1 = ((i + 1) / standSeg) * Math.PI * 2;
+    for (let tier = 0; tier < 7; tier++) {
+      const u = uW * 1.03 + tier * 0.035;
+      const y = BANK_H + WALL_H - 1 + tier * 1.4;
+      const p0 = V(Math.cos(a0) * A * u, y, Math.sin(a0) * B * u), p1 = V(Math.cos(a1) * A * u, y, Math.sin(a1) * B * u);
+      const u2 = u + 0.035;
+      const q0 = V(Math.cos(a0) * A * u2, y, Math.sin(a0) * B * u2), q1 = V(Math.cos(a1) * A * u2, y, Math.sin(a1) * B * u2);
+      fl.quad(p1, p0, q0, q1, null, col(tier % 2 ? 0x3a6ad8 : 0x2a58c0));
+      // riser with crowd
+      const len = p0.distanceTo(p1);
+      crowd.quad(V(q1.x, y, q1.z), V(q0.x, y, q0.z), V(q0.x, y + 1.4, q0.z), V(q1.x, y + 1.4, q1.z), [0, 0, len / 6, 1], [1, 1, 1]);
+    }
+    // back wall of the stand
+    const u3 = uW * 1.03 + 7 * 0.035;
+    const b0 = V(Math.cos(a0) * A * u3, 0, Math.sin(a0) * B * u3), b1 = V(Math.cos(a1) * A * u3, 0, Math.sin(a1) * B * u3);
+    fl.quad(b0, b1, V(b1.x, BANK_H + WALL_H + 9, b1.z), V(b0.x, BANK_H + WALL_H + 9, b0.z), null, col(0xd8d4cc));
+    fl.quad(b1, b0, V(b0.x, BANK_H + WALL_H + 9, b0.z), V(b1.x, BANK_H + WALL_H + 9, b1.z), null, col(0xe8e4dc));
+    // roof
+    const r0 = V(Math.cos(a0) * A * uW * 1.05, BANK_H + WALL_H + 11, Math.sin(a0) * B * uW * 1.05), r1 = V(Math.cos(a1) * A * uW * 1.05, BANK_H + WALL_H + 11, Math.sin(a1) * B * uW * 1.05);
+    const r2 = V(b1.x * 1.01, BANK_H + WALL_H + 10, b1.z * 1.01), r3 = V(b0.x * 1.01, BANK_H + WALL_H + 10, b0.z * 1.01);
+    fl.quad(r1, r0, r3, r2, null, col(i % 2 ? 0xf0f0f0 : 0xe0281e));
+    fl.quad(r0, r1, r2, r3, null, col(0xc0c0c0));
+    // flags on the roof
+    const m = V((r0.x + r1.x) / 2, r0.y, (r0.z + r1.z) / 2);
+    sets.get('metal').box(m.x, m.y + 2, m.z, 0.12, 4, 0.12, 0, { color: col(0xe0e0e0) });
+    fl.box(m.x + 0.8, m.y + 3.4, m.z, 1.6, 1.0, 0.05, a0, { color: col(rng.pick([0xff2a2a, 0xffd21a, 0x2a8aff, 0x2ad06a, 0xff7a1a])) });
+  }
+  // floodlight towers
+  for (let k = 0; k < 4; k++) {
+    const a = Math.PI / 4 + k * Math.PI / 2;
+    const x = Math.cos(a) * A * 1.5, z = Math.sin(a) * B * 1.55;
+    const met = sets.get('metal');
+    met.box(x, 15, z, 1.0, 30, 1.0, 0, { color: col(0xb8bec6) });
+    met.box(x, 30.5, z, 6, 3, 1, -a + Math.PI / 2, { color: col(0x50565e) });
+    sets.get('neon').box(x - Math.cos(a) * 0.55, 30.5, z - Math.sin(a) * 0.55, 5.6, 2.6, 0.1, -a + Math.PI / 2, { color: col(0xfffbe8) });
+  }
+  // sponsor billboards behind stands
+  const nb = atlasCount('billboards');
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2 + 0.26;
+    const x = Math.cos(a) * A * 1.75, z = Math.sin(a) * B * 1.8;
+    addBillboard(track, V(x, 0, z), Math.atan2(-x, -z), k % nb, 16, 14);
+  }
+  // start banner arch over the entrance at angle 0
+  const ban = sets.get('banner');
+  const ex = A * (uW + 0.02);
+  ban.quad(V(ex, BANK_H + WALL_H + 2, 9), V(ex, BANK_H + WALL_H + 2, -9), V(ex, BANK_H + WALL_H + 4.2, -9), V(ex, BANK_H + WALL_H + 4.2, 9), [0, 0, 1, 1], [1, 1, 1]);
+  // AI wander path (ellipse) + checkpoints + spawn ring
+  const pts = [];
+  for (let i = 0; i < 24; i++) { const a = (i / 24) * Math.PI * 2; pts.push(V(Math.cos(a) * A * 0.66, 0, Math.sin(a) * B * 0.66)); }
+  track.path = new TrackPath(pts, 22);
+  track.rights = track.path.samples.map((s) => new THREE.Vector3(-s.tangent.z, 0, s.tangent.x).normalize());
+  for (let i = 0; i < 4; i++) {
+    const s = track.path.sample(i / 4);
+    track.checkpoints.push({ position: s.position.clone(), quaternion: new THREE.Quaternion().setFromUnitVectors(FWD, s.tangent.clone().setY(0).normalize()), width: 26, index: i, t: i / 4 });
+  }
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const u = i % 2 ? 0.84 : 0.74;
+    const pos = V(Math.cos(a) * A * u, 0.9, Math.sin(a) * B * u);
+    const dir = V(-pos.x, 0, -pos.z).normalize();
+    track.spawnPoints.push({ position: pos, quaternion: new THREE.Quaternion().setFromUnitVectors(FWD, dir) });
+  }
+  // place props at proper heights (floor is flat 0 inside, so only bank ones adjust)
+  for (const p of track.props.props) p.y = track.arenaHeightAt(p.x, p.z);
+  track.bounds = { min: V(-A * 2.2, -25, -B * 2.4), max: V(A * 2.2, 200, B * 2.4) };
+}
