@@ -21,6 +21,7 @@ import { Hud } from './hud.js';
 import { SCREENS } from './screens.js';
 import { TAGLINES, pick, ordinal, escapeHtml } from './data.js';
 import { args } from '../core/env.js';
+import { settings } from '../core/settings.js';
 import { runUiTest } from './uitest.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
@@ -54,7 +55,8 @@ export class UI {
     this.screensLayer = h('div', 'wk-layer');
     this.toastLayer = h('div', 'wk-toasts');
     this.musicLayer = h('div', 'wk-layer');
-    this.root.append(this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer);
+    this.fpsEl = h('div', 'wk-fps wk-hide');
+    this.root.append(this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
     this.toasts = [];
 
     this._onResize = () => this._resize();
@@ -242,6 +244,10 @@ export class UI {
       try { hs = g.mode?.getHudState?.() || null; } catch (e) { if (!this._hsErr) { this._hsErr = true; console.error('[ui] getHudState threw', e); } }
       this.hud.update(dt, hs);
     }
+    // fps counter (any screen)
+    const showFps = !!settings.showFps;
+    if (this.fpsEl._on !== showFps) { this.fpsEl._on = showFps; this.fpsEl.classList.toggle('wk-hide', !showFps); }
+    if (showFps) { this._fpsAcc = (this._fpsAcc || 0) + dt; if (this._fpsAcc > 0.5) { this._fpsAcc = 0; this.fpsEl.textContent = Math.round(g.loop?.fps || 0) + ' FPS'; } }
     // toast expiry
     if (this.toasts.length) {
       const now = performance.now();

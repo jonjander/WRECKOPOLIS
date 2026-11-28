@@ -354,6 +354,7 @@ export class LobbyScreen extends Screen {
     head.innerHTML = `<div><div class="wk-h1" style="font-size:2.6rem">LOBBY</div></div><div style="margin-left:1.5rem"><div class="wk-tag" style="background:var(--c);color:var(--ink)">ROOM CODE</div><div class="wk-code">${escapeHtml(String(code))}</div></div>`;
     this.el.appendChild(head);
     this.code = String(code);
+    const codeEl = head.querySelector('.wk-code'); codeEl.classList.add('wk-i'); codeEl.style.cursor = 'pointer'; codeEl.title = 'Click to copy'; codeEl.onclick = () => this.copyCode();
     const col = h('div', 'wk-col-left'); col.style.top = '10.5rem'; col.style.width = '33rem';
     const kindsOpts = [{ value: 'all', label: 'EVERYTHING' }, { value: 'race', label: 'RACES ONLY' }, { value: 'race,derby', label: 'NO STUNTS' }, { value: 'derby,stunt', label: 'CARNAGE ONLY' }];
     this.menu = new Menu(ui, [
@@ -364,6 +365,7 @@ export class LobbyScreen extends Screen {
       { label: 'CPU FILL', type: 'select', hidden: () => !isLeader(), options: Array.from({ length: 20 }, (_, i) => ({ value: i, label: i ? String(i) : 'NONE' })), get: () => opts().aiCount ?? 0, set: (v) => this.setOpt({ aiCount: v }) },
       { label: 'LAPS', type: 'select', hidden: () => !isLeader(), options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) })), get: () => opts().laps ?? 3, set: (v) => this.setOpt({ laps: v }) },
       { label: 'EVENT MIX', type: 'select', hidden: () => !isLeader(), options: kindsOpts, get: () => (Array.isArray(opts().kinds) ? opts().kinds.join(',') : opts().kinds || 'all'), set: (v) => this.setOpt({ kinds: v === 'all' ? null : v.split(',') }) },
+      { label: 'COPY ROOM CODE', cls: 'small', sub: () => (this._copied ? 'COPIED!' : ''), action: () => this.copyCode() },
       { label: 'GARAGE', cls: 'small', action: () => ui.show('garage', { from: 'lobby' }) },
       { label: 'CHAT', cls: 'small', sub: 'T', action: () => this.chatIn.focus() },
       { label: 'LEAVE', cls: 'small danger', action: () => this.leave() },
@@ -396,6 +398,15 @@ export class LobbyScreen extends Screen {
     this._dirty = true; this._acc = 0;
     this.menu.index = isLeader() ? 1 : 0; this.menu.refresh();
   }
+  copyCode() {
+    let ok = false;
+    try { nodeRequire('electron').clipboard.writeText(this.code); ok = true; } catch {}
+    if (!ok) { try { navigator.clipboard?.writeText(this.code); ok = true; } catch {} }
+    this.ui.toast(ok ? `Room code ${this.code} copied — paste it to your friends!` : 'Could not access the clipboard', { type: ok ? 'good' : 'warn' });
+    this._copied = ok; clearTimeout(this._copyT); this._copyT = setTimeout(() => { this._copied = false; this.menu.refresh(); }, 2500);
+    this.menu.refresh();
+  }
+  dispose() { super.dispose(); clearTimeout(this._copyT); }
   setOpt(patch) {
     if (this.fake) { Object.assign(this._fs.options, patch); return; }
     const s = this.game.session;

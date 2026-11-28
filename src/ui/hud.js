@@ -2,7 +2,6 @@
 // All DOM is built once; per-frame updates only touch text nodes / styles when values change.
 import { h, setText, setHtml, toggleCls } from './menu.js';
 import { ordinal, fmtTime, fmtGap, fmtNum, escapeHtml, clamp01 } from './data.js';
-import { settings } from '../core/settings.js';
 
 const TAU = Math.PI * 2;
 const SPEEDO_MAX = 280;
@@ -110,7 +109,6 @@ export class Hud {
     this.tricks = h('div', 'wk-tricks wk-hide', '<div class="names"></div><div class="pts"></div>');
     this.trNames = this.tricks.querySelector('.names'); this.trPts = this.tricks.querySelector('.pts');
     this.stPop = null;
-    this.fps = h('div', 'wk-fps wk-hide');
     // scoreboard
     this.board = h('div', 'wk-board wk-panel wk-hide');
     // damage edge flash
@@ -119,7 +117,7 @@ export class Hud {
     this.leftCol = h('div', 'wk-leftcol');
     this.leftCol.append(this.tv, this.pos, this.lapBox, this.stand);
     el.append(this.hurtEl, this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
-      this.spec, this.count, this.wrong, this.dnf, this.tricks, this.msgBox, this.board, this.fps);
+      this.spec, this.count, this.wrong, this.dnf, this.tricks, this.msgBox, this.board);
     this.resize();
   }
 
@@ -353,9 +351,6 @@ export class Hud {
     toggleCls(this.el, 'board', showBoard);
     if (showBoard) this._board(hs);
 
-    // --- fps
-    toggleCls(this.fps, 'wk-hide', !settings.showFps);
-    if (settings.showFps) { this._fpsAcc = (this._fpsAcc || 0) + dt; if (this._fpsAcc > 0.5) { this._fpsAcc = 0; setText(this.fps, Math.round(g.loop?.fps || 0) + ' FPS'); } }
   }
 
   _standings(st, hs) {
@@ -372,7 +367,8 @@ export class Hud {
       if (a > 3) idx.push(-1);
       for (let i = a; i <= b; i++) idx.push(i);
     }
-    const leader = st[0];
+    const rig = this.game.cameraRig;
+    const specId = rig?.spectator ? rig.spectateTarget?.id : null;
     for (let r = 0; r < this.sRows.length; r++) {
       const row = this.sRows[r];
       const i = idx[r];
@@ -387,13 +383,13 @@ export class Hud {
       if (s.finished) gap = 'FIN'; else if (s.wrecked) gap = 'WRECK'; else if (s.disconnected) gap = 'DC';
       else if (i > 0 && s.gap !== undefined) gap = fmtGap(s.gap);
       const color = s.color || this._colorFor(s.id) || '#fff';
-      const key = `${pos}|${s.name}|${gap}|${s.isLocal ? 1 : 0}|${s.wrecked ? 1 : 0}|${s.finished ? 1 : 0}|${color}`;
+      const watched = specId && s.id === specId;
+      const key = `${pos}|${s.name}|${gap}|${s.isLocal ? 1 : 0}|${s.wrecked ? 1 : 0}|${s.finished ? 1 : 0}|${color}|${watched ? 1 : 0}`;
       if (row.key === key) continue;
       row.key = key; row.r.style.display = '';
-      row.r.className = 'wk-srow' + (s.isLocal ? ' me' : '') + (s.wrecked || s.disconnected ? ' dead' : '') + (s.finished ? ' fin' : '');
+      row.r.className = 'wk-srow' + (watched ? ' watch' : '') + (s.isLocal ? ' me' : '') + (s.wrecked || s.disconnected ? ' dead' : '') + (s.finished ? ' fin' : '');
       row.ps.textContent = pos; row.nm.textContent = String(s.name || '?').toUpperCase(); row.gp.textContent = gap; row.ch.style.background = color;
     }
-    void leader;
   }
 
   _colorFor(id) {
@@ -499,19 +495,23 @@ export class Hud {
       }
     }
     const cars = mm.cars || [];
-    const local = cars.find((x) => x.isLocal);
     const ext = Math.max(b.maxX - b.minX, b.maxZ - b.minZ, 1);
-    // heading-up, centered on the local car (zoomed), or whole track north-up if no local car
+    // focus: the spectated car while spectating, else the local car. Heading-up + zoomed on it; whole track north-up if none.
+    const rig = g.cameraRig;
+    const spec = rig?.spectator && rig.spectateTarget?.position ? rig.spectateTarget : null;
+    const focusCar = spec || g.mode?.localCar || null;
+    const local = spec ? null : cars.find((x) => x.isLocal);
     let cx, cz, fx = 0, fz = -1, scale;
-    const lc = g.mode?.localCar;
-    if (local && lc) {
-      cx = local.x; cz = local.z;
-      const f = lc.forward; if (f) { const l = Math.hypot(f.x, f.z) || 1; fx = f.x / l; fz = f.z / l; }
+    const fpos = spec ? spec.position : local;
+    if (fpos && focusCar) {
+      cx = fpos.x; cz = fpos.z;
+      const f = focusCar.forward; if (f) { const l = Math.hypot(f.x, f.z) || 1; fx = f.x / l; fz = f.z / l; }
       scale = (R * 0.92) / Math.min(ext * 0.55, 260);
     } else {
       cx = (b.minX + b.maxX) / 2; cz = (b.minZ + b.maxZ) / 2;
       scale = (R * 0.86) / (ext / 2);
     }
+    const centered = !!(fpos && focusCar);
     const tx = (x, z) => { const dx = x - cx, dz = z - cz; const a = dx * fx + dz * fz, bb = dx * -fz + dz * fx; return [R + bb * scale, R - a * scale]; };
     // track ribbon
     c.lineJoin = 'round'; c.lineCap = 'round';
@@ -523,13 +523,13 @@ export class Hud {
     { const [x, y] = tx(px(pts[0]), pz(pts[0])); c.fillStyle = '#ff2d3c'; c.fillRect(x - W * 0.025, y - W * 0.025, W * 0.05, W * 0.05); }
     // cars
     for (const car of cars) {
-      if (car.isLocal) continue;
+      if (car.isLocal && !spec) continue;
       const [x, y] = tx(car.x, car.z);
       c.beginPath(); c.arc(x, y, W * 0.032, 0, TAU); c.fillStyle = car.color || '#ffd21a'; c.fill();
       c.lineWidth = W * 0.012; c.strokeStyle = '#15121f'; c.stroke();
     }
-    if (local) {
-      const [x, y] = local && lc ? [R, R] : tx(local.x, local.z);
+    if (local || spec) {
+      const [x, y] = centered ? [R, R] : tx(local.x, local.z);
       c.save(); c.translate(x, y);
       c.beginPath(); c.moveTo(0, -W * 0.07); c.lineTo(W * 0.045, W * 0.045); c.lineTo(0, W * 0.02); c.lineTo(-W * 0.045, W * 0.045); c.closePath();
       c.fillStyle = '#ffd21a'; c.fill(); c.lineWidth = W * 0.015; c.strokeStyle = '#15121f'; c.stroke();
