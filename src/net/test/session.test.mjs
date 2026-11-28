@@ -330,6 +330,11 @@ const tests = [
     A.session.sendChat('hello there');
     w.run(500);
     assert(chats.length === 1 && chats[0].name === 'A' && chats[0].text === 'hello there', 'chat');
+    const ended = [];
+    A.bus.on('session:ended', (e) => ended.push(e));
+    assert(H.session.kick('a'), 'kick');
+    w.run(1000);
+    assert(!H.s.players.a && ended.length === 1 && /kicked/i.test(ended[0].reason) && !A.session.isOnline, 'kicked: ' + JSON.stringify(ended));
   }],
 
   ['20 players: join, tournament start, state bandwidth stays sane', async () => {

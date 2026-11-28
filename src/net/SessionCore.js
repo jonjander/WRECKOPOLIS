@@ -134,6 +134,7 @@ export class SessionCore {
       this._fillAI();
       this.net.setTimeMaster?.(this.localId);
       this._changed();
+      this._rememberRoom(code);
       return { ok: true, roomCode: code };
     } catch (e) { this._err('host', e); return { ok: false, error: 'Could not host: ' + (e && e.message || e) }; }
   }
@@ -158,7 +159,7 @@ export class SessionCore {
         await new Promise((res) => setTimeout(res, 50));
         if (this._joinErr) break;
         if (!this.isOnline || token !== this._joinToken) return { ok: false, error: 'Join cancelled' };
-        if (this.state && this.state.players[this.localId]) return { ok: true, roomCode: this.net.roomCode };
+        if (this.state && this.state.players[this.localId]) { this._rememberRoom(this.net.roomCode); return { ok: true, roomCode: this.net.roomCode }; }
         if (Date.now() - this._lastHello > 1500) this._sendHello(null);
       }
       const error = this._joinErr || 'Found the room, but the host did not let us in (no answer). Try again.';
@@ -192,6 +193,10 @@ export class SessionCore {
       this._resetKeys();
       this.bus.emit('session:ended', { reason: 'left' });
     } catch (e) { this._err('leave', e); }
+  }
+
+  _rememberRoom(code) {
+    try { if (code && code !== '*' && this.deps.settings && this.deps.settings.lastRoom !== code) this.deps.settings.lastRoom = code; } catch {}
   }
 
   _leaveNet() {
@@ -408,6 +413,27 @@ export class SessionCore {
     } catch (e) { this._err('returnToLobby', e); }
   }
 
+  /** Leader: remove a player from the session (they get a clear message and can't rejoin this session). */
+  kick(playerId) {
+    try {
+      const s = this.state;
+      if (!s || !this.isLeader || !this.isOnline || playerId === this.localId) return false;
+      const p = s.players[playerId];
+      if (!p || p.isAI) return false;
+      s.banned = Array.isArray(s.banned) ? s.banned : [];
+      if (!s.banned.includes(playerId)) s.banned.push(playerId);
+      if (s.banned.length > 64) s.banned.shift();
+      this.net.send(playerId, 'ses', { t: 'reject', reason: 'kicked', message: 'You were kicked by the host.' }, { reliable: true });
+      const inEvent = s.event && ['loading', 'countdown', 'running'].includes(s.phase) && s.event.participants.includes(playerId);
+      if (inEvent) { p.connected = false; p.kicked = true; } // its car stays in the event, AI drives it
+      else delete s.players[playerId];
+      this._notice(`${p.name} was kicked`, 'warn');
+      this._applyOwnership();
+      this._changed();
+      return true;
+    } catch (e) { this._err('kick', e); return false; }
+  }
+
   sendChat(text) {
     try {
       const t = String(text ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 200);
@@ -500,7 +526,7 @@ export class SessionCore {
     if (this.isOnline) {
       for (const p of Object.values(s.players)) {
         if (p.isAI) continue;
-        const c = p.id === this.localId ? true : !!this.net.isConnected(p.id);
+        const c = p.id === this.localId ? true : !p.kicked && !!this.net.isConnected(p.id);
         if (p.connected !== c) { p.connected = c; p.disconnectedAt = c ? 0 : now; changed = true; }
         if (s.phase === 'lobby' && !c && p.id !== this.localId && now - (p.disconnectedAt || now) > TIMING.lobbyGhostMs) {
           delete s.players[p.id]; changed = true;
@@ -811,6 +837,11 @@ export class SessionCore {
         }
         case 'req': this._onReq(m, from); return;
         case 'reject': {
+          if (m.reason === 'kicked' && this.state && this.state.players[this.localId] && from === this.state.leaderId) {
+            this._leaveNet(); this.state = null; this._resetKeys();
+            this.bus.emit('session:ended', { reason: str(m.message, 200) || 'You were kicked by the host.' });
+            return;
+          }
           if (this.state && this.state.players[this.localId]) return; // already admitted elsewhere
           this._joinErr = str(m.message, 200) || (m.reason === 'full' ? 'Room is full' : 'The host refused the connection');
           return;
@@ -857,6 +888,10 @@ export class SessionCore {
     const s = this.state;
     if (m.protocol !== undefined && this.deps.protocol !== undefined && m.protocol !== this.deps.protocol) {
       this.net.send(from, 'ses', { t: 'reject', reason: 'version', message: `Version mismatch: host has protocol ${this.deps.protocol} (${this.deps.version}), you have ${m.protocol} (${m.version}). Update the game.` }, { reliable: true });
+      return;
+    }
+    if (Array.isArray(s.banned) && s.banned.includes(from)) {
+      this.net.send(from, 'ses', { t: 'reject', reason: 'kicked', message: 'The host removed you from this game.' }, { reliable: true });
       return;
     }
     const info = m.player || {};

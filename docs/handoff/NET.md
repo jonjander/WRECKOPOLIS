@@ -115,6 +115,8 @@ oversized messages (fragmentation), unbounded queues (caps + link restart on ove
   Results screen: `session:results {results, standings, final, deadline}`; results carry `name, points, isAI`.
   New bus event `session:podium {standings, players, deadline}` after the last tournament event (lobby follows online).
   `session.advance()` lets the leader/offline player skip the results/podium wait. Notices come as `ui:message`.
+  `session.kick(playerId)` (leader; kicked client gets `session:ended {reason}` and can't rejoin that session).
+  `settings.lastRoom` is updated on successful host/join → offer a "Rejoin last game" button (`game.joinGame(settings.lastRoom)`).
 * **MODES**: report results for every car you simulate (`session.reportResult({playerId, rank, time|score, dnf})`) —
   the leader accepts results for any car whose `ownerId` is the sender. Spectators (`player.spectator`) get no car;
   `localCar` may be null. Ownership: your Mode base already calls `replicator.setOwner` + creates AI on

@@ -28,6 +28,7 @@
 //   session.reportLoaded() ; session.reportResult(result) ; session.reportFinished()
 //   session.advance() (leader: skip results/podium wait) ; session.secondsLeft() ; session.sendChat(text)
 //   session.peerStats(playerId) -> {ping, via, connected}   (per-player ping/route for the lobby list)
+//   session.kick(playerId) (leader) -> kicked client gets 'session:ended' {reason}; settings.lastRoom is set on host/join
 //   session.returnToLobby() (leader) ; session.update(dt)  (called every frame by Game; also self-ticks every 100 ms)
 // Bus events emitted:
 //   'session:changed' {state}
