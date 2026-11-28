@@ -23,13 +23,25 @@ export class GameLoop {
     this.running = true;
     this.lastTime = performance.now();
     requestAnimationFrame(this._raf);
+    // Watchdog: if the window is minimized/occluded and rAF stops, keep simulating on a timer so a
+    // multiplayer leader (who simulates AI cars and runs session timeouts) never freezes the game for everyone.
+    this._watchdog = setInterval(() => {
+      if (!this.running) return;
+      const now = performance.now();
+      if (now - this.lastTime > 120) this._tick(now);
+    }, 33);
   }
 
-  stop() { this.running = false; }
+  stop() { this.running = false; clearInterval(this._watchdog); }
 
   _raf(now) {
     if (!this.running) return;
     requestAnimationFrame(this._raf);
+    this._tick(performance.now());
+  }
+
+  _tick(now) {
+    if (now <= this.lastTime) return;
     let frameDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
     if (frameDt > 0.25) frameDt = 0.25; // tab was stalled

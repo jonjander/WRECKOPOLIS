@@ -43,14 +43,22 @@ export function loadSettings() {
   if (!data.playerId) data.playerId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   const a = getEnv().args;
   if (a.name) data.playerName = String(a.name);
-  if (a.instance) data.playerId = data.playerId + '-' + a.instance; // unique per test instance
+  // strip any legacy '-N' instance suffixes that older builds persisted
+  data.playerId = String(data.playerId).replace(/(-\d+)+$/, '') || data.playerId;
+  basePlayerId = data.playerId;
   saveSettings();
+  if (a.instance) data.playerId = basePlayerId + '-' + a.instance; // unique per test instance (memory only, never saved)
   return data;
 }
 
+let basePlayerId = null;
+
 export function saveSettings() {
   if (!filePath) return;
-  try { nodeRequire('fs').writeFileSync(filePath, JSON.stringify(data, null, 2)); } catch (e) { console.warn('settings save failed', e); }
+  try {
+    const out = basePlayerId ? { ...data, playerId: basePlayerId } : data;
+    nodeRequire('fs').writeFileSync(filePath, JSON.stringify(out, null, 2));
+  } catch (e) { console.warn('settings save failed', e); }
 }
 
 export const settings = new Proxy({}, {
