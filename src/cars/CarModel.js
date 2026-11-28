@@ -87,8 +87,11 @@ function makePaintMaterial(map, quality) {
         float g = clamp(uGrime * (0.55 + 0.9 * low) * (0.5 + n), 0.0, 1.0);
         vec3 dirt = mix(vec3(0.33, 0.25, 0.17), vec3(0.45, 0.22, 0.10), step(0.72, n));
         diffuseColor.rgb = mix(diffuseColor.rgb, dirt * (0.7 + 0.3 * n), g * 0.75);
-        float scratch = step(0.975 - uGrime * 0.025, carHash(floor(vCarPos * vec3(40.0, 6.0, 9.0))));
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.40, 0.38), scratch * uGrime * 0.5);
+        // bare-metal scrapes + darker scuffs so wear reads at chase-cam distance
+        float scratch = step(0.975 - uGrime * 0.055, carHash(floor(vCarPos * vec3(40.0, 6.0, 9.0))));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.6, 0.58, 0.55), scratch * uGrime * 0.6);
+        float scuff = step(0.9 - uGrime * 0.12, carHash(floor(vCarPos * vec3(9.0, 11.0, 4.0)) + 3.7));
+        diffuseColor.rgb *= 1.0 - scuff * uGrime * 0.35;
       }`);
   };
   m.customProgramCacheKey = () => 'wreck-carpaint-' + (quality === 'low' ? 's' : 'p');
@@ -957,7 +960,7 @@ export class CarModel {
     const cx = Math.abs(_P.x) / (d.width / 2), cz = Math.abs(_P.z) / (d.length / 2);
     const corner = 1 + 0.6 * Math.min(1, Math.max(0, (cx - 0.45) * 2.2)) * Math.min(1, Math.max(0, (cz - 0.55) * 2.6));
     const R = 0.32 + 0.38 * Math.min(s, 1.6);
-    const amount = 0.11 * s * corner;
+    const amount = 0.13 * s * corner;
     const maxD = 0.3 * corner;
     const R2 = R * R;
     for (const df of this.deformables) {
@@ -985,7 +988,7 @@ export class CarModel {
         const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
         if (el > maxD) { const k = maxD / el; ex *= k; ey *= k; ez *= k; }
         pos[i] = ox + ex; pos[i + 1] = oy + ey; pos[i + 2] = oz + ez;
-        if (col) { const c = Math.max(0.5, 1 - Math.min(el, maxD) * 1.9); if (c < col[i]) { col[i] = c; col[i + 1] = c * 0.97; col[i + 2] = c * 0.94; } }
+        if (col) { const c = Math.max(0.38, 1 - Math.min(el, maxD) * 2.6); if (c < col[i]) { col[i] = c; col[i + 1] = c * 0.97; col[i + 2] = c * 0.94; } }
         touched = true;
       }
       if (touched) { df.dirty = true; this._normalsDirty = true; }
