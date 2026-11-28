@@ -235,6 +235,10 @@ export class AudioSystem {
     this.buses.musicDuck.gain.setTargetAtTime(this.paused ? 0.6 : 1, now, 0.2);
   }
   setSlowmo(v) {
+    this._manualSlowmo = clamp01(+v || 0) > 0;
+    this._applySlowmo(v);
+  }
+  _applySlowmo(v) {
     this.slowmo = clamp01(+v || 0);
     this.slowRate = 1 - 0.45 * this.slowmo;
     if (!this.ok) return;
@@ -361,6 +365,13 @@ export class AudioSystem {
       }
       this._propBudget = Math.min(6, this._propBudget + dt * 30);
       this._updateAmbience(dt, now);
+      // follow the game loop's slow-motion time scale automatically (unless setSlowmo() is driving it)
+      if (!this._manualSlowmo) {
+        let ts = 1;
+        try { const g = window.__game; if (g && g.loop && typeof g.loop.timeScale === 'number' && !g.paused) ts = g.loop.timeScale; } catch {}
+        const amt = clamp01((1 - ts) / 0.8);
+        if (Math.abs(amt - this.slowmo) > 0.02 || (amt === 0 && this.slowmo !== 0)) this._applySlowmo(amt);
+      }
       // menu attract race: keep the world sounds in the background so the music leads
       this._attractT -= dt;
       if (this._attractT <= 0) {
@@ -720,7 +731,7 @@ export class AudioSystem {
       this.pairTimes.clear();
       const b = this.buses;
       for (const d of [b.engineDuck, b.sfxDuck, b.musicDuck]) { d.gain.cancelScheduledValues(now); d.gain.setTargetAtTime(this.paused && d === b.musicDuck ? 0.6 : 1, now, 0.1); }
-      this.setSlowmo(0);
+      this._manualSlowmo = false; this._applySlowmo(0);
     } catch (e) { console.error('[audio] clearScene', e); }
   }
 

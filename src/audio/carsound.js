@@ -85,7 +85,11 @@ export class CarVoice {
     this.extLimiter = undefined;
     const e = car.spec?.engine || {};
     const ch = CHAR_EQ[e.character] ? e.character : 'v8';
-    this.engine.port.postMessage({ type: 'char', character: ch, cylinders: e.cylinders || 0, redline: car.maxRpm || e.redline || 6500, idle: e.idleRpm || 800, seed: (Math.random() * 1e9) | 0, reset: true, rpm: car.rpm || e.idleRpm || 800 });
+    // deterministic per car id: the same car always has the same engine "fingerprint" even after voice re-assignment
+    let seed = 2166136261;
+    const sid = String(car.id ?? car.name ?? 'car') + ':' + (car.spec?.id || '');
+    for (let i = 0; i < sid.length; i++) { seed ^= sid.charCodeAt(i); seed = Math.imul(seed, 16777619) >>> 0; }
+    this.engine.port.postMessage({ type: 'char', character: ch, cylinders: e.cylinders || 0, redline: car.maxRpm || e.redline || 6500, idle: e.idleRpm || 800, seed: seed || 1, reset: true, rpm: car.rpm || e.idleRpm || 800 });
     const q = CHAR_EQ[ch];
     const now = this.ctx.currentTime;
     this.eqLs.frequency.setValueAtTime(q.ls[0], now); this.eqLs.gain.setValueAtTime(q.ls[1], now);
