@@ -113,10 +113,12 @@ export class Hud {
     this.fps = h('div', 'wk-fps wk-hide');
     // scoreboard
     this.board = h('div', 'wk-board wk-panel wk-hide');
+    // damage edge flash
+    this.hurtEl = h('div', 'wk-hurt');
 
     this.leftCol = h('div', 'wk-leftcol');
     this.leftCol.append(this.tv, this.pos, this.lapBox, this.stand);
-    el.append(this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
+    el.append(this.hurtEl, this.mini, this.leftCol, this.derby, this.stunt, this.aim, this.speedo, this.nitro, this.dmg,
       this.spec, this.count, this.wrong, this.dnf, this.tricks, this.msgBox, this.board, this.fps);
     this.resize();
   }
@@ -154,6 +156,14 @@ export class Hud {
     this.msgBox.appendChild(el);
     this.msgs.push({ el, text, until: this.t + ms / 1000 });
     while (this.msgs.length > 3) { const m = this.msgs.shift(); m.el.remove(); }
+  }
+
+  hurt(k = 0.5) {
+    const now = this.t;
+    if (this._hurtT && now - this._hurtT < 0.12) return;
+    this._hurtT = now;
+    this.hurtEl.style.setProperty('--k', Math.max(0.25, Math.min(1, k)).toFixed(2));
+    this.hurtEl.classList.remove('on'); void this.hurtEl.offsetWidth; this.hurtEl.classList.add('on');
   }
 
   trick({ name, points, multiplier } = {}) {
@@ -552,7 +562,7 @@ export class Hud {
     const p = this.prev;
     const cd = hs.countdown;
     let show = null;
-    if (!hs.started && cd !== undefined && cd > 0 && cd <= 3.6) show = String(Math.ceil(Math.min(3, cd)));
+    if (!hs.started && cd !== undefined && cd > 0 && cd <= 4.5) show = cd > 3 ? 'READY' : String(Math.ceil(cd));
     if (hs.started && p.wasCounting) { p.goUntil = this.t + 1.4; p.wasCounting = false; show = 'GO'; }
     if (!hs.started && show) p.wasCounting = true;
     if (!show && p.goUntil && this.t < p.goUntil) show = 'GO';
@@ -561,8 +571,9 @@ export class Hud {
       if (!show) { toggleCls(this.count, 'wk-hide', true); return; }
       toggleCls(this.count, 'wk-hide', false);
       toggleCls(this.count, 'go', show === 'GO');
-      this.count.innerHTML = show === 'GO' ? "<span>WRECK 'EM!</span>" : `<span>${show}</span>`;
-      if (show === 'GO') this.ui.sfx('go'); else this.ui.sfx('countdown');
+      toggleCls(this.count, 'ready', show === 'READY');
+      this.count.innerHTML = show === 'READY' ? '<span>GET READY…</span>' : (show === 'GO' ? "<span>WRECK 'EM!</span>" : `<span>${show}</span>`) + '<i class="burst"></i>';
+      if (show === 'GO') this.ui.sfx('go'); else if (show !== 'READY') this.ui.sfx('countdown');
     }
   }
 

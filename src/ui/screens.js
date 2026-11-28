@@ -29,6 +29,9 @@ export function trackName(id) { return (TRACKS.find((t) => t.id === id) || {}).n
 export function stuntName(id) { return (stuntList().find((s) => s.stuntId === id) || {}).name || id || ''; }
 function playerName(game, id) { return game.session?.state?.players?.[id]?.name || (String(id).startsWith('ai') ? 'CPU' : String(id || '?')); }
 
+const PAINT_NAMES = ['RACING RED', 'COBALT BLUE', 'TAXI YELLOW', 'GREEN MACHINE', 'SUNSET ORANGE', 'ARCTIC WHITE', 'MIDNIGHT', 'GRAPE SODA',
+  'MIAMI TEAL', 'HOT PINK', 'ROOT BEER', 'GUNMETAL', 'TOXIC LIME', 'OXBLOOD', 'NAVY NIGHTS', 'DESERT TAN'];
+
 class Screen {
   constructor(ui, data = {}) { this.ui = ui; this.game = ui.game; this.data = data || {}; this.el = h('div', 'wk-screen'); this.subs = new Subscriptions(); }
   update(dt) { this.menu?.update(dt); }
@@ -217,8 +220,8 @@ export class GarageScreen extends Screen {
     const col = h('div', 'wk-col-left'); col.style.width = '36rem';
     const specs = CAR_SPECS;
     this.menu = new Menu(ui, [
-      { label: 'CAR', type: 'select', options: specs.map((s) => ({ value: s.id, label: s.name.toUpperCase() })), get: () => settings.carId, set: (v) => { settings.carId = v; this.changed(); } },
-      { label: 'PAINT', type: 'select', options: CAR_COLORS.map((c, i) => ({ value: c, label: `#${i + 1}` })), get: () => settings.carColor, set: (v) => { settings.carColor = v; this.changed(); } },
+      { label: 'CAR', type: 'select', options: specs.map((s, i) => ({ value: s.id, label: `${s.name.toUpperCase()}  ${i + 1}/${specs.length}` })), get: () => settings.carId, set: (v) => { settings.carId = v; this.changed(); } },
+      { label: 'PAINT', type: 'select', options: CAR_COLORS.map((c, i) => ({ value: c, label: PAINT_NAMES[i] || `CUSTOM #${i + 1}` })), get: () => settings.carColor, set: (v) => { settings.carColor = v; this.changed(); } },
       { label: 'NAME', type: 'input', maxLength: 16, placeholder: 'YOUR NAME', get: () => settings.playerName, set: (v) => { const n = String(v).trim().slice(0, 16); if (n) { settings.playerName = n; this.pushSession(); } } },
       { label: 'DONE', cls: 'go', action: () => this.back() },
     ], { onBack: () => this.back() });

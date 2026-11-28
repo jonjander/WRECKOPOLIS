@@ -319,6 +319,17 @@ export const CSS = `
 .wk-count.go { color: var(--g); font-size: 9rem; text-shadow: .04em .04em 0 var(--m), .08em .08em 0 var(--ink); }
 .wk-count > span { display:inline-block; animation: wkCount 1s ease-out both; }
 .wk-count.go > span { animation: wkCount 1.4s ease-out both; }
+@keyframes wkHurt { 0% { opacity: var(--k, .6); } 100% { opacity: 0; } }
+.wk-hurt { position:absolute; inset:0; opacity:0; background: radial-gradient(ellipse at center, transparent 55%, rgba(255,30,50,.55) 85%, rgba(255,20,40,.85) 100%); }
+.wk-hurt.on { animation: wkHurt .45s ease-out forwards; }
+@keyframes wkBurst { 0% { opacity:0; transform: translate(-50%,-50%) scale(.2) rotate(0); } 25% { opacity:.9; } 100% { opacity:0; transform: translate(-50%,-50%) scale(1.6) rotate(40deg); } }
+.wk-count .burst { position:absolute; left:50%; top:50%; width: 34rem; height: 34rem; z-index:-1; border-radius:50%;
+  background: repeating-conic-gradient(rgba(255,210,26,.55) 0 8deg, transparent 8deg 22deg); -webkit-mask: radial-gradient(circle, transparent 18%, #000 30%, transparent 70%); mask: radial-gradient(circle, transparent 18%, #000 30%, transparent 70%);
+  animation: wkBurst 1s ease-out both; }
+.wk-count.ready { font-size: 4.5rem; color: #fff; text-shadow: .05em .05em 0 var(--m), .1em .1em 0 var(--ink); top: 34%; }
+.wk-count.ready > span { animation: wkSlideL .3s cubic-bezier(.2,1.2,.35,1) both; }
+.wk-count.go .burst { background: repeating-conic-gradient(rgba(156,242,26,.6) 0 8deg, transparent 8deg 22deg); animation-duration: 1.3s; }
+.wk-count { isolation: isolate; }
 .wk-wrong { position:absolute; left:0; right:0; top: 40%; text-align:center; }
 .wk-dnf { position:absolute; left:50%; top: 13%; transform: translateX(-50%) skewX(-10deg); font-family: var(--ft); font-size: 1.8rem; background: var(--r); padding: .1rem 1.2rem; box-shadow: .3rem .3rem 0 var(--ink); animation: wkPulse .8s infinite; }
 .wk-tricks { position:absolute; left:0; right:0; bottom: 21%; display:flex; flex-direction:column; align-items:center; gap:.1rem; }

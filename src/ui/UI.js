@@ -24,6 +24,8 @@ import { args } from '../core/env.js';
 import { runUiTest } from './uitest.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
+const EJECT_LINES = ['WINDSHIELD EXIT!', 'HUMAN CANNONBALL!', 'FREQUENT FLYER!', 'YEEEET!', 'SEATBELT? NEVER HEARD OF IT'];
+const EJECT_SUBS = ['PRESS R TO FIND YOUR CAR', 'THAT LOOKED EXPENSIVE', 'NAILED THE LANDING. SORT OF.', 'DRIVER OUT OF OFFICE'];
 const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
 
 export class UI {
@@ -74,6 +76,11 @@ export class UI {
       this.sfx('finish');
     });
     subs.on('car:wrecked', (e = {}) => { if (this._isLocal(e.car) && this.screen === 'hud') this.hud.message('WRECKED!', { style: 'warn', ms: 2600 }); });
+    subs.on('car:damage', (e = {}) => { if (this.screen === 'hud' && e.car && this._isLocal(e.car) && e.amount > 0.03) this.hud.hurt(Math.min(1, e.amount * 4)); });
+    subs.on('driver:ejected', (e = {}) => {
+      if (this.screen !== 'hud' || !e.car || !this._isLocal(e.car) || this.game.mode?.def?.kind === 'stunt') return;
+      this.hud.message(pick(EJECT_LINES), { style: 'warn', sub: pick(EJECT_SUBS), ms: 2600 });
+    });
     subs.on('audio:track', (e = {}) => this.musicToast(e.title));
     subs.on('camera:mode', (e = {}) => { if (this.screen === 'hud' && e.name) this.hud.message(e.name, { style: 'small', ms: 900 }); });
     subs.on('session:leader-changed', ({ leaderId } = {}) => {
