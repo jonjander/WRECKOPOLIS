@@ -18,6 +18,8 @@ import { CameraRig } from '../camera/CameraRig.js';
 import { UI } from '../ui/UI.js';
 import { DebugTools } from './debug.js';
 import { SpikeProfiler, CrashTest } from './spikeprof.js';
+import { prewarmScene } from '../render/prewarm.js';
+import { prewarmCarMaterials } from '../cars/CarModel.js';
 
 export class Game {
   constructor(canvas) {
@@ -175,6 +177,9 @@ export class Game {
       mode = createMode(event.def, ctx);
       await mode.load();
       if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      // FIX-HITCH: compile every shader + upload every texture/geometry while the loading screen is still up
+      await this._prewarm(ctx, mode);
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
       this.ctx = ctx; this.mode = mode;
       this.reportedLocalResult = false; this.reportedFinished = false;
       this.audio.setListener(this.camera);
@@ -197,6 +202,19 @@ export class Game {
       // offline nobody else can finish the event -> skip it (DNF) instead of sitting on the loading screen until the hard limit
       if (!this.session.isOnline && token === this.loadingToken) setTimeout(() => { if (token === this.loadingToken && !this.mode) this.session.reportFinished(); }, 1500);
     }
+  }
+
+  /** FIX-HITCH: first-use GPU work (program compiles, texture/geometry uploads) moved into the loading phase. */
+  async _prewarm(ctx, mode) {
+    if (args().noPrewarm) return;
+    // one zero-dt update first: systems that build themselves on the first frame (blood crowd, car visuals) join the scene
+    try { mode.update?.(0, 1); } catch (e) { console.error('[game] warm-up update', e); }
+    const extras = [];
+    let box = null;
+    try { extras.push(...(ctx.fx?.prewarmObjects?.() || [])); } catch {}
+    try { box = new THREE.BoxGeometry(0.1, 0.1, 0.1); for (const m of prewarmCarMaterials()) extras.push(new THREE.Mesh(box, m)); } catch {}
+    try { await prewarmScene(this.renderer, ctx.scene, this.camera, { extras, label: ctx.def?.kind || 'scene' }); } catch (e) { console.error('[game] prewarm', e); }
+    box?.dispose();
   }
 
   unloadEvent() {
@@ -242,6 +260,8 @@ export class Game {
       ctx.def = { kind: 'attract', trackId: 'downtown', laps: 99, seed: 777, attract: true };
       const mode = createMode(ctx.def, ctx);
       await mode.load();
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      await this._prewarm(ctx, mode);
       if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
       this.ctx = ctx; this.mode = mode; this.attract = true;
       mode.start(this.net.time() - 1);

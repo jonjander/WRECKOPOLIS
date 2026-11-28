@@ -19,11 +19,71 @@
 // ev:<name> = time spent in bus handlers for that event (inclusive, attributed wherever it was emitted). Labels nest
 // (F.mode contains F.cars, F.ai ...), so the breakdown is inclusive, not a partition.
 import * as THREE from 'three';
-import { args } from '../core/env.js';
+import { args, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 
-const MAX_SLOTS = 96;
+const MAX_SLOTS = 640;
 const now = () => performance.now();
+
+// ---------------------------------------------------------------- shared slot registry (module level so the bus can be
+// instrumented at import time, before AudioSystem / UI subscribe)
+const REG = { names: [], index: new Map(), vals: new Float64Array(MAX_SLOTS), counts: new Uint32Array(MAX_SLOTS) };
+function regSlot(name) {
+  let i = REG.index.get(name);
+  if (i === undefined) {
+    i = REG.names.length;
+    if (i >= MAX_SLOTS - 1) { i = MAX_SLOTS - 1; if (REG.names.length < MAX_SLOTS) REG.names.push('(overflow)'); return i; }
+    REG.names.push(name); REG.index.set(name, i);
+  }
+  return i;
+}
+function regAdd(i, ms) { REG.vals[i] += ms; REG.counts[i]++; }
+
+/** Map bundle line numbers (dist/game.js "// src/x/y.js" markers) to source modules for handler attribution. */
+let MODMAP = null;
+function moduleOfLine(line) {
+  if (!MODMAP) {
+    MODMAP = [];
+    try {
+      const fs = nodeRequire('fs'), path = nodeRequire('path');
+      const lines = fs.readFileSync(path.resolve('dist/game.js'), 'utf8').split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) { const m = /^ {2}\/\/ ((?:src|node_modules)\/\S+)$/.exec(lines[i]); if (m) MODMAP.push([i + 1, m[1].replace(/^src\//, '').replace(/\.js$/, '')]); }
+    } catch { /* packaged build: no attribution */ }
+  }
+  let lo = 0, hi = MODMAP.length - 1, best = '?';
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (MODMAP[mid][0] <= line) { best = MODMAP[mid][1]; lo = mid + 1; } else hi = mid - 1; }
+  return best;
+}
+function callerModule(skip = /events\.js|spikeprof/) {
+  const st = String(new Error().stack || '').split(/\r?\n/);
+  for (let k = 2; k < st.length; k++) {
+    const m = /game\.js:(\d+):\d+/.exec(st[k]);
+    if (!m) continue;
+    const mod = moduleOfLine(parseInt(m[1], 10));
+    if (!skip.test(mod) && mod !== 'core/events') return mod;
+  }
+  return '?';
+}
+
+function installBusProfiling() {
+  // per-subscriber handler timing: h:<event>@<module that subscribed>
+  const on = bus.on;
+  bus.on = function (type, fn) {
+    const mod = callerModule();
+    const i = regSlot(`h:${type}@${mod}`);
+    const w = function (p) { const t0 = now(); try { return fn(p); } finally { regAdd(i, now() - t0); } };
+    return on.call(this, type, w);
+  };
+  // per-event inclusive time: ev:<event>
+  const emit = bus.emit, labels = new Map();
+  bus.emit = function (type, payload) {
+    let i = labels.get(type);
+    if (i === undefined) { i = regSlot('ev:' + type); labels.set(type, i); }
+    const t0 = now();
+    try { return emit.call(this, type, payload); } finally { regAdd(i, now() - t0); }
+  };
+}
+try { if (args().spikeProf) installBusProfiling(); } catch { /* env not ready */ }
 
 export class SpikeProfiler {
   constructor(game) {
@@ -32,12 +92,13 @@ export class SpikeProfiler {
     this.thr = parseFloat(a.spikeMs) || 25;
     this.warm = a.profWarm !== undefined ? parseFloat(a.profWarm) : 4;
     this.every = a.profEvery ? parseFloat(a.profEvery) : 0;
-    this.names = [];
-    this.index = new Map();
-    this.vals = new Float64Array(MAX_SLOTS);
-    this.counts = new Uint32Array(MAX_SLOTS);
+    this.names = REG.names;
+    this.index = REG.index;
+    this.vals = REG.vals;
+    this.counts = REG.counts;
     this.spikeTot = new Float64Array(MAX_SLOTS);   // summed over spike frames (for "top causes")
-    this.sumAll = new Float64Array(MAX_SLOTS); this.maxAll = new Float64Array(MAX_SLOTS); // over all recorded frames
+    this.sumAll = new Float64Array(MAX_SLOTS); this.maxAll = new Float64Array(MAX_SLOTS); this.cntAll = new Float64Array(MAX_SLOTS); // over all recorded frames
+    this.rapBins = new Float64Array(10);
     this.gaps = []; this.works = [];
     this.spikes = 0; this.spikeLog = [];
     this.loadedAt = null; this.t = 0;
@@ -46,13 +107,13 @@ export class SpikeProfiler {
     this.heapPrev = 0;
     this.newProgFrames = 0;
     this._wrapLoop();
-    this._wrapBus();
     bus.on('game:event-loaded', ({ mode }) => {
       this.loadedAt = this.t; this.mode = mode;
-      this.gaps.length = 0; this.works.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0);
+      this.gaps.length = 0; this.works.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0);
       this.newProgFrames = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
+      if (args().audioBench) setTimeout(() => this.audioBench(), 3000);
     });
     this._observeLoAF();
     this._snapPrograms(true);
@@ -65,12 +126,8 @@ export class SpikeProfiler {
   rel() { return this.t - (this.loadedAt || 0); }
 
   // ------------------------------------------------------------------ slots
-  slot(name) {
-    let i = this.index.get(name);
-    if (i === undefined) { i = this.names.length; if (i >= MAX_SLOTS) return MAX_SLOTS - 1; this.names.push(name); this.index.set(name, i); }
-    return i;
-  }
-  addI(i, ms) { this.vals[i] += ms; this.counts[i]++; }
+  slot(name) { return regSlot(name); }
+  addI(i, ms) { regAdd(i, ms); }
 
   /** Replace obj[key] by a timed wrapper (fixed arity: no per-call allocation). */
   wrap(obj, key, label) {
@@ -96,23 +153,27 @@ export class SpikeProfiler {
     this.wrap(g, 'render', 'R.total');
     this.wrap(g.session, 'update', 'U.session');
     this.wrap(g.audio, 'update', 'U.audio');
-    this.wrap(g.audio, 'play', 'audio.play');
+    if (g.audio && typeof g.audio.play === 'function') {
+      const ap = g.audio.play, labels = new Map(), tot = this.slot('audio.play');
+      const traceSound = args().traceSound; let traced = 0;
+      g.audio.play = function (name, opts) {
+        let i = labels.get(name);
+        if (i === undefined) { i = regSlot('play:' + name); labels.set(name, i); }
+        if (traceSound === name && traced++ < 6) console.log(`[prof] play ${name} from ${new Error().stack.split(/\r?\n/).slice(2, 6).map((l) => { const m = /game\.js:(\d+)/.exec(l); return m ? moduleOfLine(+m[1]) + ':' + m[1] : l.trim(); }).join(' < ')}`);
+        const t0 = now();
+        try { return ap.call(this, name, opts); } finally { const d = now() - t0; regAdd(i, d); regAdd(tot, d); }
+      };
+    }
     this.wrap(g.ui, 'update', 'U.ui');
     this.wrap(g.cameraRig, 'update', 'U.camera');
     this.wrap(g.renderer, 'render', 'R.render');
+    if (args().spikeFinish) {
+      // --spikeFinish: block on gl.finish() after each render so R.gpu = GPU time of the frame (changes pipelining!)
+      const rr = g.renderer, rend = rr.render, gi = this.slot('R.gpu');
+      rr.render = function (dt) { rend.call(this, dt); const t0 = now(); try { rr.renderer.getContext().finish(); } catch {} regAdd(gi, now() - t0); };
+    }
     this.wrap(g.debug, 'update', 'U.debug');
     this.wrap(g.debug, 'afterRender', 'R.shot');
-  }
-
-  _wrapBus() {
-    const self = this, emit = bus.emit;
-    const labels = new Map();
-    bus.emit = function (type, payload) {
-      let i = labels.get(type);
-      if (i === undefined) { i = self.slot('ev:' + type); labels.set(type, i); }
-      const t0 = now();
-      try { return emit.call(this, type, payload); } finally { self.addI(i, now() - t0); }
-    };
   }
 
   _instrumentScene(mode) {
@@ -233,8 +294,15 @@ export class SpikeProfiler {
     const recording = this.loadedAt !== null && this.t - this.loadedAt > this.warm && this.game.mode && !this.game.paused;
     if (recording) {
       this.gaps.push(this.gap); this.works.push(work);
-      for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; if (v > this.maxAll[i]) this.maxAll[i] = v; }
+      for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; this.cntAll[i] += this.counts[i]; if (v > this.maxAll[i]) this.maxAll[i] = v; }
       if (newProgs) this.newProgFrames++;
+      // Rapier cost per step vs live debris pieces (robust A/B metric under machine noise)
+      const ri = this.index.get('F.rapier');
+      if (ri !== undefined && this.counts[ri]) {
+        let dc = 0; try { dc = this.game.ctx.debris.count; } catch {}
+        const b = Math.min(4, Math.floor(dc / 100));
+        this.rapBins[b * 2] += this.vals[ri] / this.counts[ri]; this.rapBins[b * 2 + 1]++;
+      }
     }
     const outside = this.gap - this.prevWork; // time between ticks not spent in our own previous tick
     const isSpike = work > this.thr || (this.gap > this.thr && outside > this.thr * 0.6) || (newProgs && work > 8);
@@ -249,7 +317,9 @@ export class SpikeProfiler {
       const brk = parts.slice(0, 14).map(([n, v, c]) => `${n}=${v.toFixed(1)}${c > 1 ? 'x' + c : ''}`).join(' ');
       const extra = (newProgs ? ` NEWPROG+${newProgs.length}[${newProgs.join(',')}]` : '') + (dGeo ? ` geo${dGeo > 0 ? '+' : ''}${dGeo}` : '') + (dTex ? ` tex${dTex > 0 ? '+' : ''}${dTex}` : '')
         + (Math.abs(dHeap) > 1.5e6 ? ` heap${dHeap > 0 ? '+' : ''}${(dHeap / 1048576).toFixed(1)}MB` : '');
-      const line = `[spike] t=${(this.t - (this.loadedAt || 0)).toFixed(2)} gap=${this.gap.toFixed(1)} work=${work.toFixed(1)} outside=${outside.toFixed(1)}${recording ? '' : ' (warmup)'}${extra} | ${brk}`;
+      let world = '';
+      try { const c = this.game.ctx; world = ` bodies=${c.physics.world.bodies.len()} debris=${c.debris.count} awakeProps=${this.game.mode?.track?.props?.active?.length ?? '-'}`; } catch {}
+      const line = `[spike] t=${(this.t - (this.loadedAt || 0)).toFixed(2)} gap=${this.gap.toFixed(1)} work=${work.toFixed(1)} outside=${outside.toFixed(1)}${recording ? '' : ' (warmup)'}${extra}${world} | ${brk}`;
       console.log(line);
       if (recording && work > this.thr) this.spikes++;
     }
@@ -267,6 +337,8 @@ export class SpikeProfiler {
     const g = this.gaps, w = this.works;
     const over = (arr, x) => arr.reduce((n, v) => n + (v > x ? 1 : 0), 0);
     console.log(`[prof] SUMMARY frames=${g.length} gap p50=${pct(g, 0.5).toFixed(1)} p95=${pct(g, 0.95).toFixed(1)} p99=${pct(g, 0.99).toFixed(1)} max=${pct(g, 1).toFixed(1)} | >25ms:${over(g, 25)} >33ms:${over(g, 33)} >50ms:${over(g, 50)} | work p50=${pct(w, 0.5).toFixed(1)} p99=${pct(w, 0.99).toFixed(1)} max=${pct(w, 1).toFixed(1)} | newProgFrames=${this.newProgFrames} programs=${this._programs().length}`);
+    const rb = this.rapBins;
+    console.log('[prof] rapier ms/step by live debris: ' + [0, 1, 2, 3, 4].map((b) => `${b * 100}${b === 4 ? '+' : '-' + (b * 100 + 99)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
     const tops = [];
     for (let i = 0; i < this.names.length; i++) if (this.spikeTot[i] > 1) tops.push([this.names[i], this.spikeTot[i]]);
     tops.sort((x, y) => y[1] - x[1]);
@@ -275,6 +347,39 @@ export class SpikeProfiler {
     for (let i = 0; i < this.names.length; i++) if (g.length && this.sumAll[i] / g.length > 0.05) avg.push([this.names[i], this.sumAll[i] / g.length, this.maxAll[i]]);
     avg.sort((x, y) => y[1] - x[1]);
     console.log('[prof] avg ms/frame (max): ' + avg.slice(0, 26).map(([n, v, mx]) => `${n}=${v.toFixed(2)}(${mx.toFixed(0)})`).join(' '));
+    // event-ish labels: total ms over the run, calls, worst single frame
+    const ev = [];
+    for (let i = 0; i < this.names.length; i++) {
+      const n = this.names[i];
+      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
+    }
+    ev.sort((x, y) => y[1] - x[1]);
+    console.log('[prof] handlers total ms/calls/maxFrame: ' + ev.slice(0, 40).map(([n, v, c, mx]) => `${n}=${v.toFixed(0)}/${c}/${mx.toFixed(1)}`).join(' '));
+  }
+
+  /** --audioBench: cost of the Web Audio calls one audio.play() makes (main thread). */
+  audioBench() {
+    const ctx = this.game.audio?.ctx; if (!ctx) return;
+    const N = 200, T = { gain: 0, panner: 0, biquad: 0, src: 0, connect: 0, start: 0, disconnect: 0 };
+    const buf = ctx.createBuffer(1, 4410, ctx.sampleRate);
+    const dest = this.game.audio.buses?.sfx || ctx.destination;
+    const keep = [];
+    for (let i = 0; i < N; i++) {
+      let t = now();
+      const g = ctx.createGain(); g.gain.value = 0.0001; T.gain += now() - t; t = now();
+      const p = ctx.createPanner(); p.panningModel = 'equalpower'; p.distanceModel = 'inverse'; p.refDistance = 8; p.positionX.value = i; T.panner += now() - t; t = now();
+      const b = ctx.createBiquadFilter(); b.type = 'lowpass'; b.frequency.value = 2000; T.biquad += now() - t; t = now();
+      const s = ctx.createBufferSource(); s.buffer = buf; T.src += now() - t; t = now();
+      s.connect(g); g.connect(b); b.connect(p); p.connect(dest); T.connect += now() - t; t = now();
+      s.start(ctx.currentTime + 0.01); T.start += now() - t;
+      keep.push([s, g, b, p]);
+    }
+    setTimeout(() => {
+      const t = now();
+      for (const [s, g, b, p] of keep) { try { s.stop(); } catch {} s.disconnect(); g.disconnect(); b.disconnect(); p.disconnect(); }
+      T.disconnect = now() - t;
+      console.log('[prof] audioBench per call (us): ' + Object.entries(T).map(([k, v]) => `${k}=${(v / N * 1000).toFixed(0)}`).join(' '));
+    }, 500);
   }
 
   _observeLoAF() {
