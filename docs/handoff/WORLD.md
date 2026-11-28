@@ -8,7 +8,7 @@ so every peer generates the same track. Stub contracts are kept (`buildTrack`, `
 | File | What |
 |---|---|
 | `Track.js` | `buildTrack(def, ctx)` + `TrackPath`. Circuit generator: centerline with filleted corners, elevation and kicker jumps; road ribbon with a lane-marking texture and red/white kerbs in corners; curbs and sidewalks; terrain grid (trimesh, grass/paved/sand tinted, asphalt runoff lots); sponsor-band jersey barriers / hedges / guardrails (cuboid colliders); **runoff zones** (barrier pushed back, with breakable fences and a junk lot); **shortcuts** (see below); start/finish gantry with banner and checker line; 16 checkpoints; 24-slot staggered 2-wide grid; minimap; curvature; water. Neon signs pulse and flicker, water drifts, crowds bounce. |
-| `tracks.js` | Catalog: `downtown` (Neon Downtown), `suburbs` (Maple Heights), `docks` (Rustwater Docks, golden hour), `scrapbowl` (derby arena), and a new 5th track `boardwalk` (Surfside Boardwalk, beach town with palms and sea). The layout format is documented in the file header. |
+| `tracks.js` | Catalog: `downtown` (Neon Downtown), `suburbs` (Maple Heights), `docks` (Rustwater Docks, golden hour), `scrapbowl` (derby arena), and a new 5th track `boardwalk` (Surfside Boardwalk: pastel beach town with palms, a wooden boardwalk along the sea, a pier, a spinning Ferris wheel and surf shacks). Lap lengths: downtown 1.81 km, suburbs 1.88 km, docks 1.54 km, boardwalk 1.61 km. The layout format is documented in the file header. |
 | `decor.js` | Theme decoration: building rows and skyline filler; houses with lawns and garages; sidewalk furniture; corner clusters (tire stacks, explosive barrel groups, cones); road-works chicanes; runoff lots; billboards; crosswalks with traffic lights; landmarks (overpass, parking garage, gas station, strip mall, construction site); buildings lining the alley; docks (container stacks, gantry cranes, ships, harbor). |
 | `buildings.js` | Building generator: facade atlas UVs, storefront bays, neon shop signs, roofs with parapets, AC units, water towers and antennas, setback towers, roof billboards, graffiti. Also houses, container stacks, cranes and static trees. |
 | `props.js` | `PropSystem` + `PROP_TYPES`, 40 destructible types (list below). Props are placed deterministically and overlapping placements are rejected. Counts: downtown ≈1000, suburbs ≈1900, docks ≈900, boardwalk ≈750, scrapbowl ≈400. |
@@ -40,9 +40,10 @@ node_modules\electron\dist\electron.exe . --dev=world --track=downtown --shots=2
 ```
 Devscene options:
 - `--track=downtown|suburbs|docks|scrapbowl|boardwalk|stadium|stadium-water|textures`
-- `--view=chase|top|orbit|shortcut|shortcut-top`
+- `--view=chase|top|orbit|shortcut|shortcut-top|look:<objectName>` (e.g. `look:ferrisWheel`)
 - `--tod=day|sunset|dawn|overcast|night`
 - `--t0=0.3` (start position along the lap), `--speed=22`, `--boomAt=3`
+- `--reload=3`: leak test that builds, renders and disposes every track 3 times and logs GPU geometries/textures, physics bodies and heap. Result: stable at 2 geometries, 40 textures (the cached set), 0 bodies, 73 MB heap.
 
 Race and derby runs:
 ```
