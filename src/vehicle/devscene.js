@@ -456,15 +456,190 @@ export async function run(ctx, args) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------
+// CCD tunnel test (FIX-DERBY, soft vs full CCD): --dyno=tunnel [--ccd=full|<m>] [--car=id]
+// Cars launched at 250 / 320 / 400 km/h (set velocity, full throttle) into: a 0.6 m and a 1.2 m static box wall, a zero-thickness
+// trimesh wall, a 21° trimesh ramp flank (like the derby ramps), a 1400 kg dynamic tire barrier, and a landing on a trimesh
+// floor (vertical speed = half the horizontal speed). Logs one line per lane: THROUGH = the car ended up beyond / below.
+function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) {
+  const { physics } = ctx;
+  physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(1500, 0.5, 1500).setTranslation(0, -0.5, 0).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
+    { kind: 'static', material: 'concrete', surface: 'asphalt' });
+  for (const p of parked) { cars.delete(p.id); p.dispose(); }
+  parked.length = 0;
+  cars.delete(local.id); local.dispose();
+  const tri = (pts, idx, material = 'concrete', surface) => physics.register(world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(pts), new Uint32Array(idx)).setFriction(0.6).setCollisionGroups(DEFAULT_GROUPS.static), fixed), { kind: 'static', material, surface });
+  const box = (x, y, z, hx, hy, hz) => physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.35).setCollisionGroups(DEFAULT_GROUPS.static), fixed), { kind: 'static', material: 'concrete' });
+  const OBST = typeof args.tunnelObst === 'string' ? args.tunnelObst.split(',') : ['box0.6', 'box1.2', 'triWall', 'flank21', 'barrier', 'landTri'];
+  const SPEEDS = typeof args.tunnelV === 'string' || typeof args.tunnelV === 'number' ? String(args.tunnelV).split(',').map(Number) : [250, 320, 400];
+  const spec = getSpec(typeof args.car === 'string' ? args.car : 'vandal');
+  const W = 25; // obstacle plane z (cars start at z = 0)
+  const lanes = [];
+  let k = 0;
+  for (const ob of OBST) for (const v of SPEEDS) {
+    const x = -1200 + k++ * 70;
+    const L = { ob, v, x, through: false, minRel: Infinity, maxZ: -Infinity, peakKmh: 0, t: 0, started: false };
+    if (ob === 'box0.6') box(x, 1.5, W + 0.3, 12, 1.5, 0.3);
+    else if (ob === 'box1.2') box(x, 1.5, W + 0.6, 12, 1.5, 0.6);
+    else if (ob === 'triWall') tri([x - 12, 0, W, x + 12, 0, W, x + 12, 3, W, x - 12, 3, W], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+    else if (ob.startsWith('slope')) { const ang = parseFloat(ob.slice(5)) || 27; const run = 2 / Math.tan(ang * Math.PI / 180); const h = 2; void run; tri([x - 12, 0, W, x + 12, 0, W, x + 12, h, W + run, x - 12, h, W + run], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'wood', 'metal'); box(x, h / 2, W + run + 5, 12, h / 2, 5); L.top = h; L.run = run; }
+    else if (ob === 'flank21') { const h = Math.tan(21 * Math.PI / 180) * 12; tri([x - 12, 0, W, x + 12, 0, W, x + 12, h, W + 12, x - 12, h, W + 12], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'wood', 'metal'); L.slope = Math.tan(21 * Math.PI / 180); }
+    else if (ob === 'landTri') tri([x - 15, 0.02, -10, x + 15, 0.02, -10, x + 15, 0.02, 120, x - 15, 0.02, 120], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'concrete', 'dirt');
+    else if (ob === 'barrier') {
+      const b = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(x, 0.36, W + 0.42).setLinearDamping(0.4).setAngularDamping(0.8));
+      const c = world.createCollider(RAPIER.ColliderDesc.cuboid(1.3, 0.32, 0.42).setMass(1400).setFriction(0.9).setRestitution(0.15).setCollisionGroups(DEFAULT_GROUPS.prop), b);
+      L.prop = { kind: 'tirewall', type: { mass: 1400 }, barrier: true, hardness: 0.8, body: b };
+      physics.register(c, { kind: 'prop', ref: L.prop, material: 'rubber' });
+    }
+    const y0 = ob === 'landTri' ? 25 : 0.8;
+    L.car = new Car({ ctx, spec, id: 'tn' + k, name: `${ob}@${v}`, color: CAR_COLORS[k % CAR_COLORS.length], position: new THREE.Vector3(x, y0, ob.startsWith('slope') ? W - 6 - v / 10 : 0), quaternion: yawQ(0), isLocal: true });
+    cars.set(L.car.id, L.car);
+    lanes.push(L);
+  }
+  let T = 0, reported = false;
+  const step = (dt) => {
+    T += dt;
+    for (const L of lanes) {
+      const c = L.car, kc = c.controls;
+      kc.throttle = 1; kc.brake = 0; kc.steer = 0; kc.handbrake = false; kc.nitro = false;
+      if (!L.started && T > 0.6 && L.ob.startsWith('slope')) { L.started = true; }
+      if (!L.started && T > 0.6) {
+        L.started = true;
+        const vz = L.v / 3.6;
+        c.body.setLinvel({ x: 0, y: L.ob === 'landTri' ? -vz * 0.5 : 0, z: L.ob === 'landTri' ? vz : vz }, true);
+      }
+      if (!L.started) continue;
+      L.t += dt;
+      const p = c.body.translation();
+      L.peakKmh = Math.max(L.peakKmh, c.speedKmh);
+      L.maxZ = Math.max(L.maxZ, p.z);
+      if (L.ob === 'box0.6' && p.z > W + 0.6 + 1.5) L.through = true;
+      if (L.ob === 'box1.2' && p.z > W + 1.2 + 1.5) L.through = true;
+      if (L.ob === 'triWall' && p.z > W + 1.5) L.through = true;
+      if (L.ob === 'flank21' && p.z > W + 1 && p.z < W + 11) { const rel = p.y - (p.z - W) * L.slope; L.minRel = Math.min(L.minRel, rel); if (rel < -0.6) L.through = true; }
+      if (L.ob === 'barrier') { const bt = L.prop.body.translation(); if (p.z > bt.z + 1.6 && Math.abs(p.x - bt.x) < 1.2) L.through = true; L.bz = bt.z; }
+      if (L.ob.startsWith('slope')) { L.minRel = Math.min(L.minRel, -p.y); if (p.y > L.top + 0.2 && p.z > W + L.run) L.onTop = true; L.through = !L.onTop; }
+      if (L.ob === 'landTri') { L.minRel = Math.min(L.minRel, p.y); if (p.y < -0.6) L.through = true; }
+    }
+    if (!reported && T > 4.5) {
+      reported = true;
+      for (const L of lanes) log(`TUNNEL ${L.ob.padEnd(8)} @${L.v}km/h ${L.through ? 'THROUGH' : 'held  '} peak=${L.peakKmh.toFixed(0)}km/h maxZ=${L.maxZ.toFixed(1)} (wall at ${W})${Number.isFinite(L.minRel) ? ' minRel=' + L.minRel.toFixed(2) : ''}${L.bz !== undefined ? ' barrierZ=' + L.bz.toFixed(1) : ''} hp=${(L.car.health * 100).toFixed(0)}`);
+      log(`TUNNEL-SUM ccd=${args.ccd ?? 'default'} through=${lanes.filter((L) => L.through).length}/${lanes.length}`);
+    }
+  };
+  return { local: lanes[0].car, step, post() {}, update() {}, dispose() {} };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
+// Derby manoeuvring dyno (FIX-DERBY): --dyno=derbyturn [--surface=dirt|asphalt] [--derby]  (--derby = derby handling, ctx.derby)
+// Every car runs 6 tests at once on a flat slab (default: dirt = the Scrapbowl floor), keyboard steering through input.js:
+//   c20 / c35 / c50  full lock at a held 20 / 35 / 50 km/h: time to 90°, yaw rate after 1 s, radius (1.5-4 s), max slide, spins
+//   hb               40 km/h, then full lock + handbrake 0.8 s (throttle off), then half throttle: time to 90° / 180°, speed and
+//                    sideways offset (= turn diameter) at 180°
+//   st               from standstill: full throttle + full lock: time to 90° / 180°, diameter
+//   rv               from standstill: hold brake (reverse) + full lock: time to 90°, radius, top reverse speed
+function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log }) {
+  const { physics } = ctx;
+  if (args.derby) ctx.derby = true;
+  const surface = typeof args.surface === 'string' ? args.surface : 'dirt';
+  physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(1500, 0.5, 1500).setTranslation(0, -0.5, 0).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
+    { kind: 'static', material: 'concrete', surface });
+  for (const p of parked) { cars.delete(p.id); p.dispose(); }
+  parked.length = 0;
+  cars.delete(local.id); local.dispose();
+  const D = 180 / Math.PI;
+  const headOf = (c) => Math.atan2(c.forward.x, c.forward.z);
+  const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  const TESTS = ['c20', 'c35', 'c50', 'hb', 'st', 'rv'];
+  const only = typeof args.tests === 'string' ? args.tests.split(',') : TESTS;
+  const entries = [];
+  let k = 0;
+  for (const test of TESTS) {
+    if (!only.includes(test)) continue;
+    CAR_SPECS.forEach((s, i) => {
+      if (typeof args.car === 'string' && args.car !== s.id) return;
+      const x = -1400 + (k % 40) * 70, z = -1200 + Math.floor(k / 40) * 400; k++;
+      const car = new Car({ ctx, spec: s, id: 'dt' + k, name: s.id, color: CAR_COLORS[i % CAR_COLORS.length], position: new THREE.Vector3(x, 0.8, z), quaternion: yawQ(0), isLocal: true });
+      cars.set(car.id, car);
+      const vT = test === 'c20' ? 20 : test === 'c35' ? 35 : test === 'c50' ? 50 : test === 'hb' ? 40 : 0;
+      entries.push({ car, test, x, vT: vT / 3.6, vKmh: vT, phase: vT > 0 ? 'accel' : 'settle', t: 0, hold: 0, sm: 0 });
+    });
+  }
+  const speedCtl = (c, vT) => {
+    const v = c.speed;
+    c.controls.throttle = v < vT - 1.5 ? 1 : Math.max(0, Math.min(1, 0.35 + (vT - v) * 0.4));
+    c.controls.brake = v > vT + 3 ? 0.6 : 0;
+  };
+  let T = 0, reported = false;
+  const step = (dt) => {
+    T += dt;
+    for (const e of entries) {
+      const c = e.car, kc = c.controls;
+      e.t += dt; kc.handbrake = false; kc.nitro = false;
+      if (e.phase === 'settle') { kc.throttle = 0; kc.brake = 0; kc.steer = 0; if (e.t > 1.5) e.phase = 'start'; }
+      if (e.phase === 'accel') {
+        speedCtl(c, e.vT); kc.steer = THREE.MathUtils.clamp(headOf(c) * 3 + (c.position.x - e.x) * 0.05, -1, 1);
+        if (Math.abs(c.speed - e.vT) < 0.6) e.hold += dt; else e.hold = 0;
+        if (e.hold > 1.0 || e.t > 20) e.phase = 'start';
+      }
+      if (e.phase === 'start') {
+        e.phase = 'turn'; e.t0 = e.t; e.h0 = headOf(c); e.prevH = e.h0; e.dh = 0; e.p0 = c.position.clone();
+        e.f0 = c.forward.clone().setY(0).normalize(); e.maxB = 0; e.rs = 0; e.vs = 0; e.n = 0; e.sm = 0; e.vMin = 0;
+      }
+      if (e.phase !== 'turn') { if (e.phase === 'done') { kc.throttle = 0; kc.brake = 1; kc.steer = 0; } continue; }
+      const tt = e.t - e.t0;
+      e.sm = smoothKeySteer(e.sm, 1, dt); kc.steer = e.sm;
+      if (e.test === 'hb') { kc.throttle = tt < 0.8 ? 0 : 0.5; kc.brake = 0; kc.handbrake = tt < 0.8; }
+      else if (e.test === 'st') { kc.throttle = 1; kc.brake = 0; }
+      else if (e.test === 'rv') { kc.throttle = 0; kc.brake = 1; }
+      else speedCtl(c, e.vT);
+      const h = headOf(c); e.dh += wrap(h - e.prevH); e.prevH = h;
+      const adh = Math.abs(e.dh);
+      if (!e.t90 && adh >= Math.PI / 2) e.t90 = tt;
+      if (!e.t180 && adh >= Math.PI) {
+        e.t180 = tt; e.v180 = c.speedKmh;
+        const d = c.position.clone().sub(e.p0); d.y = 0;
+        e.diam = Math.abs(d.x * e.f0.z - d.z * e.f0.x); // sideways offset relative to the start heading
+      }
+      if (!e.r1 && tt >= 1) e.r1 = Math.abs(c.angularVelocity.y);
+      e.maxB = Math.max(e.maxB, Math.abs(c.driftAngle));
+      e.vMin = Math.min(e.vMin, c.speed);
+      if (tt >= 1.5 && tt < 4) { e.rs += Math.abs(c.angularVelocity.y); e.vs += Math.abs(c.speed); e.n++; }
+      if (e.test[0] === 'c' && Math.abs(c.driftAngle) > 1.2) e.spun = true;
+      if (e.test === 'hb' && tt < 3 && adh > 1.75 * Math.PI) e.spun = true; // past 315° in 3 s = lost it
+      if (tt >= 5) { e.phase = 'done'; e.adh = adh; }
+    }
+    if (!reported && (entries.every((e) => e.phase === 'done') || T > 34)) {
+      reported = true;
+      const f = (x, d = 2) => (x ? x.toFixed(d) : '--');
+      for (const e of entries) {
+        const R = e.n && e.rs > 0.01 ? (e.vs / e.n) / (e.rs / e.n) : 0;
+        log(`DTURN ${e.test.padEnd(3)} ${e.car.spec.id.padEnd(9)} t90=${f(e.t90)} t180=${f(e.t180)} r1=${((e.r1 || 0) * D).toFixed(0)}deg/s R=${R ? R.toFixed(1) : '--'}m maxSlide=${(e.maxB * D).toFixed(0)} v180=${f(e.v180, 0)} diam=${f(e.diam, 1)} vRev=${(-e.vMin * 3.6).toFixed(0)} turned=${((e.adh || 0) * D).toFixed(0)}${e.spun ? ' SPUN' : ''}`);
+      }
+      for (const test of TESTS) {
+        const es = entries.filter((e) => e.test === test);
+        if (!es.length) continue;
+        const avg = (fn) => es.reduce((a, e) => a + fn(e), 0) / es.length;
+        const Rof = (e) => (e.n && e.rs > 0.01 ? (e.vs / e.n) / (e.rs / e.n) : 0);
+        log(`DTURN-AVG ${test.padEnd(3)} [${surface}${args.derby ? ' derby' : ''}] t90=${avg((e) => e.t90 || 5).toFixed(2)}s t180=${avg((e) => e.t180 || 5).toFixed(2)}s r1=${avg((e) => (e.r1 || 0) * D).toFixed(0)}deg/s R=${avg(Rof).toFixed(1)}m maxSlide=${avg((e) => e.maxB * D).toFixed(0)}deg diam=${avg((e) => e.diam || 0).toFixed(1)}m v180=${avg((e) => e.v180 || 0).toFixed(0)} vRev=${avg((e) => -e.vMin * 3.6).toFixed(0)} spins=${es.filter((e) => e.spun).length}/${es.length}`);
+      }
+    }
+  };
+  return { local: entries[0].car, step, post() {}, update() {}, dispose() {} };
+}
+
+// ------------------------------------------------------------------------------------------------------------------
 // Handling dyno (FIX-HANDLING): --dyno=turn | nitroturn | props. Returns null for other modes.
 function setupHandlingDyno(ctx, args, { world, fixed, cars, parked, local, log }) {
   const mode = args.dyno;
+  if (mode === 'derbyturn') return setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log });
+  if (mode === 'tunnel') return setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log });
   if (mode !== 'turn' && mode !== 'nitroturn' && mode !== 'props' && mode !== 'blast') return null;
   const { physics, scene } = ctx;
   if (args.kbdOld) Object.assign(KBD_STEER_RATES, { press: 4.5, reverse: 9, release: 7 });
-  // huge flat asphalt slab
+  if (args.derby) ctx.derby = true;
+  // huge flat slab (asphalt; --surface=dirt for the derby arena floor)
   physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(1500, 0.5, 2000).setTranslation(0, -0.5, 1500).setFriction(0.9).setCollisionGroups(DEFAULT_GROUPS.static), fixed),
-    { kind: 'static', material: 'concrete', surface: 'asphalt' });
+    { kind: 'static', material: 'concrete', surface: typeof args.surface === 'string' ? args.surface : 'asphalt' });
   for (const p of parked) { cars.delete(p.id); p.dispose(); }
   parked.length = 0;
   cars.delete(local.id); local.dispose();

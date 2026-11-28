@@ -9,6 +9,8 @@ import { atlasCount } from './textures.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const FWD = new THREE.Vector3(0, 0, 1);
+// FIX-DERBY: ring tire walls are heavy barriers (a 60 kg light prop elsewhere) with an impact hardness between rubber and concrete
+const TIRE_BARRIER_MASS = 1400, TIRE_BARRIER_HARDNESS = 0.8;
 
 export async function buildArena(track, rng) {
   const A = 78, B = 56;            // floor ellipse radii
@@ -83,35 +85,69 @@ export async function buildArena(track, rng) {
     const yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
     track._staticBox(mx * 1.01, BANK_H + 1.5, mz * 1.01, 0.6, 4.5, len / 2 + 0.3, yaw, 'concrete');
   }
-  // central ramps: two kickers facing each other + a center table-top
-  const ramp = (cx, cz, yaw, w, l, h, flatTop = 0) => {
+  // central ramps: two big kickers facing the centre, two small ones, and a centre table-top.
+  // FIX-DERBY (owner): every ramp can be driven onto from the SIDES (and from behind): the old vertical hazard walls are now
+  // sloped flanks (FLANK_DEG) and a sloped back (BACK_DEG, or a mirrored down-ramp for the table-top). The collider is built
+  // from exactly the same faces as the visual. Footprints (rampFoot) keep props off the slopes.
+  const FLANK_DEG = 21, BACK_DEG = 22; // (back was 27°: steeper than the car nose chamfer, see Car.js CCD notes)
+  const FLANK = 1 / Math.tan(FLANK_DEG * Math.PI / 180), BACKR = 1 / Math.tan(BACK_DEG * Math.PI / 180);
+  const rampFoot = [];
+  /** Kicker / table-top. Local frame: +z = up the incline; w wide, incline + flat top = l long, h high; backRun = length of
+   *  the back slope (default: BACK_DEG). Returns the footprint {cx, cz, cs, sn, xr, z0, z1} (local box incl. flanks). */
+  const ramp = (cx, cz, yaw, w, l, h, flatTop = 0, backRun = null) => {
     const cs = Math.cos(yaw), sn = Math.sin(yaw);
     const T = (lx, ly, lz) => V(cx + lx * cs + lz * sn, ly, cz - lx * sn + lz * cs);
-    const hw = w / 2;
-    const pts = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, h, l / 2 - flatTop), T(-hw, h, l / 2 - flatTop)];
-    const wood = sets.get('wood');
-    wood.quad(pts[1], pts[0], pts[3], pts[2], [0, 0, w / 2, l / 2], col(0xf0d8b0));
-    const hz = sets.get('hazard');
-    // sides (triangles as quads)
-    hz.quad(T(hw, 0, -l / 2), T(hw, 0, l / 2), T(hw, h, l / 2), T(hw, h, l / 2 - flatTop), [0, 0, l / 2, h / 2], [1, 1, 1]);
-    hz.quad(T(-hw, 0, l / 2), T(-hw, 0, -l / 2), T(-hw, h, l / 2 - flatTop), T(-hw, h, l / 2), [0, 0, l / 2, h / 2], [1, 1, 1]);
-    hz.quad(T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2), T(hw, h, l / 2), [0, 0, w / 2, h / 2], [1, 1, 1]);
-    if (flatTop > 0) wood.quad(T(hw, h, l / 2 - flatTop), T(-hw, h, l / 2 - flatTop), T(-hw, h, l / 2), T(hw, h, l / 2), [0, 0, w / 2, flatTop / 2], col(0xe8c898));
+    const hw = w / 2, sx = h * FLANK, zf = -l / 2, zk = l / 2 - Math.max(flatTop, 0.05), zb = l / 2, zz = zb + (backRun ?? h * BACKR);
+    const P = {
+      f0: T(-hw, 0, zf), f1: T(hw, 0, zf), k0: T(-hw, h, zk), k1: T(hw, h, zk), b0: T(-hw, h, zb), b1: T(hw, h, zb),
+      gk0: T(-hw - sx, 0, zk), gk1: T(hw + sx, 0, zk), gb0: T(-hw - sx, 0, zb), gb1: T(hw + sx, 0, zb), gz0: T(-hw, 0, zz), gz1: T(hw, 0, zz),
+    };
+    const inner = T(0, h * 0.25, (zf + zb) / 2);
+    const wood = sets.get('wood'), hz = sets.get('hazard');
     const pb = new MeshBuilder();
-    const corners = [T(-hw, 0, -l / 2), T(hw, 0, -l / 2), T(hw, 0, l / 2), T(-hw, 0, l / 2), T(-hw, h, l / 2 - flatTop), T(hw, h, l / 2 - flatTop), T(hw, h, l / 2), T(-hw, h, l / 2)];
-    for (const c of corners) pb.pos.push(c.x, c.y, c.z);
-    // faces: ramp top (0,1,5,4), flat top (4,5,6,7), back (2,3,7,6), sides, bottom
-    const f = [[0, 1, 5, 4], [4, 5, 6, 7], [2, 3, 7, 6], [1, 2, 6, 5], [3, 0, 4, 7], [0, 3, 2, 1]];
-    for (const q of f) pb.idx.push(q[0], q[2], q[1], q[0], q[3], q[2], q[0], q[1], q[2], q[0], q[2], q[3]);
+    const _n = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3();
+    // one planar face (3 or 4 points), wound so its normal points out of the ramp; same face goes into the collider
+    const face = (set, pts, uv, color) => {
+      const [p0, p1, p2, p3 = p2] = pts;
+      _a.subVectors(p2, p0); _b.subVectors(p3, p1); _n.crossVectors(_a, _b);
+      _c.copy(p0).add(p1).add(p2).add(p3).multiplyScalar(0.25).sub(inner);
+      const q = _n.dot(_c) >= 0 ? [p0, p1, p2, p3] : [p3, p2, p1, p0];
+      set.quad(q[0], q[1], q[2], q[3], uv, color);
+      const base = pb.pos.length / 3;
+      for (const p of pts) pb.pos.push(p.x, p.y, p.z);
+      if (pts.length === 4) pb.idx.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2);
+      else pb.idx.push(base, base + 1, base + 2, base, base + 2, base + 1);
+    };
+    const sideUv = [0, 0, (zz - zf) / 2, h / 2], white = [1, 1, 1];
+    face(wood, [P.f1, P.f0, P.k0, P.k1], [0, 0, w / 2, (zk - zf) / 2], col(0xf0d8b0));       // incline
+    face(wood, [P.k0, P.k1, P.b1, P.b0], [0, 0, w / 2, (zb - zk) / 2 + 0.01], col(0xe8c898)); // flat top
+    face(hz, [P.f0, P.gk0, P.k0], sideUv, white);                                             // flanks along the incline
+    face(hz, [P.f1, P.k1, P.gk1], sideUv, white);
+    face(hz, [P.k0, P.gk0, P.gb0, P.b0], sideUv, white);                                      // flanks along the flat top
+    face(hz, [P.k1, P.b1, P.gb1, P.gk1], sideUv, white);
+    const backSet = backRun ? wood : hz;                                                       // table-top: wooden down-ramp
+    face(backSet, [P.b0, P.b1, P.gz1, P.gz0], backRun ? [0, 0, w / 2, (zz - zb) / 2] : [0, 0, w / 2, h / 2], backRun ? col(0xf0d8b0) : white);
+    face(hz, [P.b0, P.gb0, P.gz0], sideUv, white);                                            // back corners
+    face(hz, [P.b1, P.gz1, P.gb1], sideUv, white);
     track._trimesh(pb, 'metal', 'wood', 0.9);
+    const fp = { cx, cz, cs, sn, xr: hw + sx, z0: zf, z1: zz, h, hw, ztop: (zk + zb) / 2 };
+    rampFoot.push(fp);
+    return fp;
   };
-  ramp(-30, 0, Math.PI / 2, 8, 12, 2.6, 2);
-  ramp(30, 0, -Math.PI / 2, 8, 12, 2.6, 2);
-  ramp(0, -26, 0, 7, 10, 2.0, 0);
-  ramp(0, 26, Math.PI, 7, 10, 2.0, 0);
-  // center spine (table top with ramps both sides)
-  ramp(0, 0, Math.PI / 2 + 0.0, 10, 9, 2.2, 3);
-  ramp(-6, 0, -Math.PI / 2, 10, 9, 2.2, 0.01);
+  track.ramps = rampFoot; // (tests / AI: footprints of the drivable ramps)
+  /** true if (x,z) lies on a ramp footprint grown by `margin` m */
+  const onRamp = (x, z, margin = 0) => rampFoot.some((f) => {
+    const dx = x - f.cx, dz = z - f.cz, lx = dx * f.cs - dz * f.sn, lz = dx * f.sn + dz * f.cs;
+    return Math.abs(lx) < f.xr + margin && lz > f.z0 - margin && lz < f.z1 + margin;
+  });
+  const kickers = [
+    ramp(-30, 0, Math.PI / 2, 8, 12, 2.6, 2),
+    ramp(30, 0, -Math.PI / 2, 8, 12, 2.6, 2),
+    ramp(0, -26, 0, 7, 10, 2.0, 0),
+    ramp(0, 26, Math.PI, 7, 10, 2.0, 0),
+  ];
+  // centre table-top (x -12 .. 6): 7 m up, 4 m flat, 7 m down, flanks both sides
+  ramp(-6.5, 0, Math.PI / 2, 10, 11, 2.2, 4, 7);
   // ---- spawn safety: no explosives near the spawn ring or in the lane in front of each slot (they used to chain-react
   // in the first seconds and flip half the field); no props at all on top of a spawn slot
   const spawnXZ = [];
@@ -129,7 +165,7 @@ export async function buildArena(track, rng) {
   };
   const onSpawn = (x, z) => spawnXZ.some(([sx, sz]) => (x - sx) ** 2 + (z - sz) ** 2 < 4.5 * 4.5);
   const addProp = (kind, x, y, z, yaw) => {
-    if (onSpawn(x, z)) return null;
+    if (onSpawn(x, z) || onRamp(x, z, 0.8)) return null; // (props would sit inside the sloped ramps)
     if (EXPLOSIVE.has(kind) && unsafeForBoom(x, z)) kind = kind === 'propane' ? 'barrel' : 'barrel_y';
     return track.props.add(kind, x, y, z, yaw);
   };
@@ -143,21 +179,29 @@ export async function buildArena(track, rng) {
     }
     addProp(rng.pick(['wreck', 'junkcar', 'junkcar2', 'junkcar3']), px + rng.range(-3, 3), 0, pz + rng.range(-3, 3), rng.next() * 6.28);
   }
-  // tire walls lining the bank foot
+  // tire walls lining the bank foot. FIX-DERBY: these are BARRIERS, not one-way light props — a heavy two-way body (the car
+  // thuds into it and shoves it a little instead of flinging it untouched), with its own hardness; Car.js rates a hit on a
+  // `barrier` prop like a wall hit in derby. (The junk-pile tire walls stay light.) Per-prop type copy: PROP_TYPES unchanged.
+  let barrierType = null;
   for (let i = 0; i < 64; i++) {
     const a = (i / 64) * Math.PI * 2;
     if (i % 4 === 0) continue;
     const x = Math.cos(a) * A * 0.97, z = Math.sin(a) * B * 0.97;
-    track.props.add('tirewall', x, 0, z, -a + Math.PI / 2);
+    const p = track.props.add('tirewall', x, 0, z, -a + Math.PI / 2);
+    if (p) {
+      if (!barrierType) barrierType = { ...p.type, mass: TIRE_BARRIER_MASS };
+      p.type = barrierType; p.hardness = TIRE_BARRIER_HARDNESS; p.barrier = true;
+    }
   }
   // cones scattered
-  for (let k = 0; k < 90; k++) { const a = rng.next() * Math.PI * 2, u = rng.range(0.25, 0.85); track.props.add('cone', Math.cos(a) * A * u, 0, Math.sin(a) * B * u, 0); }
-  // explosive barrel rows guarding the kicker ramps + crate walls
-  for (const [cx, cz, yaw] of [[-30, 0, Math.PI / 2], [30, 0, -Math.PI / 2], [0, -26, 0], [0, 26, Math.PI]]) {
+  for (let k = 0; k < 90; k++) { const a = rng.next() * Math.PI * 2, u = rng.range(0.25, 0.85); const x = Math.cos(a) * A * u, z = Math.sin(a) * B * u; if (!onRamp(x, z, 0.5)) track.props.add('cone', x, 0, z, 0); }
+  // explosive barrel rows guarding the kicker ramps (in front of the incline) + crate walls behind the back slope
+  [[-30, 0, Math.PI / 2], [30, 0, -Math.PI / 2], [0, -26, 0], [0, 26, Math.PI]].forEach(([cx, cz, yaw], i) => {
     const fx = Math.sin(yaw), fz = Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
     for (let k = -3; k <= 3; k++) addProp(k % 2 ? 'boom' : 'barrel_y', cx - fx * 9 + rx * k * 0.9, 0, cz - fz * 9 + rz * k * 0.9, 0);
-    for (let k = -2; k <= 2; k++) { track.props.add('crate', cx + fx * 9 + rx * k * 1.15, 0, cz + fz * 9 + rz * k * 1.15, yaw); }
-  }
+    const back = kickers[i].z1 + 1.6;
+    for (let k = -2; k <= 2; k++) { track.props.add('crate', cx + fx * back + rx * k * 1.15, 0, cz + fz * back + rz * k * 1.15, yaw); }
+  });
   // hay bale chicane + potties + stands near the walls for comedy
   for (let k = 0; k < 24; k++) { const a = (k / 24) * Math.PI * 2 + 0.13; addProp(rng.pick(['hay', 'potty', 'stand', 'pallets', 'propane', 'trash', 'gnome']), Math.cos(a) * A * 0.9, 0, Math.sin(a) * B * 0.9, -a); }
   // chain-reaction spots further in (mid-fight territory around the centre ramps): red-barrel pyramids with a propane core,
@@ -168,8 +212,7 @@ export async function buildArena(track, rng) {
       for (let k = 0; k < 36 && chosen.length < 5; k++) {
         const a = (k / 36) * Math.PI * 2 + ring * 0.37;
         const x = Math.cos(a) * ring * (A / B), z = Math.sin(a) * ring;
-        if (Math.abs(x) < 9 && Math.abs(z) < 8) continue; // keep the centre spine clear
-        if ([[-30, 0], [30, 0], [0, -26], [0, 26]].some(([rx, rz]) => (x - rx) ** 2 + (z - rz) ** 2 < 10 * 10)) continue; // and the kickers
+        if (onRamp(x, z, 6)) continue; // keep the ramps (incl. their sloped flanks) and their run-ups clear
         let ok = true;
         for (let dx = -2; dx <= 2 && ok; dx += 2) for (let dz = -2; dz <= 2 && ok; dz += 2) if (unsafeForBoom(x + dx, z + dz, 24)) ok = false;
         if (!ok || chosen.some(([cx, cz]) => (cx - x) ** 2 + (cz - z) ** 2 < 18 * 18)) continue;
