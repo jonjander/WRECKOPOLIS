@@ -15,7 +15,7 @@ import { Car } from '../../vehicle/Car.js';
 import { getSpec } from '../../vehicle/specs.js';
 import { Ragdoll } from '../../ragdoll/Ragdoll.js';
 import { makeRng } from '../../core/rng.js';
-import { G, groups } from '../../physics/physics.js';
+import { G, groups, DEFAULT_GROUPS } from '../../physics/physics.js';
 import { getStadiumBuilder } from './stadiumBridge.js';
 import { getStunt } from './events.js';
 import { makeChaseCam, makeOrbitCam } from '../cams.js';
@@ -40,6 +40,7 @@ const CAR_FLIGHT_GROUPS = groups(G.CAR, G.STATIC | G.PROP);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 const CAM_RAY = groups(G.WHEELRAY, G.STATIC | G.PROP);
+const RAG_GHOST_GROUPS = groups(G.RAGDOLL, G.PROP | G.RAGDOLL); // ragdoll that passes through statics (the kicker)
 
 export class StuntMode extends Mode {
   constructor(def, ctx) {
@@ -179,7 +180,7 @@ export class StuntMode extends Mode {
     this._autoTgt = null;
     this._disposeRagdoll();
     this._clearPopups();
-    this._carry = null; this._flightCam = null;
+    this._carry = null; this._flightCam = null; this._ghost = false;
     try { this.event.reset(this.attempt - 1); } catch (e) { console.error('[stunt] reset', e); }
     const car = this.localCar;
     if (car) {
@@ -305,6 +306,9 @@ export class StuntMode extends Mode {
     { const oy = R.pos.y - car.position.y, os = this.frameOf(R.pos).s - this.frameOf(car.position).s; if (Math.abs(oy) < 4 && Math.abs(os) < 4) { this._lOffY = oy; this._lOffS = os; } }
     { const lf = this.frameOf(R.pos); console.log(`[mode] stunt: launch at s=${lf.s.toFixed(1)} y=${R.pos.y.toFixed(1)} vel=${R.vel.x.toFixed(1)},${R.vel.y.toFixed(1)},${R.vel.z.toFixed(1)}`); }
     R.prev.copy(R.pos); R.t = 0; R.touchdown = null; R.touchdownT = 0; R.restT = 0;
+    // released before the lip: the driver passes through the kicker until past the lip, so a flat launch (skipping,
+    // bowling) flies the arc the preview showed instead of face-planting into the ramp
+    this._ghost = this.frameOf(R.pos).s < 2;
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
     this.phase = 'flight'; this.phaseT = 0;
     this._maxImpact = 0; this._headHits = 0;
@@ -764,6 +768,13 @@ export class StuntMode extends Mode {
     if (this.phase !== 'flight' || !this.ragdoll) return;
     const R = this.R;
     if (this.ragOwned) { try { this.ragdoll.fixedUpdate(dt); } catch (e) { console.error(e); } }
+    if (this._ghost) {
+      // re-applied every step (the ragdoll's own spawn-grace logic rewrites its groups at ~0.4 s)
+      const past = this.frameOf(R.pos).s > 2.5 || R.t > 1.2;
+      const cols = this.ragdoll.colliders || [];
+      for (const c of cols) { try { c.setCollisionGroups(past ? DEFAULT_GROUPS.ragdoll : RAG_GHOST_GROUPS); } catch {} }
+      if (past) this._ghost = false;
+    }
     this._carryStep(dt);
     R.prev.copy(R.pos);
     this._readRag(R.pos, R.vel);
