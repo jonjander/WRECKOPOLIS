@@ -106,4 +106,7 @@ Call `st.update(dt, camera)` every frame (`st.fixedUpdate(dt)` is optional; the 
 - Shop windows are not breakable, because buildings sit behind the barrier collider. Destructibles are on sidewalks, at corners, in runoff lots, in road-works zones, in shortcuts and in the arena.
 - Prop physics runs locally on each peer and is not network-synced, as the architecture specifies. Props only affect visuals and score.
 - `Track.update` calls `environment.update(dt, camera)`, which moves the sky, clouds and shadow frustum. If a mode renders a track without calling `track.update`, shadows will not follow the camera.
+- `track.props` is now a `PropSystem` (the stub had a plain array); the array of props is `track.props.props`. No other module on my branch used it.
+- Props are not distance-culled individually (one InstancedMesh per type covers the whole track); measured cost is low (60 FPS with 20 cars, 160–290 draws, ≤ 560k tris), so I left it out.
+- The AI does not know about runoff lots: the stub AI sometimes drives into them (or the suburbs lawn verges) and gets stuck among the junk props. The real AI should stay on `track.path`.
 - Textures are cached for the whole session. Their total size is fixed, so this is not a leak. Everything else (geometry, materials, bodies, listeners, the PMREM target, the shadow map) is disposed in `track.dispose()` / `stadium.dispose()`.
