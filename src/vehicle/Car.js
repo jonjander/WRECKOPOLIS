@@ -1379,7 +1379,7 @@ export class Car {
       p: [r3(t.x), r3(t.y), r3(t.z)], q: [r4(r.x), r4(r.y), r4(r.z), r4(r.w)], v: [r2(v.x), r2(v.y), r2(v.z)], w: [r2(w.x), r2(w.y), r2(w.z)],
       c: [r2(c.throttle || 0), r2(c.brake || 0), r2(c.steer || 0), c.handbrake ? 1 : 0, this.nitroActive ? 1 : 0],
       h: r3(this.health), n: r3(this.nitro), rpm: this.rpm | 0, g: this.gear, wr: this.wrecked ? 1 : 0, ex: this.exploded ? 1 : 0,
-      dm: this._detachedMask, de: this.driverEjected ? 1 : 0, sc: r2(this.scraping), eh: r2(this.engineHealth),
+      dm: this._detachedMask, de: this.driverEjected ? 1 : 0, sc: Math.round(this.scraping * 10) / 10, eh: r2(this.engineHealth),
       dz: [r2(z.front), r2(z.rear), r2(z.left), r2(z.right)],
     };
   }
