@@ -535,6 +535,7 @@ class Track {
     const paved = col(theme === 'industrial' ? 0xcfc4b0 : 0xd8d2c8);
     const dirt = col(0xc8a070);
     const sand = col(0xf0dca0);
+    const lotC = col(0x9c9ca4);
     const tm = this.def.layout.terrain || {};
     for (let gz = 0; gz < nz; gz++) for (let gx = 0; gx < nx; gx++) {
       const x = x0 + gx * cell, z = z0 + gz * cell;
@@ -561,6 +562,7 @@ class Track {
       }
       let c = (tm.paved === 'all' || (d < edge + 30 && tm.paved !== false)) ? (tm.paved === 'all' && d > edge + 30 ? shade(paved, 0.9 + nz0 * 0.12) : paved) : (nz1 > 0.55 ? grass2 : grass);
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
+      if (rc && d > edge + 0.5) { const bo2 = rc.lat < 0 ? this.barrierOffset.L[rc.i] : this.barrierOffset.R[rc.i]; if (bo2 > edge + 4 && d < bo2 + 1 && this.def.theme !== 'suburb') c = this.def.theme === 'beach' ? dirt : lotC; }
       if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 4; c = sand; }
       if (tm.sandy) c = nz1 > 0.6 ? dirt : sand;
       h[k] = y;
