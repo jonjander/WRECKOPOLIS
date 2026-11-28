@@ -1,0 +1,413 @@
+// Frame-spike profiler + repeatable crash/explosion scenario (FIX-HITCH). Test tooling only: nothing here runs unless
+// the flags are given.
+//
+//   --spikeProf            per-frame timing per subsystem; every frame whose tick work or frame gap exceeds --spikeMs
+//                          (default 25) is logged with its breakdown, new shader programs (renderer.info.programs
+//                          delta + program names), geometry/texture count deltas and JS heap delta. A summary
+//                          (p50/p95/p99/max frame gap, spike counts, top spike causes) is printed just before
+//                          --exitAfter quits (or every --profEvery=N s). Long animation frames (>50 ms, LoAF API) are
+//                          logged with their script / style+layout split.
+//   --spikeMs=25           spike threshold (ms)
+//   --profWarm=4           seconds after event load before frames count toward the summary (the event load itself
+//                          and the countdown are excluded)
+//   --crashTest[=period]   scripted mayhem every `period` s (default 2.5) once the race is running: teleports the local
+//                          car into explosive-barrel clusters, walls, a head-on car crash and wrecks an AI car in front
+//                          of the camera (it explodes after the wreck fuse). Use with --quick=race --autodrive.
+//   --crashOnly=barrels,wall,car,wreck    restrict the action cycle
+//
+// Labels: F.* = fixed-step (physics) stages summed over all steps of the frame, U.* = per-frame update, R.* = render,
+// ev:<name> = time spent in bus handlers for that event (inclusive, attributed wherever it was emitted). Labels nest
+// (F.mode contains F.cars, F.ai ...), so the breakdown is inclusive, not a partition.
+import * as THREE from 'three';
+import { args } from '../core/env.js';
+import { bus } from '../core/events.js';
+
+const MAX_SLOTS = 96;
+const now = () => performance.now();
+
+export class SpikeProfiler {
+  constructor(game) {
+    const a = args();
+    this.game = game;
+    this.thr = parseFloat(a.spikeMs) || 25;
+    this.warm = a.profWarm !== undefined ? parseFloat(a.profWarm) : 4;
+    this.every = a.profEvery ? parseFloat(a.profEvery) : 0;
+    this.names = [];
+    this.index = new Map();
+    this.vals = new Float64Array(MAX_SLOTS);
+    this.counts = new Uint32Array(MAX_SLOTS);
+    this.spikeTot = new Float64Array(MAX_SLOTS);   // summed over spike frames (for "top causes")
+    this.sumAll = new Float64Array(MAX_SLOTS); this.maxAll = new Float64Array(MAX_SLOTS); // over all recorded frames
+    this.gaps = []; this.works = [];
+    this.spikes = 0; this.spikeLog = [];
+    this.loadedAt = null; this.t = 0;
+    this.prevBegin = 0; this.prevWork = 0; this.frameNo = 0;
+    this.knownPrograms = new Set();
+    this.heapPrev = 0;
+    this.newProgFrames = 0;
+    this._wrapLoop();
+    this._wrapBus();
+    bus.on('game:event-loaded', ({ mode }) => {
+      this.loadedAt = this.t; this.mode = mode;
+      this.gaps.length = 0; this.works.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0);
+      this.newProgFrames = 0;
+      try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
+      console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
+    });
+    this._observeLoAF();
+    this._snapPrograms(true);
+    for (const ev of ['explosion', 'car:explode', 'car:wrecked', 'driver:ejected', 'mode:go']) {
+      bus.on(ev, (e) => { if (this.loadedAt !== null) console.log(`[ev] t=${this.rel().toFixed(2)} ${ev}${e?.source ? ' src=' + (typeof e.source === 'string' ? e.source : e.source.name || 'car') : ''}${e?.car?.name ? ' car=' + e.car.name : ''}`); });
+    }
+  }
+
+  /** seconds since the event loaded */
+  rel() { return this.t - (this.loadedAt || 0); }
+
+  // ------------------------------------------------------------------ slots
+  slot(name) {
+    let i = this.index.get(name);
+    if (i === undefined) { i = this.names.length; if (i >= MAX_SLOTS) return MAX_SLOTS - 1; this.names.push(name); this.index.set(name, i); }
+    return i;
+  }
+  addI(i, ms) { this.vals[i] += ms; this.counts[i]++; }
+
+  /** Replace obj[key] by a timed wrapper (fixed arity: no per-call allocation). */
+  wrap(obj, key, label) {
+    if (!obj) return;
+    const orig = obj[key];
+    if (typeof orig !== 'function' || orig.__prof) return;
+    const self = this, i = this.slot(label);
+    const w = function (a, b, c, d, e) {
+      const t0 = now();
+      try { return orig.call(this, a, b, c, d, e); } finally { self.addI(i, now() - t0); }
+    };
+    w.__prof = true;
+    obj[key] = w;
+  }
+
+  _wrapLoop() {
+    const g = this.game, loop = g.loop;
+    const tick = loop._tick;
+    loop._tick = (t) => { this._begin(); try { tick.call(loop, t); } finally { this._end(); } };
+    // top-level stages: wrap the Game's own handlers (loop handlers look them up on `this` each call)
+    this.wrap(g, 'fixedUpdate', 'F.total');
+    this.wrap(g, 'update', 'U.total');
+    this.wrap(g, 'render', 'R.total');
+    this.wrap(g.session, 'update', 'U.session');
+    this.wrap(g.audio, 'update', 'U.audio');
+    this.wrap(g.audio, 'play', 'audio.play');
+    this.wrap(g.ui, 'update', 'U.ui');
+    this.wrap(g.cameraRig, 'update', 'U.camera');
+    this.wrap(g.renderer, 'render', 'R.render');
+    this.wrap(g.debug, 'update', 'U.debug');
+    this.wrap(g.debug, 'afterRender', 'R.shot');
+  }
+
+  _wrapBus() {
+    const self = this, emit = bus.emit;
+    const labels = new Map();
+    bus.emit = function (type, payload) {
+      let i = labels.get(type);
+      if (i === undefined) { i = self.slot('ev:' + type); labels.set(type, i); }
+      const t0 = now();
+      try { return emit.call(this, type, payload); } finally { self.addI(i, now() - t0); }
+    };
+  }
+
+  _instrumentScene(mode) {
+    const g = this.game, ctx = g.ctx || mode.ctx;
+    if (!ctx) return;
+    this.wrap(mode, 'fixedUpdate', 'F.mode');
+    this.wrap(mode, 'postPhysics', 'F.post');
+    this.wrap(mode, 'update', 'U.mode');
+    this.wrap(ctx.physics, 'step', 'F.physics');
+    this.wrap(ctx.physics.world, 'step', 'F.rapier');
+    this.wrap(ctx.debris, 'fixedUpdate', 'F.debris');
+    this.wrap(ctx.debris, 'update', 'U.debris');
+    this.wrap(ctx.debris, 'spawn', 'debris.spawn');
+    this.wrap(ctx.debris, 'spawnBox', 'debris.spawnBox');
+    this.wrap(ctx.debris, 'blast', 'debris.blast');
+    this.wrap(ctx.fx, 'update', 'U.fx');
+    this.wrap(ctx.fx, 'explosion', 'fx.explosion');
+    this.wrap(ctx.fx, '_onImpact', 'fx.impact');
+    if (g.renderer.post) this.wrap(g.renderer.post, 'render', 'R.post');
+    if (mode.scoring) this.wrap(mode.scoring, 'fixedUpdate', 'F.scoring');
+    const tr = mode.track;
+    if (tr) {
+      this.wrap(tr, 'update', 'U.track');
+      this.wrap(tr, 'fixedUpdate', 'F.track');
+      if (tr.props) {
+        this.wrap(tr.props, 'update', 'U.props');
+        this.wrap(tr.props, '_break', 'props.break');
+        this.wrap(tr.props, '_onExplosion', 'props.blast');
+      }
+      if (tr.life) this.wrap(tr.life, 'update', 'U.life');
+      if (tr.environment) this.wrap(tr.environment, 'update', 'U.env');
+    }
+    for (const car of mode.cars?.values?.() || []) this._instrumentCar(car);
+    for (const ai of mode.ais?.values?.() || []) this.wrap(ai, 'fixedUpdate', 'F.ai');
+  }
+
+  _instrumentCar(car) {
+    if (!car || car.__prof) return;
+    car.__prof = true;
+    this.wrap(car, 'fixedUpdate', 'F.cars');
+    this.wrap(car, 'postPhysics', 'F.carsPost');
+    this.wrap(car, 'update', 'U.cars');
+    this.wrap(car, '_dent', 'car.dent');
+    this.wrap(car, '_detachPart', 'car.detach');
+    this.wrap(car, '_shatter', 'car.shatter');
+    this.wrap(car, 'ejectDriver', 'car.eject');
+    this.wrap(car, '_onExplosion', 'car.blast');
+    const md = car.model;
+    if (md) {
+      this.wrap(md, 'update', 'U.carModel');
+      this.wrap(md, '_flushNormals', 'carModel.normals');
+      this.wrap(md, 'setDamageLevel', 'carModel.wear');
+    }
+  }
+
+  _programs() { try { return this.game.renderer.renderer.info.programs || []; } catch { return []; } }
+
+  /** Returns names of programs created since the last call ("<material type> @ <object path>" when it can be found). */
+  _snapPrograms(init = false) {
+    const list = this._programs();
+    if (list.length === this.knownPrograms.size && !init) return null;
+    let fresh = null;
+    const cur = new Set();
+    for (const p of list) {
+      cur.add(p);
+      if (!this.knownPrograms.has(p) && !init) (fresh ||= []).push(p);
+    }
+    this.knownPrograms = cur;
+    if (!fresh) return null;
+    // find which scene material uses each new program
+    const who = new Map();
+    try {
+      const props = this.game.renderer.renderer.properties;
+      const set = new Set(fresh);
+      this.game.renderer.scene?.traverse((o) => {
+        const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+        for (const m of mats) {
+          const mp = props.get(m);
+          const prog = mp && mp.currentProgram;
+          if (prog && set.has(prog) && !who.has(prog)) {
+            let path = o.name || o.type, q = o.parent, n = 0;
+            while (q && n++ < 3) { if (q.name) path += '<' + q.name; q = q.parent; }
+            who.set(prog, `${m.type}${m.name ? '(' + m.name + ')' : ''}@${path}${o.isInstancedMesh ? '[inst]' : ''}`);
+          }
+        }
+      });
+    } catch { /* best effort */ }
+    return fresh.map((p) => who.get(p) || (p.name || p.type || '?') + (/Depth|Distance/.test(p.name || '') ? '(shadow)' : ''));
+  }
+
+  // ------------------------------------------------------------------ frame bookkeeping
+  _begin() {
+    const t = now();
+    this.gap = this.prevBegin ? t - this.prevBegin : 16.7;
+    this.prevBegin = t;
+    this.t0 = t;
+    this.vals.fill(0); this.counts.fill(0);
+    const info = this.game.renderer?.renderer?.info;
+    this.geo0 = info ? info.memory.geometries : 0; this.tex0 = info ? info.memory.textures : 0;
+  }
+
+  _end() {
+    const t1 = now();
+    const work = t1 - this.t0;
+    this.frameNo++;
+    this.t += this.gap / 1000;
+    // late-instrument things created after load (blood system, newly spawned cars / AIs)
+    const m = this.game.mode;
+    if (m && m === this.mode && (this.frameNo & 31) === 0) {
+      if (m.blood && !m.blood.__prof) { m.blood.__prof = true; this.wrap(m.blood, 'update', 'U.blood'); this.wrap(m.blood, 'fixedUpdate', 'F.blood'); }
+      for (const car of m.cars?.values?.() || []) this._instrumentCar(car);
+    }
+    const info = this.game.renderer?.renderer?.info;
+    const newProgs = this._snapPrograms();
+    const dGeo = info ? info.memory.geometries - this.geo0 : 0, dTex = info ? info.memory.textures - this.tex0 : 0;
+    let heap = 0, dHeap = 0;
+    if (performance.memory) { heap = performance.memory.usedJSHeapSize; dHeap = this.heapPrev ? heap - this.heapPrev : 0; this.heapPrev = heap; }
+    const recording = this.loadedAt !== null && this.t - this.loadedAt > this.warm && this.game.mode && !this.game.paused;
+    if (recording) {
+      this.gaps.push(this.gap); this.works.push(work);
+      for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; if (v > this.maxAll[i]) this.maxAll[i] = v; }
+      if (newProgs) this.newProgFrames++;
+    }
+    const outside = this.gap - this.prevWork; // time between ticks not spent in our own previous tick
+    const isSpike = work > this.thr || (this.gap > this.thr && outside > this.thr * 0.6) || (newProgs && work > 8);
+    if (isSpike && this.loadedAt !== null) {
+      const parts = [];
+      for (let i = 0; i < this.names.length; i++) {
+        const v = this.vals[i];
+        if (recording && work > this.thr) this.spikeTot[i] += v;
+        if (v >= 0.5) parts.push([this.names[i], v, this.counts[i]]);
+      }
+      parts.sort((x, y) => y[1] - x[1]);
+      const brk = parts.slice(0, 14).map(([n, v, c]) => `${n}=${v.toFixed(1)}${c > 1 ? 'x' + c : ''}`).join(' ');
+      const extra = (newProgs ? ` NEWPROG+${newProgs.length}[${newProgs.join(',')}]` : '') + (dGeo ? ` geo${dGeo > 0 ? '+' : ''}${dGeo}` : '') + (dTex ? ` tex${dTex > 0 ? '+' : ''}${dTex}` : '')
+        + (Math.abs(dHeap) > 1.5e6 ? ` heap${dHeap > 0 ? '+' : ''}${(dHeap / 1048576).toFixed(1)}MB` : '');
+      const line = `[spike] t=${(this.t - (this.loadedAt || 0)).toFixed(2)} gap=${this.gap.toFixed(1)} work=${work.toFixed(1)} outside=${outside.toFixed(1)}${recording ? '' : ' (warmup)'}${extra} | ${brk}`;
+      console.log(line);
+      if (recording && work > this.thr) this.spikes++;
+    }
+    this.prevWork = work;
+    const dbg = this.game.debug;
+    if (!this._summarized && dbg && dbg.exitAt !== undefined && dbg.t >= dbg.exitAt - 0.3) { this._summarized = true; this.summary(); }
+    if (this.every && this.loadedAt !== null) {
+      this._everyAcc = (this._everyAcc || 0) + this.gap / 1000;
+      if (this._everyAcc > this.every) { this._everyAcc = 0; this.summary(); }
+    }
+  }
+
+  summary() {
+    const pct = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
+    const g = this.gaps, w = this.works;
+    const over = (arr, x) => arr.reduce((n, v) => n + (v > x ? 1 : 0), 0);
+    console.log(`[prof] SUMMARY frames=${g.length} gap p50=${pct(g, 0.5).toFixed(1)} p95=${pct(g, 0.95).toFixed(1)} p99=${pct(g, 0.99).toFixed(1)} max=${pct(g, 1).toFixed(1)} | >25ms:${over(g, 25)} >33ms:${over(g, 33)} >50ms:${over(g, 50)} | work p50=${pct(w, 0.5).toFixed(1)} p99=${pct(w, 0.99).toFixed(1)} max=${pct(w, 1).toFixed(1)} | newProgFrames=${this.newProgFrames} programs=${this._programs().length}`);
+    const tops = [];
+    for (let i = 0; i < this.names.length; i++) if (this.spikeTot[i] > 1) tops.push([this.names[i], this.spikeTot[i]]);
+    tops.sort((x, y) => y[1] - x[1]);
+    if (tops.length) console.log('[prof] spike time by label (ms, summed over work spikes): ' + tops.slice(0, 18).map(([n, v]) => `${n}=${v.toFixed(0)}`).join(' '));
+    const avg = [];
+    for (let i = 0; i < this.names.length; i++) if (g.length && this.sumAll[i] / g.length > 0.05) avg.push([this.names[i], this.sumAll[i] / g.length, this.maxAll[i]]);
+    avg.sort((x, y) => y[1] - x[1]);
+    console.log('[prof] avg ms/frame (max): ' + avg.slice(0, 26).map(([n, v, mx]) => `${n}=${v.toFixed(2)}(${mx.toFixed(0)})`).join(' '));
+  }
+
+  _observeLoAF() {
+    try {
+      if (!PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) return;
+      const po = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          if (this.loadedAt === null) continue;
+          const scr = (e.scripts || []).filter((s) => s.duration > 5).map((s) => `${s.invoker || s.name}:${s.duration.toFixed(0)}${s.forcedStyleAndLayoutDuration > 1 ? '(fsl' + s.forcedStyleAndLayoutDuration.toFixed(0) + ')' : ''}`).join(' ');
+          const render = e.renderStart ? e.startTime + e.duration - e.renderStart : 0;
+          const sl = e.styleAndLayoutStart ? e.startTime + e.duration - e.styleAndLayoutStart : 0;
+          console.log(`[loaf] t=${(this.t - this.loadedAt).toFixed(2)} dur=${e.duration.toFixed(0)} block=${(e.blockingDuration || 0).toFixed(0)} render=${render.toFixed(0)} styleLayout=${sl.toFixed(0)} scripts: ${scr}`);
+        }
+      });
+      po.observe({ type: 'long-animation-frame', buffered: false });
+    } catch (e) { console.warn('[prof] LoAF unavailable', e); }
+  }
+}
+
+// ======================================================================================================================
+// Scripted mayhem: deterministic-ish crash / explosion cycle for hitch hunting.
+const _q = new THREE.Quaternion(), _fwd = new THREE.Vector3(0, 0, 1), _d = new THREE.Vector3(), _p = new THREE.Vector3();
+
+export class CrashTest {
+  constructor(game) {
+    const a = args();
+    this.game = game;
+    this.period = typeof a.crashTest === 'string' ? parseFloat(a.crashTest) || 2.5 : 2.5;
+    this.cycle = (a.crashOnly ? String(a.crashOnly).split(',') : ['barrels', 'wall', 'car', 'wreck']);
+    this.step = 0; this.next = 0; this.usedProps = new Set();
+    bus.on('game:event-loaded', ({ mode }) => { this.mode = mode; this.next = 0; this.step = 0; this.usedProps.clear(); });
+  }
+
+  update() {
+    const m = this.mode;
+    if (!m || m !== this.game.mode || !m.started || !m.localCar || this.game.paused) return;
+    // give the AI back the cars we launched (it would steer them away from the target)
+    for (const [id, h] of this._held || []) if (m.elapsed >= h.until) { m.ais.set(id, h.ai); this._held.delete(id); }
+    if (!this.next) { this.next = m.elapsed + 1.5; return; }
+    if (m.elapsed < this.next) return;
+    this.next = m.elapsed + this.period;
+    const kind = this.cycle[this.step++ % this.cycle.length];
+    if (this.game.spikeProf) console.log(`[crash] t=${this.game.spikeProf.rel().toFixed(2)} action ${kind}`);
+    try { this[kind]?.(m); } catch (e) { console.error("[crash] action failed", kind, e); }
+  }
+
+  _place(car, pos, dir, speed) {
+    _d.copy(dir).setY(0).normalize();
+    _q.setFromUnitVectors(_fwd, _d);
+    const tr = this.mode.track;
+    const gy = tr?.groundHeightAt ? tr.groundHeightAt(pos.x, pos.z) : pos.y;
+    _p.set(pos.x, gy + 0.9, pos.z);
+    car.reset(_p, _q, { repair: car.wrecked });
+    car.body.setLinvel({ x: _d.x * speed, y: 0, z: _d.z * speed }, true);
+    const m = this.mode, ai = m.ais?.get(car.id);
+    this._held ||= new Map();
+    const h = this._held.get(car.id);
+    if (ai || h) {
+      this._held.set(car.id, { ai: h ? h.ai : ai, until: m.elapsed + 1.6 });
+      m.ais.delete(car.id);
+    }
+    car.controls.throttle = 1; car.controls.brake = 0; car.controls.steer = 0; car.controls.handbrake = false;
+  }
+
+  barrels(m) {
+    const car = m.localCar, tr = m.track;
+    const props = tr?.props?.props || [];
+    // nearest unused explosive (in lap order from the car) that sits close to the road
+    let best = null, bestD = Infinity, bestC = null;
+    const tp = new THREE.Vector3();
+    for (const p of props) {
+      if (!p.type?.explosive || p.broken || !p.body || this.usedProps.has(p)) continue;
+      const t = p.body.translation();
+      tp.set(t.x, t.y, t.z);
+      const c = tr.path ? tr.path.getClosest(tp) : null;
+      if (c && Math.abs(c.lateral) > (c.width || 14) / 2 + 2) continue; // only explosives on/at the road
+      const d = (t.x - car.position.x) ** 2 + (t.z - car.position.z) ** 2;
+      if (d < bestD) { bestD = d; best = p; bestC = c; }
+    }
+    if (!best) { console.log('[crash] no explosives left'); return this.wall(m); }
+    // mark its neighbours (same cluster) as used so the next run goes elsewhere
+    const bt = best.body.translation();
+    const target = new THREE.Vector3(bt.x, bt.y, bt.z);
+    for (const p of props) { if (p.type?.explosive && p.body) { const t = p.body.translation(); if ((t.x - bt.x) ** 2 + (t.z - bt.z) ** 2 < 15 * 15) this.usedProps.add(p); } }
+    let start;
+    if (bestC) {
+      const s = tr.path.sample(bestC.t - 26 / tr.path.length);
+      start = s.position.clone().addScaledVector(s.right, bestC.lateral);
+    } else start = target.clone().add(new THREE.Vector3(0, 0, -26));
+    const dir = target.clone().sub(start).setY(0).normalize();
+    this._place(car, start, dir, 27);
+    console.log(`[crash] barrels -> ${best.kind} at (${bt.x.toFixed(0)},${bt.z.toFixed(0)}) lateral=${bestC ? bestC.lateral.toFixed(1) : '?'}`);
+  }
+
+  wall(m) {
+    const car = m.localCar, tr = m.track;
+    if (!tr?.path) { car.body.setLinvel({ x: car.forward.x * 30, y: 0, z: car.forward.z * 30 }, true); return; }
+    const c = tr.path.getClosest(car.position);
+    const s = tr.path.sample(c.t + 0.03);
+    const side = (this.step & 2) ? 1 : -1;
+    const dir = s.tangent.clone().setY(0).normalize().multiplyScalar(0.55).addScaledVector(s.right, side).normalize();
+    this._place(car, s.position, dir, 30);
+    console.log('[crash] wall');
+  }
+
+  car(m) {
+    const me = m.localCar;
+    const other = this._pickAI(m);
+    if (!other) return this.wall(m);
+    const tr = m.track;
+    let pos = me.position.clone(), dir = me.forward.clone();
+    if (tr?.path) { const c = tr.path.getClosest(me.position); const s = tr.path.sample(c.t + 0.02); pos = s.position.clone(); dir = s.tangent.clone(); }
+    this._place(me, pos, dir, 20);
+    const op = pos.clone().addScaledVector(dir.clone().setY(0).normalize(), 26);
+    this._place(other, op, dir.clone().negate(), 20);
+    console.log(`[crash] head-on with ${other.name}`);
+  }
+
+  wreck(m) {
+    const me = m.localCar;
+    const other = this._pickAI(m);
+    if (!other) return;
+    const f = me.forward.clone().setY(0).normalize();
+    const r = new THREE.Vector3(-f.z, 0, f.x);
+    const op = me.position.clone().addScaledVector(f, 22).addScaledVector(r, 3);
+    this._place(other, op, r, 2);
+    other.applyDamage?.(5, { point: other.position.clone().addScaledVector(f, -2), dir: f });
+    console.log(`[crash] wreck ${other.name} (explodes after fuse)`);
+  }
+
+  _pickAI(m) {
+    const list = [...m.cars.values()].filter((c) => c !== m.localCar && c.isLocal && !c.wrecked && c.body);
+    if (!list.length) return null;
+    return list[this.step % list.length];
+  }
+}

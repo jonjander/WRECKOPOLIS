@@ -17,6 +17,7 @@ import { createMode } from '../modes/index.js';
 import { CameraRig } from '../camera/CameraRig.js';
 import { UI } from '../ui/UI.js';
 import { DebugTools } from './debug.js';
+import { SpikeProfiler, CrashTest } from './spikeprof.js';
 
 export class Game {
   constructor(canvas) {
@@ -60,6 +61,13 @@ export class Game {
       render: (alpha, dt) => this.render(alpha, dt),
     });
     this.loop.start();
+    // test tooling (FIX-HITCH): frame-spike profiler + scripted crash/explosion scenario, see src/game/spikeprof.js
+    if (args().spikeProf) this.spikeProf = new SpikeProfiler(this);
+    if (args().crashTest) {
+      this.crashTest = new CrashTest(this);
+      const upd = this.update;
+      this.update = (dt, scaledDt) => { upd.call(this, dt, scaledDt); try { this.crashTest.update(); } catch (e) { console.error(e); } };
+    }
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'F11') { e.preventDefault(); settings.fullscreen = !settings.fullscreen; this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
