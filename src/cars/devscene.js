@@ -136,6 +136,7 @@ export async function run(ctx, args) {
       case 'side': cam.position.set(f.x + 7.5, 1.2, f.z + 0.2); look.set(f.x, 0.7, f.z); break;
       case 'close': cam.position.set(f.x + 1.6, 1.25, f.z + L * 0.5 + 1.9); look.set(f.x + 0.2, 0.55, f.z + L * 0.3); break;
       case 'top': cam.position.set(f.x + 4.5, 7.5, f.z + 3.5); look.set(f.x, 0.3, f.z); break;
+      case 'topdown': cam.position.set(f.x, 10, f.z); cam.up.set(0, 0, 1); look.set(f.x, 0, f.z); cam.lookAt(look); cam.up.set(0, 1, 0); return true;
       case 'low': cam.position.set(f.x + 4.0, 0.45, f.z + L * 0.7 + 1.0); look.set(f.x, 0.8, f.z); break;
       case 'row': cam.position.set(-3, 5.5, 13.5); look.set(0, 0.4, 0); break;
       case 'rowrear': cam.position.set(3, 5.0, -12.5); look.set(0, 0.4, 0); break;

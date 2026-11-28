@@ -53,7 +53,7 @@ node build.mjs
 node_modules\electron\dist\electron.exe . --dev=cars --timeout=60 --exitAfter=20                 # showroom + damage demo (orbit cam)
   --cam=front|rear|side|close|top|low|row|rowrear|tour  --car=<id> --solo  --demo=0  --wear=0.6  --lights=0
   --livery=stripes|flames|sidestripe|checker|twotone|wood|van  --many=12 (20-car perf test)  --dumpTex (writes scratch/livery_<id>.png)
-  --night (night + real headlight SpotLights on the focused car)  --tod=sunset|dawn|overcast  --fov=40
+  --night (night + real headlight SpotLights on the focused car)  --tod=sunset|dawn|overcast  --fov=40  --cam=topdown
 node_modules\electron\dist\electron.exe . --dev=cars --ragdolltest [--cam=wide|close|seat|face|follow] [--rdBurst] [--ejectTest]
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --car=hauler --timeout=60 --exitAfter=10
 ```
@@ -99,6 +99,10 @@ Perf: 20 cars on screen (8 showroom + 12 extra) = ~860 draw calls incl. shadow p
   geometry caches — harmless (three re-uploads), but `model.dispose()` is the proper path.
 
 ## Known issues / limits
+- Draw calls: ~25 per car + ~15 in the shadow pass (body/hood/trunk/doors/bumpers/mirrors/spoiler are separate meshes so
+  they can flap/detach; glass panes separate so they can shatter). 20 cars ≈ 860 draws total in the showroom.
+- The stub `Car` passes a droop-from-full-compression `suspOffset` (see Integration notes) — wheels hang low until VEHICLE
+  passes rest-relative offsets.
 - Light lenses, grille, plates and trim move rigidly with dents (no per-vertex deformation).
 - Detached clones keep the deformed shape at detach time; the hidden originals are restored by `repair()`.
 - Interior is seen through fairly opaque tinted glass; no per-pane shatter shards (FX does shards from the returned positions).
