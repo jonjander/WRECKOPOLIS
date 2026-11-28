@@ -24,6 +24,7 @@ Testflaggor står överst i `src/game/debug.js`. Bygg med `node build.mjs`, kör
    - Ljudet är aldrig avlyssnat av någon, bara mätt. Behöver en mänsklig lyssning.
    - Internet-spel bakom två strikta NAT:er kan misslyckas (ingen TURN).
 5. Bygg slutlig exe: `node build.mjs --prod` och `npx electron-builder --win dir portable` (sätt `$env:CSC_IDENTITY_AUTO_DISCOVERY='false'`). Röktesta `release\Wreckopolis.exe --quick=race --autodrive --exitAfter=12 --timeout=60`.
+   Skapa sedan `release/Wreckopolis.zip` med exe:n — användaren vill ha en zip vid VARJE release.
 6. Rensa testinställningar så första starten blir ren: ta bort `%APPDATA%\wreckopolis\settings.json` (och `%APPDATA%\Wreckopolis\instance-*`). Just nu ligger testvärden där (bil, namn m.m.).
 7. Städa worktrees. VARNING: kör `cmd /c rmdir C:\Git\wreck-wt\p-X\node_modules` FÖRST, sedan `git worktree remove`. Annars raderas huvudprojektets `node_modules` via junction (hände i natt).
 
@@ -31,7 +32,7 @@ Testflaggor står överst i `src/game/debug.js`. Bygg med `node build.mjs`, kör
 En inställning (Options) som slår på fotgängare och hundar som rör sig på banorna och går över vägen.
 - De ska gå sönder stegvis när man kör på dem: första träffen bryter armar/ben (slappa, felvinklade lemmar), nästa träff kan slita loss en lem.
 - Däcken ska lämna blodspår efter att man kört över dem.
-- Av som standard? Inte bestämt; fråga användaren. `settings.gore` finns redan (styr blodstänk på ragdolls).
+- PÅ som standard (beslutat av användaren 08:25). `settings.gore` finns redan (styr blodstänk på ragdolls).
 Byggstenar som redan finns:
 - `src/ragdoll/Ragdoll.js` + `character.js`: 11 kroppar med leder; `rd.joints` kan tas bort för att lossa lemmar. Klarar ~10 samtidiga, så använd billiga sprite/kinematiska gångare tills de träffas och byt då till ragdoll (pool).
 - `polish/art` har redan fotgängar-sprites som springer undan (ambient life); de kan bli gångarnas "levande" läge.
@@ -44,4 +45,4 @@ Byggstenar som redan finns:
 
 ## Övrigt
 - Användarens krav finns i `docs/ARCHITECTURE.md` under "USER HARD REQUIREMENTS" (ljust, tryckvågor, aldrig fastna i multiplayer).
-- `release/Wreckopolis.zip` och `.7z` (08:13–08:17) är inte skapade av mig.
+- `release/Wreckopolis.zip` och `.7z` (08:13–08:17) skapades av användaren från den gamla exe:n.
