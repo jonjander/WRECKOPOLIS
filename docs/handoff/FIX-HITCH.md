@@ -70,7 +70,37 @@ What was checked and is **not** a problem:
 - **Bloom/post resize.** It does not happen at runtime.
 
 ## Before / after
-FILLED BELOW
+**Crash scenario.** Downtown, 8 cars, high quality, 1600x900, 40 s of `--crashTest`, about 58 explosions per run. Runs
+were interleaved base/new (`scratch/ab.sh`):
+- **base** = the pre-fix Audio.js and props.js, run with `--noPrewarm --noPhysWarm`, plus the same profiler.
+- **new** = this branch.
+
+Frame gap = real frame time, measured after the countdown.
+
+| run | p50 | p95 | p99 | max | frames > 33 ms | > 50 ms | programs compiled mid-race |
+|---|---|---|---|---|---|---|---|
+| base 1 *(PC saturated)* | 28.3 | 55.0 | 85.3 | 2382 | 422 | 106 | 5 |
+| new 1 | 16.7 | 24.0 | 31.7 | 47.7 | 14 | 0 | 0 |
+| base 2 | 17.5 | 31.9 | 45.0 | 233 | 82 | 13 | 4 |
+| new 2 | 16.7 | 19.6 | 30.1 | 39.8 | 13 | 0 | 0 |
+| base 3 | 17.5 | 29.5 | 38.3 | 127 | 49 | 4 | 2 |
+| new 3 | 16.7 | 21.4 | 28.6 | 45.9 | 6 | 0 | 0 |
+| **median base → new** | 17.5 → 16.7 | 31.9 → 21.4 | **45.0 → 30.1** | **233 → 45.9** | **82 → 13** | **13 → 0** | **4 → 0** |
+
+Worst single frame per handler, base → new (same runs):
+- `props.break`: 68.8 / 30.7 / 15.3 → 11.2 / 5.4 / 7.2 ms.
+- `ev:explosion`: 41.2 / 18.7 / 12.3 → 9.6 / 3.8 / 4.8 ms.
+
+On a quiet moment of the PC (single run, `scratch/pw2.txt`, same scenario), the new build ran at **p99 17.1 ms, max
+20.5 ms, 0 frames > 25 ms**.
+
+**Event start:**
+- base: the first frame after the loading screen takes **1.1–2.4 s** (31 programs, 130–180 ms of Rapier for the first 5
+  steps).
+- new: the loading screen takes about 1 s longer (compile about 0.7 s, physics settle about 0.3 s). The first frame
+  after it costs about 40 ms and the countdown runs with 11 ms of Rapier for 5 steps.
+
+MAXSTEPS_PLACEHOLDER
 
 ## What changed (files)
 In scope:
