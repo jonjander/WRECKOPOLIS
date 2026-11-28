@@ -45,7 +45,13 @@ Tone: 90s arcade cartoon gore (big red blobs, cartoon stars, flying heads, goofy
   joint, the part keeps simulating as its own body with an upper limb taking its forearm along), preferring broken limbs.
   Heads go on the 3rd hit or randomly on hard ones. Each tear spurts blood from the limb end and from the stump for ~2 s.
 - Dogs: yelp, floppy, legs/tail/head detach on hard hits.
-- **BLOOD MODE off**: walkers still get bowled over as intact ragdolls (dust + cartoon stars), no crossings, no breaking.
+- **BLOOD MODE off**: walkers still get bowled over as intact ragdolls (dust + cartoon stars, no blood even on their
+  ragdoll impacts: `rd.noBlood` is honoured by FX), no crossings, no breaking. Once they come to rest they get back up
+  (cartoon stars), and stagger off as walkers again instead of leaving corpses.
+- **Explosions** (USER HARD REQUIREMENT: shockwaves throw ragdolls): walkers within 0.8 x radius become flying ragdolls
+  (radial push with sqrt falloff + up kick, max 5 per blast), live ragdolls get thrown again (and may lose a limb near
+  the centre), everyone within 2.2 x radius panics. Tricks `HUMAN CANNONBALL` / `FLYING FIDO` for the car credited with
+  the blast.
 - `settings.gore` off (blood mode on): breaking/detaching still happens, but `fx.blood*` shows dust/stars, no tread marks/pools.
 - Resting (>1.2 s still) or old (>14 s) or far ragdolls are frozen into static corpse meshes (the ragdoll's own meshes are
   re-parented: zero new GPU resources), capped (16 high), hidden beyond 140 m, sink into the road after 80 s. Cars driving

@@ -201,7 +201,7 @@ export class BloodSystem {
     crowd.kill(w);
     if (!rd) return;
     while (this.rags.length >= this.Q.rags) this._freeze(this._oldestRag());
-    const rag = { rd, kind: dog ? 'dog' : 'person', hits: 1, born: this.time, lastCar: car, lastHitT: this.time, spotT: 0, t0: performance.now() };
+    const rag = { rd, kind: dog ? 'dog' : 'person', type: w.type, hits: 1, born: this.time, lastCar: car, lastHitT: this.time, spotT: 0, t0: performance.now() };
     this.rags.push(rag);
     this.stats.hits++; if (dog) this.stats.dogs++;
     // ---- break bones / rip limbs (BLOOD MODE only; otherwise they just get bowled over)
@@ -301,7 +301,7 @@ export class BloodSystem {
     if (!this.gore) rd.noBlood = true;
     for (const pp of rd.parts) if (!/^(pelvis|torso|head)$/.test(pp.name)) pp.mesh.castShadow = false;
     while (this.rags.length >= this.Q.rags) this._freeze(this._oldestRag());
-    const rag = { rd, kind: dog ? 'dog' : 'person', hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 };
+    const rag = { rd, kind: dog ? 'dog' : 'person', type: w.type, hits: 1, born: this.time, lastCar: null, lastHitT: this.time, spotT: 0 };
     this.rags.push(rag);
     this.stats.hits++; if (dog) this.stats.dogs++;
     if (this.gore) {
@@ -467,6 +467,25 @@ export class BloodSystem {
     this.rags.splice(i, 1);
     for (const s of this.spurts) if (s.active && s.rag === rag) { s.active = false; s.rag = null; s.body = null; }
     const rd = rag.rd;
+    // BLOOD MODE off: bowled-over (intact) pedestrians shake it off, get back up and stagger away
+    if (rd.noBlood && !rd.detached && rag.type !== undefined && this.crowd && this.crowd.count < this.crowd.max && !rd.disposed) {
+      try {
+        const t = rd.torso.translation();
+        const c = this.crowd, w = c._alloc();
+        if (w) {
+          w.kind = rag.kind; w.type = rag.type; w.mode = 0; w.free = true; w.idle = false;
+          w.x = t.x; w.z = t.z; w.y = t.y; w.ref = this.track.path.getClosest(_p.set(t.x, t.y, t.z)).t * c.n | 0;
+          c._ground(w);
+          w.yaw = Math.random() * Math.PI * 2; w.runX = Math.sin(w.yaw); w.runZ = Math.cos(w.yaw);
+          w.speed = 1.1; w.sdir = Math.random() < 0.5 ? 1 : -1; w.latTarget = Math.sign(w.lat || 1) * (c.hw + Math.min(c.sw * 0.5, 2.2));
+          w.alert = 0.6; w.seed = (Math.random() * 1e6) | 0; w.phase = 0;
+          w.state = 4; w.stateT = 0.5; w.pitch = 1.5; // S_DOWN -> S_GETUP -> run off
+          try { this.ctx.fx._stars?.(_p.set(t.x, t.y + 0.6, t.z), 4); } catch {}
+          try { rd.dispose(); } catch {}
+          return;
+        }
+      } catch (e) { console.error('[blood] getup', e); }
+    }
     try {
       rd.update(0);
       const t = rd.torso.translation();
