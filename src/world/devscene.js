@@ -76,7 +76,11 @@ export async function run(ctx, args) {
     if (track) {
       const P = track.path;
       const named = view.startsWith('look:') ? track.group.getObjectByName(view.slice(5)) : null;
-      if (named) {
+      if (view === 'boom' && target) {
+        // frame the detonation target from ~22 m, slightly above, slow drift
+        const a = 0.6 + time * 0.05;
+        camera.position.set(target.x + Math.cos(a) * 22, target.y + 7, target.z + Math.sin(a) * 22); camera.lookAt(target.x, target.y + 1.5, target.z);
+      } else if (named) {
         const c = named.position; const a = time * 0.2;
         camera.position.set(c.x + Math.cos(a) * 55, c.y + 6, c.z + Math.sin(a) * 55); camera.lookAt(c.x, c.y, c.z);
       } else       if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {

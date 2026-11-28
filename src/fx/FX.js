@@ -941,7 +941,11 @@ export class FX {
         }
       }
     }
-    const target = car && car.nitroActive && !car.wrecked ? 1 : 0;
+    // screen-space nitro FX only make sense from a camera riding with the car (chase/hood); fade them out for
+    // spectator / director / TV cameras that look at the car from afar (they read as a blurry, smeared frame)
+    let camK = 1;
+    if (car && this.camera) { const d = car.position.distanceTo(this.camera.position); camK = d < 14 ? 1 : d > 24 ? 0 : 1 - (d - 14) / 10; }
+    const target = car && car.nitroActive && !car.wrecked ? camK : 0;
     this._boost += (target - this._boost) * Math.min(1, dt * (target > this._boost ? 6 : 3));
     this._dmgFlash = Math.max(0, this._dmgFlash - dt * 2.2);
     let pulse = 0;
