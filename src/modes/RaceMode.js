@@ -265,7 +265,8 @@ export class RaceMode extends Mode {
       let o = pool[i]; if (!o) { o = {}; pool[i] = o; }
       const pr = this.progress.get(car.id);
       const p = players[car.playerId];
-      o.id = car.id; o.name = car.name; o.position = i + 1; o.gap = this.gapOf(car, leader);
+      o.id = car.id; o.name = car.name; o.position = i + 1;
+      o.gap = Math.max(this.gapOf(car, leader), i > 0 ? pool[i - 1].gap : 0); // monotonic down the order
       o.finished = pr.finished; o.wrecked = !!car.wrecked; o.isLocal = car === this.localCar;
       o.isAI = !!(p && p.isAI); o.disconnected = !!(p && p.connected === false); o.color = car.color;
       o.lap = Math.min(this.laps, pr.lap + 1); o.time = pr.finishTime;

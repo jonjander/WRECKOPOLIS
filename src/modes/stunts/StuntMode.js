@@ -294,7 +294,7 @@ export class StuntMode extends Mode {
     const pole = new THREE.Mesh(this._flagGeo, this._poleMat); pole.castShadow = true; grp.add(pole);
     const cloth = new THREE.Mesh(this._clothGeo, fm); cloth.castShadow = true; grp.add(cloth);
     const unit = this.stunt.unit === 'm' ? ' M' : '';
-    const label = makeLabelSprite([String(name).slice(0, 14).toUpperCase(), `${fmtScore(score, this.stunt.unit)}${unit}`], { color, scale: isLocal ? 6 : 4.5 });
+    const label = makeLabelSprite([String(name).slice(0, 14).toUpperCase(), `${fmtScore(score, this.stunt.unit)}${unit}`], isLocal ? { color, scale: 6 } : { color, scale: 4.5, width: 320, height: 100 });
     label.sprite.position.set(0, 7.2, 0);
     grp.add(label.sprite);
     this.ctx.scene.add(grp);
@@ -310,7 +310,10 @@ export class StuntMode extends Mode {
     if (row.scores.length < ATTEMPTS + 2) row.scores.push(sc);
     row.best = row.best === null ? sc : Math.max(row.best, sc);
     if (Array.isArray(d.landing)) this._addMarker(row.name, row.color, sc, +d.landing[0] || 0, +d.landing[1] || 0, false);
-    if (this.localCar && this.phase !== 'flight') this.flashSmall(`${row.name}: ${fmtScore(sc, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
+    if (this.localCar && this.phase !== 'flight' && this.time - (this._lastFeedAt ?? -9) > 2) {
+      this._lastFeedAt = this.time;
+      this.flashSmall(`${row.name}: ${fmtScore(sc, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
+    }
   }
 
   _revealAI(all = false) {
@@ -339,6 +342,9 @@ export class StuntMode extends Mode {
   }
 
   getRespawnTransform() { return { position: this.startPos, quaternion: this.startQuat }; }
+  // the stunt flow owns the car: no automatic wreck/eject respawns (the car is reset + repaired every attempt)
+  onCarWrecked(car) { this._cs(car).wrecks++; }
+  onDriverEjected(car, ragdoll) {}
   _checkAutoRespawn(car, cs, dt) { if (this.phase === 'runup') super._checkAutoRespawn(car, cs, dt); }
 
   // ------------------------------------------------------------------ loop
@@ -432,7 +438,10 @@ export class StuntMode extends Mode {
     super.update(dt, alpha);
     const inp = this.ctx.input;
     const en = this.inputEnabled;
-    if (this.phase === 'runup' && en && inp.pressed?.('eject')) this._ejectReq = true;
+    if (this.phase === 'runup' && en && inp.pressed?.('eject') && this.started) {
+      this._ejectReq = true;
+      if (this.localCar && this.frameOf(this.localCar.position).s <= -90) this.flashSmall('TOO EARLY! Get closer to the ramp');
+    }
     if (this.phase === 'aim') {
       const realT = (performance.now() - this._aimStartReal) / 1000;
       const realDt = Math.min(0.1, dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1));
@@ -471,7 +480,9 @@ export class StuntMode extends Mode {
   }
 
   _ranked() {
-    const rows = [...this.leader.values()];
+    const rows = this._rankRows || (this._rankRows = []);
+    rows.length = 0;
+    for (const r of this.leader.values()) rows.push(r);
     rows.sort((a, b) => (b.best ?? -1) - (a.best ?? -1));
     return rows;
   }

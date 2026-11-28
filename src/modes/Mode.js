@@ -30,6 +30,8 @@ import { AIDriver } from '../ai/AIDriver.js';
 import { makeRng } from '../core/rng.js';
 import { G, groups } from '../physics/physics.js';
 import { makeChaseCam } from './cams.js';
+import { args } from '../core/env.js';
+import { Ragdoll } from '../ragdoll/Ragdoll.js';
 
 // Ghosted cars keep colliding with the world but not with other cars.
 const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER);
@@ -177,6 +179,11 @@ export class Mode {
     const car = this.localCar; if (!car || !car.isLocal) return;
     if (this.ais.has(car.id)) { this._resetRequested = false; return; } // autodrive / post-finish autopilot
     const inp = this.ctx.input.getDriveInput(dt);
+    const cs0 = this._cs(car);
+    if (cs0.ejectRespawnAt || car.driverEjected) { // nobody at the wheel
+      car.controls.throttle = 0; car.controls.brake = 0.3; car.controls.steer = 0; car.controls.nitro = false; car.controls.handbrake = false;
+      this._resetRequested = false; return;
+    }
     const en = this.inputEnabled;
     const go = this.started && en;
     car.controls.throttle = go ? inp.throttle : 0;
@@ -214,6 +221,7 @@ export class Mode {
       car.reset(r.position, r.quaternion, { repair: repair || wasWrecked });
     } catch (e) { console.error('[mode] respawn', e); }
     cs.wasWrecked = !!car.wrecked;
+    if (car === this.localCar || !this.isAttract) console.log(`[mode] respawn ${car.name}${wasWrecked ? ' (repaired)' : ''}`);
     car.controls.throttle = 0; car.controls.nitro = false;
     this.setGhost(car, GHOST_TIME);
     const ai = this.ais.get(car.id); if (ai) { ai.wantsReset = false; ai._stuck = 0; ai._t = null; ai.onRespawn?.(); }
@@ -224,7 +232,9 @@ export class Mode {
     if (car === this.localCar && this._followOverride) this._clearFollow();
   }
 
-  onCarRespawned(car) {}
+  onCarRespawned(car) {
+    if (this._testRag && car === this.localCar) { try { this._testRag.dispose(); } catch {} this._testRag = null; }
+  }
 
   /** Temporarily disable car-car collisions for this car (respawn protection). */
   setGhost(car, seconds) {
@@ -355,7 +365,7 @@ export class Mode {
       const car = this.cars.get(id);
       if (!car || !car.isLocal) continue;
       const cs = this._cs(car);
-      if (!this.started || cs.out || car.wrecked) { car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; car.controls.nitro = false; continue; }
+      if (!this.started || cs.out || car.wrecked || cs.ejectRespawnAt || car.driverEjected) { car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; car.controls.nitro = false; continue; }
       try { ai.fixedUpdate(dt, world); } catch (e) { console.error('[mode] ai', e && e.stack || e); }
     }
     for (const car of this.cars.values()) {
@@ -417,6 +427,34 @@ export class Mode {
       }
     }
     try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
+    this._debugHooks(dt);
+  }
+
+  /** Automated-test hooks: --hudDump=<sec> logs getHudState() once; --modeTest=wreck|eject forces a crash at 6 s. */
+  _debugHooks(dt) {
+    const a = args();
+    if (this._testRag) { try { this._testRag.fixedUpdate?.(dt); this._testRag.update?.(dt); } catch {} }
+    if (a.hudDump && !this._hudDumped && this.started && this.elapsed > parseFloat(a.hudDump)) {
+      this._hudDumped = true;
+      try {
+        console.log('[mode] hud ' + JSON.stringify(this.getHudState(), (k, v) => (Array.isArray(v) && v.length > 6 ? [...v.slice(0, 3), `...(${v.length})`] : (typeof v === 'number' ? Math.round(v * 100) / 100 : v))));
+      } catch (e) { console.error('[mode] hud dump failed', e); }
+    }
+    const car = this.localCar;
+    if (a.modeTest && car && car.isLocal && this.started && !this._testDone && this.elapsed > 6) {
+      this._testDone = true;
+      if (a.modeTest === 'wreck') { console.log('[mode] test: wrecking local car'); car.applyDamage?.(5); }
+      else if (a.modeTest === 'eject') {
+        console.log('[mode] test: ejecting local driver');
+        const vel = car.velocity.clone().add({ x: 0, y: 8, z: 0 });
+        let rag = null; try { rag = car.ejectDriver?.(vel) || null; } catch {}
+        if (!rag) {
+          rag = new Ragdoll(this.ctx, { position: car.position.clone().add({ x: 0, y: 2.2, z: 0 }), velocity: vel, shirtColor: car.color });
+          this._testRag = rag;
+          bus.emit('driver:ejected', { car, ragdoll: rag, velocity: vel });
+        }
+      }
+    }
   }
 
   /** Seconds left in countdown (or 0). */
@@ -502,6 +540,7 @@ export class Mode {
     this._disposed = true;
     try { if (this.ctx.game?.loop) this.ctx.game.loop.timeScale = 1; this.ctx.audio?.setSlowmo?.(0); } catch {}
     this._clearFollow();
+    if (this._testRag) { try { this._testRag.dispose(); } catch {} this._testRag = null; }
     this.subs.dispose();
     try { this._offRespawnEvt?.(); this._offScoreEvt?.(); } catch {}
     try { this.scoring?.dispose(); } catch (e) { console.error(e); }
