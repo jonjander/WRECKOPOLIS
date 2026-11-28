@@ -57,8 +57,8 @@ function createLongJump(mode) {
     },
     liveLabel(R) { const d = Math.max(0, mode.frameOf(R.touchdown || R.pos).s); return R.touchdown ? `LANDED ${d.toFixed(1)} M` : `${d.toFixed(1)} M`; },
     aiAttempt(rng, skill) {
-      // (FIX-STUNTS2: infinite nitro = every launch at top speed; a late release near the lip lands ~150-180 m)
-      const d = clamp(92 + skill * 62 + rng.gauss() * 12, 30, 172);
+      // (FIX-STUNTS2: infinite nitro = every launch near top speed; a good late release + forward lean lands ~145-160 m)
+      const d = clamp(88 + skill * 58 + rng.gauss() * 12, 30, 165);
       return { score: Math.round(d * 10) / 10, s: d, lat: rng.gauss() * 8 };
     },
     update() {},

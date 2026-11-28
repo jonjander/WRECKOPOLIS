@@ -104,7 +104,8 @@ export class Hud {
       <text class="sub" x="56" y="78" text-anchor="middle" font-family="Bungee" font-size="11" fill="#5dff3a" stroke="#15121f" stroke-width="3" paint-order="stroke"></text></svg>`;
     this.aimArc = this.aim.querySelector('.arc'); this.aimZone = this.aim.querySelector('.zone'); this.aimNdl = this.aim.querySelector('.ndl'); this.aimDeg = this.aim.querySelector('.deg');
     this.aimCap = this.aim.querySelector('.cap'); this.aimSub = this.aim.querySelector('.sub');
-    this.stPrompt.style.maxWidth = '94vw'; this.stPrompt.style.textAlign = 'center'; this.stPrompt.style.bottom = '10%'; // keep the car in view
+    // eject prompt: wraps inside 80vw (never runs off-screen at 1280x720), sits low so the car stays in view
+    Object.assign(this.stPrompt.style, { maxWidth: '80vw', width: 'max-content', whiteSpace: 'normal', textAlign: 'center', lineHeight: '1.05', bottom: '10%' });
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
     this.specChip = this.spec.querySelector('.chip'); this.specNm = this.spec.querySelector('.nm');
@@ -627,8 +628,8 @@ export class Hud {
     let prompt = '', sub = '', hot = false;
     if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = 'SLOW-MO AIM · RELEASE TO LAUNCH'; hot = true; }
     else if (s.phase === 'runup' && s.holdingEarly) { prompt = `KEEP HOLDING ${key}…`; sub = `EJECT ZONE IN ${Math.max(0, Math.round((s.distanceToRamp || 0) - (s.ejectZone || 90)))} M`; }
-    else if (s.phase === 'runup' && hs.started) { prompt = 'NITRO IS ON · FLOOR IT!'; sub = `NEAR THE RAMP: HOLD ${key} TO AIM, RELEASE TO LAUNCH`; }
-    else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP · RELEASE TO LAUNCH`; sub = s.hint ? String(s.hint) : ''; }
+    else if (s.phase === 'runup' && hs.started) { prompt = 'NITRO IS ON · FLOOR IT!'; sub = `NEAR THE RAMP: HOLD ${key} = AIM · RELEASE = LAUNCH`; }
+    else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP`; sub = `RELEASE = LAUNCH${s.hint ? ' · ' + String(s.hint) : ''}`; }
     else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : 'AT THE ANGLE ON THE METER'; hot = true; }
     else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = s.aimAutoLeft !== null && s.aimAutoLeft !== undefined ? `AUTO-LAUNCH IN ${s.aimAutoLeft.toFixed(1)}s` : 'AT THE ANGLE ON THE METER'; hot = true; }
     toggleCls(this.stPrompt, 'wk-hide', !prompt);

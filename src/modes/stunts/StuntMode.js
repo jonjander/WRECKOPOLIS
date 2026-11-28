@@ -174,7 +174,7 @@ export class StuntMode extends Mode {
     this._autoHoldAt = 25 + Math.random() * 55;
     this._autoErr = (Math.random() - 0.5) * (Math.random() < 0.3 ? 5 : 2.5);
     this._autoToLip = Math.random() < 0.15;
-    this._autoRelD = 3 + Math.random() * 32; // only lets go (on a meter crossing) once this close to the lip
+    this._autoRelD = 8 + Math.random() * 30; // only lets go (on a meter crossing) once this close to the lip
 
     this._autoTgt = null;
     this._disposeRagdoll();
@@ -284,6 +284,7 @@ export class StuntMode extends Mode {
       bus.emit('driver:ejected', { car, ragdoll: rag, velocity: vel, stunt: true });
     }
     this.ragdoll = rag;
+    this._spinRagdoll(rag);
     // through the windshield! glass, crunch, shake
     try {
       _v2.copy(car.position).addScaledVector(car.forward, 1.2); _v2.y += 1.2;
@@ -327,6 +328,27 @@ export class StuntMode extends Mode {
     if (this._perfect) this.flash('PERFECT TIMING!', '+SPEED BONUS', 'good', 1100);
     try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); this.ctx.audio.play('whoosh', { volume: 0.8 }); } catch {}
     console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} (hud showed ${(this._hudShownAngle ?? NaN).toFixed(1)}) how=${how} perfect=${this._perfect} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) lipD=${(-this.frameOf(car.position).s).toFixed(1)} aimReal=${this._aimRealT.toFixed(2)}s fallbackRagdoll=${this.ragOwned}`);
+  }
+
+  /** A slow, loose somersault (0.5-1.1 rad/s, mostly head-over-heels, a little roll) so the calmer ragdoll tumbles through
+   *  the air instead of floating stiffly. Adds w x r about the centre of mass to every body: total momentum (and so the
+   *  ballistic arc / flight carrier) is unchanged, and the impact detector sees no net impulse. */
+  _spinRagdoll(rag) {
+    try {
+      if (!rag || !Array.isArray(rag.parts) || typeof rag.comInto !== 'function') return;
+      const C = rag.comInto(new THREE.Vector3());
+      const mag = (0.5 + Math.random() * 0.6) * (Math.random() < 0.75 ? 1 : -1);
+      const R = this.L.right, D = this.runDir, roll = (Math.random() - 0.5) * 0.5;
+      const wx = R.x * mag + D.x * roll, wy = (Math.random() - 0.5) * 0.3, wz = R.z * mag + D.z * roll;
+      for (const p of rag.parts) {
+        const t = p.body.translation(), v = p.body.linvel();
+        const rx = t.x - C.x, ry = t.y - C.y, rz = t.z - C.z;
+        const dvx = wy * rz - wz * ry, dvy = wz * rx - wx * rz, dvz = wx * ry - wy * rx;
+        p.body.setAngvel({ x: wx, y: wy, z: wz }, true);
+        p.body.setLinvel({ x: v.x + dvx, y: v.y + dvy, z: v.z + dvz }, true);
+        if (p.pv) { p.pv[0] += dvx; p.pv[1] += dvy; p.pv[2] += dvz; }
+      }
+    } catch (e) { console.error('[stunt] spin', e); }
   }
 
   /** Low launch angle (deg) that passes through (s1, y1) from (s0, y0) at speed v, or null. */
