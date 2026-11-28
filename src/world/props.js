@@ -337,8 +337,9 @@ export class PropSystem {
         }
         this._activate(p);
         const m = p.body.mass();
-        const k = F * fall * m;
-        p.body.applyImpulse({ x: dx / d * k, y: (Math.max(0, dy / d) * 0.5 + 0.75) * k, z: dz / d * k }, true);
+        // spectacle: sqrt falloff keeps mid-range props flying, strong upward kick so the blast reads as a dome of junk
+        const k = F * 1.35 * Math.sqrt(fall) * m;
+        p.body.applyImpulse({ x: dx / d * k, y: (Math.max(0, dy / d) * 0.5 + 1.0) * k, z: dz / d * k }, true);
         p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * k * 0.3, y: (Math.random() - 0.5) * k * 0.2, z: (Math.random() - 0.5) * k * 0.3 }, true);
       }
       this.ctx.debris?.blast(c, R * 1.2, F);

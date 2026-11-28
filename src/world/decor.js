@@ -413,6 +413,29 @@ function placeCornerClusters(ctx) {
       const a = k * 2.4, r = 0.7 + (k % 3) * 0.75;
       propAt(track, kinds[k], base.x + Math.cos(a) * r, base.z + Math.sin(a) * r, rng.next() * 6);
     }
+    // corner-exit JUNK WALL on the outer edge: stacked crates / pallets / barrels / boxes right where a wide line goes,
+    // so every corner invites you to plow through something (two staggered rows, some stacked two high)
+    {
+      const theme = track.def?.theme;
+      const junk = theme === 'beach' ? ['crate', 'ball', 'barrel_y', 'crate', 'stand', 'trash', 'ball']
+        : theme === 'suburb' ? ['crate', 'hay', 'trash', 'crate', 'mailbox', 'gnome', 'pallets']
+        : theme === 'industrial' ? ['crate', 'pallets', 'barrel', 'barrel_g', 'crate', 'pallets', 'barrel']
+        : ['crate', 'trash', 'newsbox', 'crate', 'pallets', 'barrel', 'cart'];
+      for (let k = 10; k <= 30; k += 2) {
+        const j = (i + k + n) % n;
+        const f = sideFrame(track, j, outer, hw + 0.9);
+        const kind = junk[(k / 2 + (rng.next() * 3 | 0)) % junk.length];
+        propAt(track, kind, f.x, f.z, f.yaw + rng.range(-0.4, 0.4));
+        if (rng.chance(0.55)) { const g = sideFrame(track, j, outer, hw + 2.1); propAt(track, rng.chance(0.25) ? 'boom' : junk[(k + 3) % junk.length], g.x, g.z, rng.next() * 6); }
+      }
+      // every other corner: a proper red-barrel pyramid for chain reactions
+      if (apex.indexOf(i) % 2 === 0) {
+        const pb = sideFrame(track, (i + 18) % n, outer, hw + 3.4);
+        const tx = -pb.fz, tz = pb.fx; // along the road
+        for (let a = -2; a <= 2; a++) propAt(track, a === 0 ? 'propane' : 'boom', pb.x + tx * a * 0.95, pb.z + tz * a * 0.95, rng.next() * 6);
+        for (let a = -1; a <= 1; a++) propAt(track, 'boom', pb.x + tx * (a * 0.95 + 0.45) - pb.fx * 0.95, pb.z + tz * (a * 0.95 + 0.45) - pb.fz * 0.95, rng.next() * 6);
+      }
+    }
     // cones lining the inner apex on the road edge
     const inner = -outer;
     for (let k = -10; k <= 10; k += 2) {

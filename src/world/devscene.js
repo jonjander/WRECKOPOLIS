@@ -16,6 +16,37 @@ export async function run(ctx, args) {
     const { runTextureViewer } = await import('./texviewer.js');
     return runTextureViewer(ctx, args);
   }
+  if (args.eventLoop) {
+    // full-event leak test: chain real quickRace loads (cars, AI, FX, props, life ...) and log GPU memory / heap / bodies
+    // between them.  --eventLoop=6 --eventSecs=10   (exit with --exitAfter or after the loop)
+    const seq = [['race', 'downtown'], ['race', 'suburbs'], ['race', 'docks'], ['derby', 'scrapbowl'], ['race', 'boardwalk'], ['race', 'downtown'], ['race', 'docks'], ['derby', 'scrapbowl']];
+    const N = parseInt(args.eventLoop, 10) || 6, secs = parseFloat(args.eventSecs || 10);
+    // track GPU-uploaded geometries (three registers a 'dispose' listener on first upload) to find survivors
+    const live = new Map(); let evIdx = -1;
+    const origAdd = THREE.EventDispatcher.prototype.addEventListener;
+    THREE.BufferGeometry.prototype.addEventListener = function (type, fn) {
+      if (type === 'dispose' && fn && fn.name === 'onGeometryDispose' && !live.has(this)) {
+        live.set(this, { ev: evIdx, sig: (this.name || '') + '[' + Object.keys(this.attributes).join(',') + ']v' + (this.attributes.position?.count ?? 0) + (this.isInstancedBufferGeometry ? 'I' : ''), stack: (new Error().stack || '').split(String.fromCharCode(10)).slice(3, 9).map((s) => s.trim().replace(/\(.*[\\/]/, '(')).join(' < ') });
+        origAdd.call(this, 'dispose', () => live.delete(this));
+      }
+      return origAdd.call(this, type, fn);
+    };
+    const dump = (tag) => {
+      const hist = new Map();
+      for (const [, v] of live) { if (v.ev < 0) continue; const k = v.sig + ' @ ' + v.stack.slice(0, 260); hist.set(k, (hist.get(k) || 0) + 1); }
+      const top = [...hist.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+      console.log('[eventloop] survivors ' + tag + ': ' + [...live.values()].filter((v) => v.ev >= 0).length);
+      for (const [k, n] of top) console.log('[eventloop]   ' + n + 'x ' + k);
+    };
+    const g = ctx.game, glr = ctx.renderer.renderer || ctx.renderer;
+    const log = (tag) => { const m = glr.info.memory; console.log(`[eventloop] ${tag}: geometries=${m.geometries} textures=${m.textures} programs=${glr.info.programs?.length ?? '?'} bodies=${g.ctx?.physics?.world?.bodies?.len?.() ?? '-'} heap=${(performance.memory.usedJSHeapSize / 1048576).toFixed(0)}MB`); };
+    for (let k = 0; k < N; k++) {
+      setTimeout(() => { log('live ' + k); g.unloadEvent?.(); }, 500 + k * secs * 1000 - 1200);
+      setTimeout(() => { log('idle before ' + k); if (k >= 3) dump('idle ' + k); evIdx = k; const [kind, trackId] = seq[k % seq.length]; g.quickRace({ kind, trackId, aiCount: 19, laps: 3, name: 'loop ' + k }); }, 500 + k * secs * 1000);
+    }
+    setTimeout(() => { log('end'); g.unloadEvent?.(); setTimeout(() => { log('after unload'); }, 1500); }, 500 + N * secs * 1000);
+    return { def: { kind: 'dev' }, cars: new Map(), ais: new Map(), localCar: null, localFinished: false, fixedUpdate() {}, postPhysics() {}, update() {}, isOver() { return false; }, getHudState() { return { kind: 'dev' }; }, dispose() {} };
+  }
   if (args.reload) {
     // leak test: build + render + dispose every track N times, log GPU memory + physics bodies
     const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk'];
@@ -76,7 +107,11 @@ export async function run(ctx, args) {
     if (track) {
       const P = track.path;
       const named = view.startsWith('look:') ? track.group.getObjectByName(view.slice(5)) : null;
-      if (named) {
+      if (view === 'boom' && target) {
+        // frame the detonation target from ~22 m, slightly above, slow drift
+        const a = 0.6 + time * 0.05;
+        camera.position.set(target.x + Math.cos(a) * 22, target.y + 7, target.z + Math.sin(a) * 22); camera.lookAt(target.x, target.y + 1.5, target.z);
+      } else if (named) {
         const c = named.position; const a = time * 0.2;
         camera.position.set(c.x + Math.cos(a) * 55, c.y + 6, c.z + Math.sin(a) * 55); camera.lookAt(c.x, c.y, c.z);
       } else       if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {

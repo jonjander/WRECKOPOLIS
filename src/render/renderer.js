@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { createPostPipeline } from '../fx/post.js';
 import { settings } from '../core/settings.js';
 import { args } from '../core/env.js';
+import { scanSceneForNaN, probePixels } from './nanprobe.js';
 
 export class Renderer {
   constructor(canvas) {
@@ -72,6 +73,12 @@ export class Renderer {
 
   render(dt) {
     this.renderer.info.reset();
+    if (this._nanDebug === undefined) this._nanDebug = !!args().nanDebug;
+    if (this._nanDebug) {
+      this._nanFrame = (this._nanFrame || 0) + 1;
+      if (this._nanFrame % 90 === 0) { try { scanSceneForNaN(this.scene); } catch (e) { console.error('[nanprobe] failed', e); } }
+      if (this._nanFrame % 20 === 0) { try { probePixels(this.renderer, this.scene, this.camera); } catch (e) { console.error('[pixelprobe] failed', e); } }
+    }
     if (this.post) this.post.render(dt);
     else this.renderer.render(this.scene, this.camera);
   }
