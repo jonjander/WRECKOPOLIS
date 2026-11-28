@@ -144,11 +144,12 @@ export class StuntMode extends Mode {
       try { car.restoreDriver?.(); } catch {}
       car.model?.setDriverVisible?.(true);
       car.reset(this.startPos, this.startQuat, { repair: true });
+      car.position.copy(this.startPos); car.quaternion.copy(this.startQuat); car.velocity.set(0, 0, 0); // visual state lags one frame otherwise
       car.controls.throttle = 0; car.controls.brake = 0; car.controls.nitro = false;
       car.nitro = Math.max(car.nitro ?? 0, 0.6);
       this.ctx.cameraRig.setOverride(null);
       this.ctx.cameraRig.setTarget(car);
-      if (!first) this.flash(`ATTEMPT ${this.attempt}/${ATTEMPTS}`, this.stunt.hint, 'big', 1600);
+      if (!first) { this.flash(`ATTEMPT ${this.attempt}/${ATTEMPTS}`, this.stunt.hint, 'big', 1600); bus.emit('car:respawn', { car }); }
     }
     console.log(`[mode] stunt: attempt ${this.attempt} runup`);
   }
@@ -395,6 +396,7 @@ export class StuntMode extends Mode {
       const f = this.frameOf(car.position);
       const canEject = f.s > -90; // within ~90 m of the lip
       if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: 'Press E / RB to launch yourself', style: 'small', ms: 1500 }); }
+      if (this.attemptT < 0.5) this._ejectReq = false; // fresh attempt: ignore stale requests
       if (this._ejectReq && canEject) this._enterAim('button');
       else if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
       else if (this.attemptT > ATTEMPT_TIME) this._enterAim('time');
@@ -589,7 +591,7 @@ export class StuntMode extends Mode {
       }
       const localOk = !this.localCar || this.phase === 'done';
       if (all && localOk) { if (this._allAt === undefined) this._allAt = this.elapsed; } else this._allAt = undefined;
-      over = this._allAt !== undefined && this.elapsed - this._allAt > 2.5;
+      over = this._allAt !== undefined && this.elapsed - this._allAt > 4;
     }
     if (over && !this._finalized) { this._finalized = true; this._reportAI(); console.log('[mode] stunt: over'); }
     return over;

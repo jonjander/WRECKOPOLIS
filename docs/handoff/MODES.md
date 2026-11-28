@@ -22,7 +22,7 @@
 - Launch speed = clamp(22 + 0.4·carSpeed, 22, 42) m/s, direction = car's horizontal velocity rotated up by the aim angle.
 - Other players: `replicator.sendEvent('stunt:attempt', {playerId, name, color, attempt, score, landing:[x,z]})` → flags + live leaderboard on every peer.
 - CPU players: deterministic seeded attempts per `(def.seed, stuntId, playerId)` revealed over time (same on all peers). The peer that owns them (leader) reports their results (`detail.kind:'stunt'`) when the local player is done / at isOver.
-- `isOver()`: every connected human has a result in `session.state.results` (+2.5 s grace) or 190 s passed.
+- `isOver()`: every connected human has a result in `session.state.results` (+4 s grace so players see the final board) or 190 s passed.
 - Results: `{playerId, rank, score: best, dnf, detail:{kind:'stunt', stuntId, unit, attempts:[...]}}`. **Session should re-rank stunt results by `score` desc** (each peer computes rank from its own leaderboard at report time).
 
 ## getHudState() shape (exact names; fields may be omitted / null when not applicable)

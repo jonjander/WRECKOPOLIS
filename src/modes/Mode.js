@@ -219,6 +219,7 @@ export class Mode {
     try {
       if (car.driverEjected) car.restoreDriver?.();
       car.reset(r.position, r.quaternion, { repair: repair || wasWrecked });
+      car.position.copy(r.position); car.quaternion.copy(r.quaternion); car.velocity.set(0, 0, 0);
     } catch (e) { console.error('[mode] respawn', e); }
     cs.wasWrecked = !!car.wrecked;
     if (car === this.localCar || !this.isAttract) console.log(`[mode] respawn ${car.name}${wasWrecked ? ' (repaired)' : ''}`);
