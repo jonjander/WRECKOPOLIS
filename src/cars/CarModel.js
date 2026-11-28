@@ -622,7 +622,7 @@ export class CarModel {
           }
         } else {
           const g = new THREE.PlaneGeometry(L.w, L.h); g.translate(x, L.y, zF + 0.012); headGeos.push(prep(g));
-          const fr = chamferBox(L.w + 0.04, L.h + 0.04, 0.03, 0.01); fr.translate(x, L.y, zF + 0.002); trimF.push(prep(fr, { vc: S.grille.chrome ? [1, 1, 1] : [0.12, 0.12, 0.13] }));
+          const fr = new THREE.PlaneGeometry(L.w + 0.045, L.h + 0.045); fr.translate(x, L.y, zF + 0.006); trimF.push(prep(fr, { vc: S.grille.chrome ? [1, 1, 1] : [0.1, 0.1, 0.11] }));
           this.headlightOffsets.push(new THREE.Vector3(x, L.y, zF + 0.02));
         }
       }

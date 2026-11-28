@@ -4,6 +4,7 @@
 //   --car=<id>        focus one car (close-ups use it)          --demo=0   no damage demo (clean beauty shots)
 //   --wear=0.6        apply wear/grime to all cars               --lights=0 headlights off
 //   --color=<hex>     paint for the focused car                   --livery=<name> force a livery
+//   --night / --tod=sunset   time of day (night also turns on real headlight SpotLights on the focused car)
 //   --ragdolltest     runs the ragdoll test scene (src/ragdoll/devtest.js) instead of the showroom
 // run(ctx, args) is called with a fresh scene context ({scene, physics, fx, debris, audio, camera, cameraRig, renderer, input, net, session, replicator, game}).
 // Return a mode-like object: { def, cars?: Map, localCar?, ais?: Map, fixedUpdate(dt), postPhysics(dt), update(dt, alpha), getHudState?(), isOver(){return false}, localFinished:false, dispose() }
@@ -49,7 +50,7 @@ function skyEnvScene() {
 export async function run(ctx, args) {
   if (args.ragdolltest) return ragdollTest.run(ctx, args);
   const { scene, physics, camera } = ctx;
-  const env = createEnvironment(scene, { timeOfDay: 'day', renderer: ctx.renderer?.renderer });
+  const env = createEnvironment(scene, { timeOfDay: args.night ? 'night' : (typeof args.tod === 'string' ? args.tod : 'day'), renderer: ctx.renderer?.renderer });
   const own = [];
   const keep = (x) => { own.push(x); return x; };
 
@@ -114,6 +115,7 @@ export async function run(ctx, args) {
     entries.push({ spec, model, x: model.root.position.x, body: null, bounce: i, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() }, extra: true });
   }
   const focus = entries.find((e) => e.spec.id === focusId) || entries[Math.floor(n / 2)];
+  if (args.night) focus.model.setHeadlightReal(true);
   if (args.dumpTex) {
     try { const img = focus.model.paintMap.image; const url = img.toDataURL('image/png'); nodeRequire('fs').writeFileSync('scratch/livery_' + focus.spec.id + '.png', Buffer.from(url.split(',')[1], 'base64')); } catch (e) { console.error('dumpTex failed', e); }
   }
