@@ -215,6 +215,7 @@ export const CSS = `
 .wk-load-tip { position:absolute; left: 7%; right: 18%; bottom: 10%; z-index:2; font-family: var(--fn); font-size: 2.1rem; line-height:1.05; color: var(--ink); animation: wkSlideL .4s .25s both; }
 .wk-load-tip b { font-family: var(--ft); font-weight:normal; font-size: 1.3rem; background: var(--ink); color: var(--y); padding: .1rem .5rem; margin-right: .7rem; display:inline-block; transform: skewX(-10deg) translateY(-.2rem); }
 .wk-tire { position:absolute; right: 7%; bottom: 7%; z-index:2; width: 9rem; height: 9rem; border-radius:50%; background: repeating-conic-gradient(var(--ink) 0 10deg, #3a3550 10deg 20deg); border: .9rem solid var(--ink); animation: wkSpin .6s linear infinite; box-shadow: inset 0 0 0 1.6rem #3a3550, inset 0 0 0 2.2rem #c9c9d6; }
+.wk-load-esc { position:absolute; right: 7%; top: 8%; z-index:3; font-family: var(--fn); font-size: 1.7rem; color:#fff; background: var(--ink); padding: .1rem 1rem 0; transform: skewX(-12deg); animation: wkSlideR .25s both; }
 .wk-load-top { position:absolute; left:7%; top: 8%; z-index:2; font-family: var(--ft); font-size: 1.6rem; color: var(--ink); letter-spacing:.06em; }
 .wk-load-pips { display:flex; gap:.5rem; margin-top:.7rem; }
 .wk-load-pips i { width: 3.2rem; height: 1rem; transform: skewX(-20deg); background: rgba(21,18,31,.25); border: .14rem solid var(--ink); }

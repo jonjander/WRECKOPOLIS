@@ -498,8 +498,23 @@ export class LoadingScreen extends Screen {
     el.innerHTML = `<div class="wk-load-top">${escapeHtml(idx)} · ${escapeHtml(pick(LOADING_TAGS))}…${pips}</div><div class="wk-load-bar"><i></i></div><div class="wk-load-band"></div><div class="wk-load-ghost">${escapeHtml(k.name)}</div>
       <div class="wk-load-in"><div class="kind"><span class="wk-tag" style="font-size:1.6rem;background:var(--y);color:var(--ink)">${escapeHtml(k.name)}</span></div>
       <div class="name">${escapeHtml(String(name).toUpperCase())}</div><div class="sub">${escapeHtml(sub.toUpperCase())}</div></div>
-      <div class="wk-load-tip"><b>PRO TIP</b>${escapeHtml(pick(TIPS))}</div><div class="wk-tire"></div>`;
+      <div class="wk-load-tip"><b>PRO TIP</b>${escapeHtml(pick(TIPS))}</div><div class="wk-tire"></div><div class="wk-load-esc wk-hide"></div>`;
     this.el.appendChild(el);
+    this.escEl = el.querySelector('.wk-load-esc');
+    this.t = 0;
+  }
+  update(dt) {
+    // escape hatch: if loading takes suspiciously long, let the player bail out (never trap the user)
+    this.t += dt;
+    if (this.t > 8) {
+      if (this.escEl.classList.contains('wk-hide')) { this.escEl.classList.remove('wk-hide'); this.escEl.innerHTML = 'TAKING A WHILE… <span class="wk-key">ESC</span> BACK TO MENU'; }
+      if (this.game.input.pressed('back')) this.back();
+    }
+  }
+  back() {
+    const g = this.game;
+    this.ui.sfx('back');
+    try { if (g.session?.isOnline) g.leaveSession(); else g.returnToMenu(); } catch (e) { console.error(e); this.ui.show('main'); }
   }
 }
 
