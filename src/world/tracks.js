@@ -35,7 +35,7 @@ export const TRACKS = [
       jumps: [{ pos: [-322, 140], h: 5.0, up: 34, down: 52 }],
       shortcuts: [{ from: [85, 157], to: [-40, 121], side: 'L', via: [[32, 152], [0, 140]], width: 10, surface: 'dirt', style: 'construction', jump: { at: 0.42, h: 2.8, up: 16, down: 24 } }],
       runoffs: [{ pos: [40, 100], len: 130, side: 'outer', depth: 22 }, { pos: [-380, 60], len: 120, side: 'outer', depth: 18 }],
-      landmarks: [{ kind: 'gasstation', pos: [-60, -140], side: 'R' }, { kind: 'stripmall', pos: [318, 50], side: 'L' }, { kind: 'construction', pos: [40, 100], side: 'L' }],
+      landmarks: [{ kind: 'gasstation', pos: [-60, -140], side: 'R' }, { kind: 'stripmall', pos: [318, 50], side: 'L' }, { kind: 'construction', pos: [40, 100], side: 'L' }, { kind: 'watertower', pos: [-150, 20], label: 'MAPLE HEIGHTS' }],
       terrain: { paved: false, hills: 8 },
     },
   },

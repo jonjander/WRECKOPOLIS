@@ -2,7 +2,7 @@
 // Everything is placed deterministically from the track rng (identical on every peer).
 import * as THREE from 'three';
 import { addBuilding, addBillboard, addHouse, addContainerStack, addCrane, addStaticTree, TINTS } from './buildings.js';
-import { atlasCount, atlasUV } from './textures.js';
+import { atlasCount, atlasUV, makeLabelTexture } from './textures.js';
 import { col, shade, MeshBuilder } from './geom.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -754,7 +754,42 @@ function placeLandmark(ctx, lm) {
   const i = Math.floor(lm.t * n) % n;
   const s = S[i], r = track.rights[i], p = s.position;
   const fl = track.sets.get('flat'), met = track.sets.get('metal');
-  if (lm.kind === 'overpass') {
+  if (lm.kind === 'watertower') {
+    // town water tower with the town name (visible from most of the lap)
+    let x = lm.pos[0], z = lm.pos[1];
+    for (let k = 0; k < 40; k++) {
+      const fp = footprint(x, z, 0, 12, 12);
+      const rc = track.roadCoords(x, z);
+      if (occ.free(fp) && (!rc || rc.d > track.barrierOffset.L[rc.i] + 12)) break;
+      x = lm.pos[0] + rng.range(-60, 60); z = lm.pos[1] + rng.range(-60, 60);
+    }
+    occ.mark(footprint(x, z, 0, 12, 12));
+    const gy = track.groundHeightAt(x, z);
+    const legH = 22, R = 6.5, tankH = 7;
+    for (const [lx, lz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) met.box(x + lx, gy + legH / 2, z + lz, 0.6, legH, 0.6, 0, { color: col(0xd8dde4) });
+    for (const yy of [7, 14]) { met.box(x, gy + yy, z - 4, 8.6, 0.3, 0.3, 0, { color: col(0xc0c6ce) }); met.box(x, gy + yy, z + 4, 8.6, 0.3, 0.3, 0, { color: col(0xc0c6ce) }); met.box(x - 4, gy + yy, z, 0.3, 0.3, 8.6, 0, { color: col(0xc0c6ce) }); met.box(x + 4, gy + yy, z, 0.3, 0.3, 8.6, 0, { color: col(0xc0c6ce) }); }
+    fl.cylinder(x, gy + legH, z, R, R, tankH, 16, col(0x8ecbf0), { capColor: col(0x8ecbf0) });
+    fl.cylinder(x, gy + legH + tankH, z, 0.4, R + 0.4, 3.2, 16, col(0xe0281e));
+    fl.cylinder(x, gy + legH - 0.4, z, R + 0.8, R + 0.8, 0.4, 16, col(0xf4f4f4));
+    // name band around the tank (own texture + material, disposed with the track)
+    const tex = makeLabelTexture(lm.label || 'MAPLE HEIGHTS', { w: 1024, h: 128, fg: '#ffffff', font: 'bold 96px Impact', stroke: '#1d3a8a', strokeWidth: 10 });
+    const mat = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.3, roughness: 0.6, side: THREE.DoubleSide });
+    track.disposables.push(tex, mat);
+    const band = new MeshBuilder();
+    const seg = 24, y0 = gy + legH + 1.6, y1 = y0 + 3.6, rr = R + 0.06;
+    for (let half = 0; half < 2; half++) {
+      for (let i = 0; i < seg / 2; i++) {
+        const a0 = half * Math.PI + (i / seg) * Math.PI * 2, a1 = half * Math.PI + ((i + 1) / seg) * Math.PI * 2;
+        const u0 = i / (seg / 2), u1 = (i + 1) / (seg / 2);
+        const p0 = V(x + Math.cos(a0) * rr, y0, z + Math.sin(a0) * rr), p1 = V(x + Math.cos(a1) * rr, y0, z + Math.sin(a1) * rr);
+        band.quad(V(p1.x, y0, p1.z), V(p0.x, y0, p0.z), V(p0.x, y1, p0.z), V(p1.x, y1, p1.z), [1 - u1, 0, 1 - u0, 1], [1, 1, 1]);
+      }
+    }
+    const bm = new THREE.Mesh(band.build(), mat);
+    bm.name = 'waterTowerLabel';
+    track.group.add(bm);
+    track._staticBox(x, gy + legH / 2, z, 4.3, legH / 2, 4.3, 0, 'metal');
+  } else if (lm.kind === 'overpass') {
     const yaw = Math.atan2(r.x, r.z); // deck runs along the right vector (perpendicular to road)
     const span = 150, y = p.y + 8.5;
     const fy = Math.atan2(s.tangent.x, s.tangent.z);
