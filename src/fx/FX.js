@@ -578,7 +578,12 @@ export class FX {
     if (!car || !car.position || !car.quaternion) return;
     const cam = this.camera;
     const dist = cam ? cam.position.distanceTo(car.position) : 0;
-    if (dist > 260) { for (const tr of st.tracks) this.skids.lift(tr); return; }
+    if (dist > 260) {
+      for (const tr of st.tracks) this.skids.lift(tr);
+      if (st.flames) for (const fl of st.flames) { fl.inner.visible = false; fl.outer.visible = false; }
+      st.nitroLevel = 0;
+      return;
+    }
     const lod = clamp(1.25 - dist / 110, 0.12, 1) * this.Q.k;
     const q = car.quaternion;
     _up.set(0, 1, 0).applyQuaternion(q);
