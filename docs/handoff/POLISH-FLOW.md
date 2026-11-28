@@ -49,6 +49,9 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Loading no longer looks like a crash (`mesh.js` / `Net.js` / `Game.js`):** `net.setBusy(ms)` sends a busy hint in the heartbeat before a level load (events and the lobby backdrop). Peers extend that peer's 5 s liveness timeout (max 30 s) until `setBusy(0)`.
   - Before this, a 5–6 s load on a busy PC produced "P2 left — AI takes the wheel / P2 is back" flaps and needless leader migrations.
   - `mesh.test.mjs` and `session.test.mjs` still pass.
+- **Followers no longer start every first event about 5 s late.** `startTournament` publishes once from `setOptions`, and then the `startEvent` change was throttled by the 80 ms publish limit. The leader then started loading, which blocks the thread, so the new event only went out after the leader's load finished.
+  - Fix: `session.flushNow()` is called in `Game.loadEvent` before the blocking load.
+  - Measured with `mpscenarios.mjs loadsync`: lag went from 4.8 s to 0.00 s.
 - **Offline pause freezes time:** session deadlines are wall-clock, so a long pause used to time out the race, skip the countdown, or let the HUD countdown run on. While paused offline, `Game.update` now pushes `deadline`, `endBy`, `loadBy`, `startAt` and `mode.startAt` back every frame. The countdown visibly freezes and resumes (uitest checks 3.21 → 3.21 after 4.5 s paused, then GO).
 - **Second copy of the game (no `--instance`)** gets its own `copyN` userData slot through the single-instance lock and a pid file. It no longer shares the first copy's playerId (network identity) and caches, so two copies on one PC can play LAN together. Each slot keeps its own name and settings across runs.
 - **Slow-mo reset:** every scene unload resets `loop.timeScale` and the audio slow-mo, so a stunt or crash-cam slow-mo can't leak into the next event or menu.
@@ -57,6 +60,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 
 ### Menus / screens
 - **F11** now updates and persists `settings.fullscreen`, so Options stays in sync. `applySettings` only sends a fullscreen IPC when the value changes, so volume sliders no longer spam it.
+- **Multiplayer screen:** new REJOIN LAST GAME button. After joining from the LAN list, the game remembers the room **code** instead of the LAN `ip:port`, because the port changes per run.
 - **Backing out of a pending host/join:** leaving the Multiplayer screen while a host or join is still pending now leaves that session. Before, a hidden session could keep running behind the main menu and later yank you into a race.
 - **Menu focus:** if the focused item becomes hidden or disabled (for example, leadership changes in the lobby), focus moves to a usable item.
 - **No double starts:** LET'S WRECK / SURPRISE ME / START THE CUP can't start twice (Enter + click, key repeat).
@@ -75,7 +79,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - `--uiMp=host|join`: drives the real menus (MAIN → MULTIPLAYER → HOST GAME, or wait for a LAN room → JOIN LAN GAME → lobby → READY + chat). It re-readies every time the lobby comes back, which tests the second tournament.
   - `--autokick=S` (host) kicks the first other driver through the lobby KICK row.
 - `--autoloop` (with `--host`): the leader restarts a tournament whenever the lobby comes back.
-- `node src/net/test/mpscenarios.mjs ui|kills|stuntkill|kick` is a log-driven multi-instance scenario harness: it spawns instances, kills and restarts them at log-detected moments, then prints per-instance summaries and errors. Logs go to `scratch/mp_<i>.txt`.
+- `node src/net/test/mpscenarios.mjs ui|kills|stuntkill|kick|loadsync` is a log-driven multi-instance scenario harness: it spawns instances, kills and restarts them at log-detected moments, then prints per-instance summaries and errors. Logs go to `scratch/mp_<i>.txt`.
 - `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). It also checks that an offline pause freezes the countdown. Result: **47 checks, fails=0**.
 
 ## Scenarios tested and results
@@ -87,6 +91,9 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 | WRECK CUP, real events (3 events: race, derby, stunt; autodrive): real times and AI results → standings → podium → main menu | PASS |
 | WRECK CUP, fast flow (`--eventSecs`): race → results → derby → results → stunt → results → podium → menu | PASS |
 | First boot with no settings file (fresh `--instance`) and a non-existent music folder | PASS: defaults, settings file written, no errors |
+| MP UI path re-run after the busy-hint fix | PASS, with **zero** "left / is back" flaps across 2 tournaments (before: flaps during loads) |
+| First-event load sync, leader vs follower (`mpscenarios.mjs loadsync`) | 0.00 s lag (before: 4.8 s) |
+| Two plain copies of the game (no `--instance`) | Second copy runs as `copy2` with its own identity, no cache errors |
 | MP UI path, 3 instances: host via menus, 2× JOIN LAN GAME, all READY + chat → auto tournament (5 mixed events) → results → podium → lobby → re-ready → second tournament starts and progresses | PASS |
 | Leader killed in the lobby while everyone was ready | PASS: P2 took over within 5 s and auto-started |
 | New leader killed during loading | PASS: P3 took over, countdown reached |

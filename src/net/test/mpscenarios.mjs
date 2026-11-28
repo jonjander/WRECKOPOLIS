@@ -128,3 +128,14 @@ if (scen === 'ui') {
   say('stunt results after leader kill: ' + !!r);
   summary(); errors(); done();
 }
+
+if (scen === 'loadsync') {
+  // followers must receive the first event at the same time as the leader (state flushed before the blocking load)
+  launch(1, ['--host', '--autostart=7', '--autoevent=tournament', '--noAttract']);
+  await sleep(3);
+  launch(2, ['--join=lan', '--noAttract']);
+  const a = await waitFor(1, /\[session\] load-event #0/, 40000);
+  const b = await waitFor(2, /\[session\] load-event #0/, 40000);
+  say(`load-event #0: leader ${a ? ((a.t - T0) / 1000).toFixed(1) : '?'}s, follower ${b ? ((b.t - T0) / 1000).toFixed(1) : '?'}s, lag ${a && b ? ((b.t - a.t) / 1000).toFixed(2) : '?'}s`);
+  errors(); done();
+}
