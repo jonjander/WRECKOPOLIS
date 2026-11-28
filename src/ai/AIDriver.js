@@ -139,7 +139,7 @@ export class AIDriver {
     this._progS = null; this._progAcc = 0; this._progBest = 0; this._progT = 0;
     this._resetCool = 0;
     // laps (telemetry)
-    this._lapS = null; this._lapStart = null; this._laps = 0;
+    this._lapS = null; this._lapStart = null; this._laps = 0; this._lapDebt = 0;
     this._angToTarget = 0; this._bindR = 1e4; this._bindI = 0; this._nitroClear = 0; this._noiseTarget = 0; this._lastAttacker = null;
     // derby
     this._target = null; this._targetT = 0; this._derbyRev = 0; this._targetDist = Infinity;
@@ -176,13 +176,14 @@ export class AIDriver {
   _update(dt, world) {
     const car = this.car, c = car.controls;
     this.time += dt; this._steps++;
-    if (this.behavior === 'idle') { c.throttle = 0; c.brake = 1; c.steer = 0; c.handbrake = false; c.nitro = false; return; }
+    // idle: hold still (brake at standstill would mean reverse) 
+    if (this.behavior === 'idle') { c.throttle = 0; c.brake = Math.abs(car.speed) > 0.5 ? 1 : 0; c.steer = 0; c.handbrake = true; c.nitro = false; return; }
     const rl = this.rl;
     const stamp = car.ctx?.physics?.time ?? this._steps;
     const me = this.me = carState(car, rl, stamp);
     this._sense(dt, me);
     if (car.needsRespawn) this._requestReset('needsRespawn');
-    if (car.wrecked) { c.throttle = 0; c.brake = 0.3; c.handbrake = false; c.nitro = false; c.steer *= 0.9; return; }
+    if (car.wrecked) { c.throttle = 0; c.brake = car.speed > 1 ? 0.3 : 0; c.handbrake = car.speed <= 1; c.nitro = false; c.steer *= 0.9; return; }
 
     const beh = this.behavior;
     if (beh === 'derby') this._derby(dt, world, me);
@@ -295,9 +296,12 @@ export class AIDriver {
     if (this._lapS !== null) {
       const L = rl.length;
       if (this._lapS > L * 0.75 && me.s < L * 0.25) {
-        if (this._lapStart !== null) { this._laps++; telemetry.lap(this, this.time - this._lapStart, this._laps); }
-        this._lapStart = this.time;
-      }
+        if (this._lapDebt > 0) this._lapDebt--;  // re-crossing after backing over the line
+        else {
+          if (this._lapStart !== null) { this._laps++; telemetry.lap(this, this.time - this._lapStart, this._laps); }
+          this._lapStart = this.time;
+        }
+      } else if (this._lapS < L * 0.25 && me.s > L * 0.75) this._lapDebt++;
     }
     this._lapS = me.s;
 
@@ -342,7 +346,6 @@ export class AIDriver {
     if (Math.abs(angAhead) > 1.6) vt = Math.min(vt, 9); // target behind us: turn around slowly
     this._vt = vt;
     this._speedControl(vt, v, dt);
-    if (this._rollT > 0) { c.throttle *= 0.3; c.nitro = false; }
 
     // handbrake for hairpins (sparingly)
     this._hbCooldown -= dt;
@@ -356,6 +359,7 @@ export class AIDriver {
 
     // nitro
     this._nitro(v, vt, autopilot);
+    if (this._rollT > 0) { c.throttle *= 0.3; c.nitro = false; c.handbrake = false; }
 
     // learning per corner
     this._learnCorner(me, v, dt);
@@ -762,7 +766,7 @@ export class AIDriver {
         this._progAcc += rl.deltaS(this._progS, me.s); this._progS = me.s;
         if (this._progAcc > this._progBest + 4) { this._progBest = this._progAcc; this._progT = 0; }
         else this._progT += dt;
-        if (this._progT > 8) { this._requestReset('noprogress'); return; }
+        if (this._progT > 8) { this._requestReset('noprogress', `v=${spd.toFixed(1)} st8=${this.state} th=${c.throttle.toFixed(2)} br=${c.brake.toFixed(2)} follow=${this._follow.toFixed(1)} blockedT=${this._blockedT.toFixed(1)} lat=${me.lat.toFixed(1)} up=${upY.toFixed(2)}`); return; }
         // wrong way
         const dot = me.hx * rl.tx[me.i] + me.hz * rl.tz[me.i];
         if (dot < -0.3 && spd > 2) this._wrongT += dt; else this._wrongT = Math.max(0, this._wrongT - dt * 2);
@@ -803,11 +807,11 @@ export class AIDriver {
     if (this.behavior !== 'stunt-runup') c.nitro = false;
   }
 
-  _requestReset(reason) {
+  _requestReset(reason, detail = '') {
     if (this._resetCool > 0) return;
     this._resetCool = 2.5;
     this.wantsReset = true;
-    if (telemetry.enabled) telemetry.event(this, 'reset', reason);
+    if (telemetry.enabled) { telemetry.event(this, 'reset', reason); if (detail && telemetry.verbose) console.log('[ai]   reset detail ' + detail); }
     this._clearRecovery();
   }
 
@@ -832,9 +836,14 @@ export class AIDriver {
       if (telemetry.enabled) telemetry.event(this, 'wall');
       // wall hit in a corner -> brake earlier there next time
       if (this.rl && this.me && Math.abs(this.rl.lcurv[this.me.i]) > 1 / 200 && (e.relSpeed ?? 10) > 4) this._adjustSegs(this.me.i - this.rl.segLen * 2, this.me.i, 0.95);
-    } else if (other && other !== this.car && other.controls && (e.relSpeed ?? 0) > 4) {
-      this._grudgeCar = other; this._grudgeUntil = this.time + 8 + 10 * this.personality.grudge;
-      if (this.behavior === 'derby') this._lastAttacker = other;
+    } else if (other && other !== this.car && other.controls && other.velocity && (e.relSpeed ?? 0) > 4) {
+      // grudge only if THEY hit US: their velocity points at us more than ours points at them
+      const me = this.car, dx = me.position.x - other.position.x, dz = me.position.z - other.position.z;
+      const theirs = other.velocity.x * dx + other.velocity.z * dz, ours = -(me.velocity.x * dx + me.velocity.z * dz);
+      if (theirs > ours) {
+        this._grudgeCar = other; this._grudgeUntil = this.time + 8 + 10 * this.personality.grudge;
+        this._lastAttacker = other;
+      }
     }
   }
 
