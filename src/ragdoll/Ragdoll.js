@@ -1,8 +1,10 @@
 // Driver ragdoll (owned by CARS). Used by stunts + crash ejections.
 //
 // Contract:
-//   const rd = new Ragdoll(ctx, { position, quaternion?, velocity?, angularVelocity?, shirtColor?, variant?, ignoreCarsFor? })
+//   const rd = new Ragdoll(ctx, { position, quaternion?, velocity?, angularVelocity?, shirtColor?, variant?, ignoreCarsFor?, pose? })
 //     ctx = {scene, physics}. position = pelvis (hip centre) world position. The character faces +Z of `quaternion`.
+//     pose: 'stand' | 'seated' (same pose as the in-car driver: spawn at the car's seatOffset with the car's quaternion) | 'tuck'
+//     ignoreCarsFor: seconds the ragdoll ignores car colliders after spawning (default 0.4; extended while still overlapping a car)
 //   rd.fixedUpdate(dt)   call once per fixed step AFTER physics.step (rest detection, impacts, flailing muscles)
 //   rd.update(dt)        call once per render frame (syncs meshes, no allocations)
 //   rd.steer(dir, dt)    mid-air "body english": dir = world-space vector, |dir| ≈ 0..1
@@ -42,9 +44,39 @@ const GRACE_GROUPS = groups(G.RAGDOLL, G.STATIC | G.PROP | G.RAGDOLL);
 const CAR_QUERY_GROUPS = groups(G.RAGDOLL, G.CAR);
 
 const _q = new THREE.Quaternion();
+const _qa = new THREE.Quaternion();
+const _qb = new THREE.Quaternion();
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _offs = restJointOffsets();
+const FIXED_DT = 1 / 60;
+
+// Spawn poses: per-part local X rotation (rad) relative to the character root; positions are chained from the
+// joint offsets so every joint anchor coincides. 'seated' matches the in-car driver (spawn at CarModel.seatOffset).
+const POSES = {
+  stand: {},
+  seated: { torso: -0.2, head: 0.2, upperArmL: -1.15, upperArmR: -1.15, lowerArmL: -1.45, lowerArmR: -1.45, upperLegL: -1.45, upperLegR: -1.45, lowerLegL: -0.35, lowerLegR: -0.35 },
+  tuck: { torso: 0.35, head: 0.2, upperArmL: -0.6, upperArmR: -0.6, lowerArmL: -2.0, lowerArmR: -2.0, upperLegL: -1.9, upperLegR: -1.9, lowerLegL: 0.1, lowerLegR: 0.1 },
+};
+const _X = new THREE.Vector3(1, 0, 0);
+/** Character-space transforms {pos, quat} per part for a named pose. */
+function computePose(name) {
+  const rx = POSES[name] || POSES.stand;
+  const out = {};
+  const q = (k) => new THREE.Quaternion().setFromAxisAngle(_X, rx[k] || 0);
+  for (const def of PART_DEFS) {
+    const quat = q(def.name);
+    let pos;
+    if (!def.parent) pos = new THREE.Vector3();
+    else {
+      const par = out[def.parent];
+      pos = _offs[def.name].clone().sub(_offs[def.parent]).applyQuaternion(par.quat).add(par.pos);
+    }
+    out[def.name] = { pos, quat };
+  }
+  return out;
+}
+const _poseCache = {};
 
 export class Ragdoll {
   /**
@@ -57,9 +89,10 @@ export class Ragdoll {
    * @param {string} [o.shirtColor]
    * @param {number} [o.variant] character variant (see character.js pickVariant)
    * @param {number} [o.ignoreCarsFor=0.4] seconds without car collisions after spawn (spawned inside a car)
+   * @param {'stand'|'seated'|'tuck'} [o.pose='stand'] spawn pose ('seated' = same pose as the in-car driver; position = hip/seat point)
    */
   constructor(ctx, { position, quaternion = new THREE.Quaternion(), velocity = new THREE.Vector3(), angularVelocity = null,
-    shirtColor = '#3355aa', variant = null, ignoreCarsFor = 0.4 } = {}) {
+    shirtColor = '#3355aa', variant = null, ignoreCarsFor = 0.4, pose = 'stand' } = {}) {
     this.ctx = ctx;
     this.disposed = false;
     const world = ctx.physics.world;
@@ -79,13 +112,17 @@ export class Ragdoll {
     _q.copy(quaternion);
     const startGroups = ignoreCarsFor > 0 ? GRACE_GROUPS : DEFAULT_GROUPS.ragdoll;
     const av = angularVelocity;
+    const P = _poseCache[pose] || (_poseCache[pose] = computePose(pose));
     for (const def of PART_DEFS) {
-      _v.copy(_offs[def.name]).applyQuaternion(_q).add(position);
+      const pp = P[def.name];
+      _v2.copy(pp.pos).applyQuaternion(_q);
+      _v.copy(_v2).add(position);
+      _qa.copy(_q).multiply(pp.quat);
       // rigid-body velocity = v + w × r so a tumbling launch is consistent across parts
       let lvx = velocity.x, lvy = velocity.y, lvz = velocity.z;
-      if (av) { _v2.copy(_offs[def.name]).applyQuaternion(_q); lvx += av.y * _v2.z - av.z * _v2.y; lvy += av.z * _v2.x - av.x * _v2.z; lvz += av.x * _v2.y - av.y * _v2.x; }
+      if (av) { lvx += av.y * _v2.z - av.z * _v2.y; lvy += av.z * _v2.x - av.x * _v2.z; lvz += av.x * _v2.y - av.y * _v2.x; }
       const bd = RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(_v.x, _v.y, _v.z).setRotation(spawnQ)
+        .setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
         .setLinvel(lvx, lvy, lvz)
         .setLinearDamping(0.05).setAngularDamping(def.name === 'pelvis' || def.name === 'torso' ? 0.6 : 1.4)
         .setCcdEnabled(!!def.ccd).setCanSleep(true);
@@ -102,8 +139,11 @@ export class Ragdoll {
       ctx.physics.register(col, { kind: 'ragdoll', ref: this, material: 'flesh', part: def.name });
       const mesh = parts[def.name];
       this.object.add(mesh);
-      const p = { name: def.name, body, mesh, mass: def.mass, collider: col, pv: new Float32Array(3) };
+      const p = { name: def.name, body, mesh, mass: def.mass, collider: col, pv: new Float32Array(3), tf: new Float32Array(14) };
       p.pv[0] = lvx; p.pv[1] = lvy; p.pv[2] = lvz;
+      // interpolation buffer: [prev pos(3), prev quat(4), cur pos(3), cur quat(4)]
+      p.tf[0] = p.tf[7] = _v.x; p.tf[1] = p.tf[8] = _v.y; p.tf[2] = p.tf[9] = _v.z;
+      p.tf[3] = p.tf[10] = _qa.x; p.tf[4] = p.tf[11] = _qa.y; p.tf[5] = p.tf[12] = _qa.z; p.tf[6] = p.tf[13] = _qa.w;
       this.parts.push(p);
       this.byName[def.name] = p;
       this.bodies.push(body);
@@ -147,6 +187,8 @@ export class Ragdoll {
     this._rayEvery = 0;
     this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
     this._g = ctx.physics.gravityY ?? -12.26;
+    this._sinceFixed = 0;
+    this._fixedCalls = 0;
     this._setMuscles('limp', true);
     ctx.scene.add(this.object);
     this.update(0);
@@ -197,6 +239,8 @@ export class Ragdoll {
     if (this.disposed) return;
     try {
       this.age += dt;
+      this._sinceFixed = 0;
+      this._fixedCalls++;
       this.sinceImpact += dt;
       this._impactCooldown -= dt;
       // impacts: per-body velocity change minus gravity
@@ -209,6 +253,10 @@ export class Ragdoll {
         const dx = v.x - p.pv[0], dy = v.y - p.pv[1] - gdv, dz = v.z - p.pv[2];
         p.pv[0] = v.x; p.pv[1] = v.y; p.pv[2] = v.z;
         sx += dx * p.mass; sy += dy * p.mass; sz += dz * p.mass;
+        // capture transform for render interpolation
+        const tf = p.tf, t = p.body.translation(), r = p.body.rotation();
+        for (let k = 0; k < 7; k++) tf[k] = tf[k + 7];
+        tf[7] = t.x; tf[8] = t.y; tf[9] = t.z; tf[10] = r.x; tf[11] = r.y; tf[12] = r.z; tf[13] = r.w;
         const imp = (dx * dx + dy * dy + dz * dz) * p.mass;
         if (imp > best) { best = imp; bestPart = p; }
       }
@@ -274,15 +322,26 @@ export class Ragdoll {
     for (const c of this.colliders) { try { c.setCollisionGroups(DEFAULT_GROUPS.ragdoll); } catch {} }
   }
 
-  /** Render frame: sync meshes (no allocations besides Rapier's own getters). */
+  /** Render frame: sync meshes, interpolated between the last two fixed steps (no allocations). */
   update(dt) {
     if (this.disposed) return;
     try {
+      this._sinceFixed += dt || 0;
+      const interp = this._fixedCalls > 1;
+      const a = Math.min(1, this._sinceFixed / FIXED_DT);
       for (let i = 0; i < this.parts.length; i++) {
         const p = this.parts[i];
-        const t = p.body.translation(), r = p.body.rotation();
-        p.mesh.position.set(t.x, t.y, t.z);
-        p.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+        if (interp) {
+          const f = p.tf;
+          p.mesh.position.set(f[0] + (f[7] - f[0]) * a, f[1] + (f[8] - f[1]) * a, f[2] + (f[9] - f[2]) * a);
+          _qa.set(f[3], f[4], f[5], f[6]); _qb.set(f[10], f[11], f[12], f[13]);
+          p.mesh.quaternion.slerpQuaternions(_qa, _qb, a);
+        } else {
+          // owner never calls fixedUpdate: read bodies directly
+          const t = p.body.translation(), r = p.body.rotation();
+          p.mesh.position.set(t.x, t.y, t.z);
+          p.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+        }
       }
       this.position.copy(this.byName.pelvis.mesh.position);
     } catch (e) { console.error('[ragdoll] update', e); }

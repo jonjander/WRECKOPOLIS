@@ -90,6 +90,16 @@ export async function run(ctx, args) {
     _q.setFromAxisAngle(_yAxis, Math.PI / 2);  // facing +X (launch direction)
     ragdolls.push(new Ragdoll({ scene, physics }, { position: _p, quaternion: _q, velocity: _vel, angularVelocity: _av, shirtColor: SHIRTS[k % SHIRTS.length], variant: k }));
   };
+  // ejection test: ragdoll spawned INSIDE a dynamic car-group box must not explode it
+  let carBox = null, ejectT = 1.0;
+  if (args.ejectTest) {
+    const m = new THREE.Mesh(own(new THREE.BoxGeometry(1.8, 1.0, 4.4)), own(new THREE.MeshStandardMaterial({ color: 0x1e6fe8, roughness: 0.4, transparent: true, opacity: 0.5 })));
+    m.castShadow = true; scene.add(m);
+    const b = physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(-9, 0.6, -0.5).setRotation({ x: 0, y: Math.SQRT1_2, z: 0, w: Math.SQRT1_2 }));
+    const c = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.9, 0.5, 2.2).setMass(1500).setCollisionGroups(DEFAULT_GROUPS.car), b);
+    physics.register(c, { kind: 'car', ref: null, material: 'metal' });
+    carBox = { mesh: m, body: b }; statics.push(b);
+  }
   if (args.rdBurst) for (let i = 0; i < maxRd; i++) spawn(new THREE.Vector3(-14 + (i % 5) * 0.8, 1.3 + Math.floor(i / 5) * 2, 2 + (i % 5) * 1.2));
 
   // ---- camera
@@ -101,7 +111,7 @@ export async function run(ctx, args) {
     else if (camMode === 'seat') { cam.position.set(1.2, 1.9, -4.2); look.set(0, 0.9, -7.5); }
     else if (camMode === 'follow' && ragdolls.length) {
       const r = ragdolls[ragdolls.length - 1].position;
-      look.lerp(r, 0.2); cam.position.set(look.x - 2, look.y + 2.5, look.z + 7);
+      look.lerp(r, 0.25); cam.position.set(look.x - 2.5, look.y + 1.2, look.z + 4.5);
     } else { cam.position.set(-1, 6, 19); look.set(0, 1.5, 1); }
     cam.lookAt(look);
     cam.fov = 55; cam.updateProjectionMatrix();
@@ -113,12 +123,27 @@ export async function run(ctx, args) {
     ragdolls,
     fixedUpdate(dt) {
       spawnT -= dt;
-      if (spawnT <= 0 && !args.rdBurst) { spawnT = interval; spawn(); }
+      if (spawnT <= 0 && !args.rdBurst && !args.ejectTest) { spawnT = interval; spawn(); }
+      if (carBox) {
+        ejectT -= dt;
+        if (ejectT <= 0) {
+          ejectT = 2.5;
+          const t = carBox.body.translation();
+          while (ragdolls.length >= maxRd) ragdolls.shift().dispose();
+          _q.setFromAxisAngle(_yAxis, Math.PI / 2);
+          ragdolls.push(new Ragdoll({ scene, physics }, { position: new THREE.Vector3(t.x + 0.4, t.y + 0.2, t.z + 0.3), quaternion: _q, velocity: new THREE.Vector3(args.ejectSpeed ? parseFloat(args.ejectSpeed) : 14, 6, 0), shirtColor: SHIRTS[spawnIdx % 8], variant: spawnIdx++, pose: 'seated' }));
+        }
+      }
     },
     postPhysics(dt) { for (const r of ragdolls) r.fixedUpdate(dt); },
     update(dt, alpha) {
       t += dt;
       for (const r of ragdolls) r.update(dt);
+      if (carBox) {
+        const t = carBox.body.translation(), q = carBox.body.rotation(), v = carBox.body.linvel();
+        carBox.mesh.position.set(t.x, t.y, t.z); carBox.mesh.quaternion.set(q.x, q.y, q.z, q.w);
+        if (Math.hypot(v.x, v.y, v.z) > 0.5) console.log('[ragdolltest] car box moving! v=' + Math.hypot(v.x, v.y, v.z).toFixed(2));
+      }
       env.update(dt, ctx.camera);
       logT += dt;
       if (logT > 2) {
