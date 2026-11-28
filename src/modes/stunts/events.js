@@ -347,7 +347,7 @@ function createDarts(mode) {
 // ---------------------------------------------------------------------------- SLAM DUNK (hoops)
 function createHoops(mode) {
   const B = baseEvent(mode);
-  const S_H = 64, RIM_Y = 11, RIM_R = 3.8, BALLS = 20;
+  const S_H = 64, RIM_Y = 11, RIM_R = 4.2, BALLS = 22;
   const st = { dunk: false, dunkD: 0, minD: 1e9, rimHit: false };
   const center = mode.toWorld(S_H, 0, RIM_Y, new THREE.Vector3());
   const rim = new THREE.Mesh(B.D.add(new THREE.TorusGeometry(RIM_R, 0.22, 8, 40)), B.D.add(new THREE.MeshStandardMaterial({ color: 0xff6a00, roughness: 0.35, metalness: 0.5, emissive: 0x401800 })));
@@ -418,7 +418,7 @@ function createHoops(mode) {
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
-    aimTarget() { return { s: S_H - 0.5, y: RIM_Y + 0.8 }; },
+    aimTarget() { return { s: S_H + 0.6, y: RIM_Y + 0.25 }; },
     update() {},
     dispose() { B.disposeBase(); },
   };
