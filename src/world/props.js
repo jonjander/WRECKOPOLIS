@@ -204,6 +204,9 @@ export const PROP_TYPES = {
 
 const MAX_PIECES_PER_BREAK = { low: 5, medium: 9, high: 14 };
 const BREAK_BUDGET = 7; // FIX-HITCH: prop breaks per physics step (explosive = 3 units), see fixedUpdate
+// FIX-HITCH2: ...and per rendered frame. A slow frame is followed by 2-5 catch-up steps in ONE frame, so a per-step budget
+// alone let a chain break 3-5x as much in exactly the frames that were already late (spiral). Steps of one frame share it.
+const BREAK_BUDGET_FRAME = 7;
 
 // FIX-HANDLING: props up to this mass are "light" — they get Rapier dominance group -1, so in a car contact the car acts as
 // an infinitely heavy body: the prop is flung away at the car's speed while the car's velocity, line and heading are
@@ -880,8 +883,12 @@ export class PropSystem {
       // FIX-HITCH: a chain reaction used to break 15-25 props (+10 explosions, each fanning out to FX/audio/cars/blood/
       // debris) inside ONE physics step = a 20-45 ms frame. Spread it: at most BREAK_BUDGET units per step (explosive = 3),
       // the rest stays queued for the next steps (a 25-prop chain now ripples out over ~0.1 s instead of one frame).
-      let budget = BREAK_BUDGET;
-      if (this.pendingBreaks.length) {
+      // frame share (update() resets it; a host that never calls update() gets it back after 6 steps)
+      this._stepsNoUpd = (this._stepsNoUpd | 0) + 1;
+      if (this._stepsNoUpd > 6) { this._frameUsed = 0; this._stepsNoUpd = 0; }
+      let budget = Math.min(BREAK_BUDGET, BREAK_BUDGET_FRAME - (this._frameUsed || 0));
+      const budget0 = budget;
+      if (budget > 0 && this.pendingBreaks.length) {
         const jobs = this.pendingBreaks; this.pendingBreaks = [];
         let k = 0;
         for (; k < jobs.length && budget > 0; k++) { const j = jobs[k]; if (!j.p.broken && j.p.body) budget -= j.p.type.explosive ? 3 : 1; this._break(j); }
@@ -893,6 +900,7 @@ export class PropSystem {
           if (this.time >= b.at) { this.pendingBlasts.splice(i, 1); if (!b.p.broken) { budget -= 3; this._break({ p: b.p, car: b.car, impulse: 1e9 }); } }
         }
       }
+      this._frameUsed = (this._frameUsed || 0) + Math.max(0, budget0 - budget);
     } catch (e) { console.error('[props] fixedUpdate failed', e); }
     // a light prop smacked once must be smackable again (another car, or the same one later): Car.js only calls carHit
     // for !popped props, and a knocked cone left lying in the road otherwise CCD-stalls every car that runs into it
@@ -913,6 +921,7 @@ export class PropSystem {
   }
 
   update(dt, camera) {
+    this._frameUsed = 0; this._stepsNoUpd = 0; // FIX-HITCH2: new frame -> fresh break budget
     try {
       // round-robin scan for props woken by other props (prop-prop chains)
       const n = this.props.length;

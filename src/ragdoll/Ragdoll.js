@@ -14,10 +14,19 @@
 //   rd.position / rd.velocity (THREE.Vector3, pelvis), rd.isResting, rd.getPosition(), rd.getVelocity(), rd.mass
 //   rd.dispose()
 // Events: bus 'ragdoll:impact' {ragdoll, point:Vector3, impulse:N·s, part:'head'|'torso'|'pelvis'|'upperArmL'|...}
+//
+// FIX-HITCH2 — kit pool (transparent to callers): the 11 bodies + colliders + 10 joints + 11 meshes of a disposed ragdoll
+// are kept per physics world (bodies disabled) and re-used by the next `new Ragdoll` in that world: bodies are moved and
+// re-enabled, missing (torn-off) joints re-created, broken limbs' limits/motors reset, meshes re-skinned (shared baked
+// geometry swap). Creating a ragdoll from scratch cost ~1 ms + ~0.4 ms to remove it again (11 body removals); a pooled
+// one costs ~0.3 ms and is disabled in ~0.02 ms. `Ragdoll.prewarmPool(ctx, n)` pre-builds kits behind a loading screen.
+// After dispose() the instance no longer references the kit: pelvis/torso/head become inert stubs (last pose, zero
+// velocity, no-op setters) and parts/bodies/colliders/joints are empty, so a stale holder can never move the ragdoll
+// that now owns those bodies.
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS, G, groups } from '../physics/physics.js';
 import { bus } from '../core/events.js';
-import { createCharacterParts, restJointOffsets, pickVariant } from './character.js';
+import { createCharacterParts, retargetCharacterParts, restJointOffsets, pickVariant } from './character.js';
 
 // name, parent, joint ('sph'|'rev'), collider, mass, ccd
 // collider: { t:'capsule', hh, r, cy } along local Y centred at cy | { t:'ball', r, cy } | { t:'box', hx, hy, hz, cy }
@@ -92,7 +101,41 @@ function computePose(name) {
 }
 const _poseCache = {};
 
+// ---------------------------------------------------------------- FIX-HITCH2 kit pool
+const KIT_MAX = 24;              // free kits kept per physics world
+const _kitPools = new WeakMap(); // RAPIER.World -> kit[] (free)
+const _ZERO3 = { x: 0, y: 0, z: 0 };
+const _lv = { x: 0, y: 0, z: 0 };
+const _DEAD_OBJECT = new THREE.Group(); // what a disposed instance's .object points at (never in a scene)
+export const ragdollPoolStats = { created: 0, reused: 0, pooled: 0, dropped: 0 };
+function kitPool(world) { let p = _kitPools.get(world); if (!p) { p = []; _kitPools.set(world, p); } return p; }
+/** Inert stand-in for a body of a disposed ragdoll: last pose, zero velocity, setters do nothing. */
+function deadBody(pos, quat) {
+  const T = { x: pos.x, y: pos.y, z: pos.z }, R = { x: quat.x, y: quat.y, z: quat.z, w: quat.w };
+  const noop = () => {};
+  return {
+    translation: () => ({ x: T.x, y: T.y, z: T.z }), rotation: () => ({ x: R.x, y: R.y, z: R.z, w: R.w }),
+    linvel: () => ({ x: 0, y: 0, z: 0 }), angvel: () => ({ x: 0, y: 0, z: 0 }), mass: () => 0,
+    isSleeping: () => true, isEnabled: () => false, isDynamic: () => true, isCcdEnabled: () => false, numColliders: () => 0,
+    applyImpulse: noop, applyTorqueImpulse: noop, applyImpulseAtPoint: noop, setLinvel: noop, setAngvel: noop,
+    setTranslation: noop, setRotation: noop, wakeUp: noop, sleep: noop, resetForces: noop, resetTorques: noop, addForce: noop,
+  };
+}
+
 export class Ragdoll {
+  /**
+   * FIX-HITCH2: build `n` kits for this physics world now (loading screen) so the first ejections / blast victims of
+   * the event take the cheap pooled path. Safe to call more than once (tops the pool up to n).
+   */
+  static prewarmPool(ctx, n = 6) {
+    try {
+      const pool = kitPool(ctx.physics.world);
+      const tmp = [];
+      for (let i = pool.length; i < Math.min(n, KIT_MAX); i++) tmp.push(new Ragdoll(ctx, { position: new THREE.Vector3(i * 3, -1000, 0), ignoreCarsFor: 0 }));
+      for (const r of tmp) r.dispose();
+    } catch (e) { console.error('[ragdoll] prewarmPool', e); }
+  }
+
   /**
    * @param {object} ctx  {scene, physics}
    * @param {object} o
@@ -111,10 +154,20 @@ export class Ragdoll {
     this.disposed = false;
     const world = ctx.physics.world;
     this.variant = variant ?? pickVariant(shirtColor + ':' + Math.floor(position.x * 13 + position.z * 7));
-    const { parts } = createCharacterParts({ shirtColor, variant: this.variant });
+    // FIX-HITCH2: take a free kit of this world if there is one (see header)
+    let kit = kitPool(world).pop() || null;
+    let parts;
+    if (kit) { parts = retargetCharacterParts(kit.parts, { shirtColor, variant: this.variant }); ragdollPoolStats.reused++; }
+    else {
+      parts = createCharacterParts({ shirtColor, variant: this.variant }).parts;
+      kit = { fresh: true, bodies: [], colliders: [], uds: [], joints: {}, parts, object: new THREE.Group(), ray: new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 }), missing: null };
+      kit.object.name = 'ragdoll';
+      ragdollPoolStats.created++;
+    }
+    this._kit = kit;
+    const reuse = !kit.fresh;
 
-    this.object = new THREE.Group();
-    this.object.name = 'ragdoll';
+    this.object = kit.object;
     this.parts = [];          // {name, body, mesh, mass, collider, pv}
     this.byName = {};
     this.bodies = [];
@@ -127,7 +180,8 @@ export class Ragdoll {
     const startGroups = ignoreCarsFor > 0 ? GRACE_GROUPS : DEFAULT_GROUPS.ragdoll;
     const av = angularVelocity;
     const P = _poseCache[pose] || (_poseCache[pose] = computePose(pose));
-    for (const def of PART_DEFS) {
+    for (let pi = 0; pi < PART_DEFS.length; pi++) {
+      const def = PART_DEFS[pi];
       const pp = P[def.name];
       _v2.copy(pp.pos).applyQuaternion(_q);
       _v.copy(_v2).add(position);
@@ -135,24 +189,43 @@ export class Ragdoll {
       // rigid-body velocity = v + w × r so a tumbling launch is consistent across parts
       let lvx = velocity.x, lvy = velocity.y, lvz = velocity.z;
       if (av) { lvx += av.y * _v2.z - av.z * _v2.y; lvy += av.z * _v2.x - av.x * _v2.z; lvz += av.x * _v2.y - av.y * _v2.x; }
-      const bd = RAPIER.RigidBodyDesc.dynamic()
-        .setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
-        .setLinvel(lvx, lvy, lvz)
-        .setLinearDamping(0.05).setAngularDamping(def.name === 'pelvis' || def.name === 'torso' ? 0.6 : LIMB_ANG_DAMP)
-        .setCcdEnabled(!!def.ccd).setCanSleep(true);
-      if (av) bd.setAngvel({ x: av.x, y: av.y, z: av.z });
-      const body = world.createRigidBody(bd);
-      const c = def.col;
-      let cd;
-      if (c.t === 'capsule') cd = RAPIER.ColliderDesc.capsule(c.hh, c.r);
-      else if (c.t === 'ball') cd = RAPIER.ColliderDesc.ball(c.r);
-      else cd = RAPIER.ColliderDesc.cuboid(c.hx, c.hy, c.hz);
-      cd.setTranslation(0, c.cy, 0).setMass(def.mass).setFriction(0.75).setRestitution(0.18)
-        .setCollisionGroups(startGroups);
-      const col = world.createCollider(cd, body);
-      ctx.physics.register(col, { kind: 'ragdoll', ref: this, material: 'flesh', part: def.name });
+      let body, col, ud;
+      if (reuse) {
+        // pooled kit: same part layout, so only the state changes (damping, CCD, mass, shape are per part and fixed)
+        body = kit.bodies[pi]; col = kit.colliders[pi]; ud = kit.uds[pi];
+        body.setTranslation(_v, false);
+        body.setRotation(_qa, false);
+        _lv.x = lvx; _lv.y = lvy; _lv.z = lvz;
+        body.setLinvel(_lv, false);
+        body.setAngvel(av || _ZERO3, false);
+        body.setEnabled(true);
+        body.wakeUp();
+        col.setCollisionGroups(startGroups);
+        ud.ref = this;
+      } else {
+        const bd = RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(_v.x, _v.y, _v.z).setRotation({ x: _qa.x, y: _qa.y, z: _qa.z, w: _qa.w })
+          .setLinvel(lvx, lvy, lvz)
+          .setLinearDamping(0.05).setAngularDamping(def.name === 'pelvis' || def.name === 'torso' ? 0.6 : LIMB_ANG_DAMP)
+          .setCcdEnabled(!!def.ccd).setCanSleep(true);
+        if (av) bd.setAngvel({ x: av.x, y: av.y, z: av.z });
+        body = world.createRigidBody(bd);
+        const c = def.col;
+        let cd;
+        if (c.t === 'capsule') cd = RAPIER.ColliderDesc.capsule(c.hh, c.r);
+        else if (c.t === 'ball') cd = RAPIER.ColliderDesc.ball(c.r);
+        else cd = RAPIER.ColliderDesc.cuboid(c.hx, c.hy, c.hz);
+        cd.setTranslation(0, c.cy, 0).setMass(def.mass).setFriction(0.75).setRestitution(0.18)
+          .setCollisionGroups(startGroups);
+        col = world.createCollider(cd, body);
+        ud = { kind: 'ragdoll', ref: this, material: 'flesh', part: def.name };
+        kit.bodies.push(body); kit.colliders.push(col); kit.uds.push(ud);
+      }
+      ctx.physics.register(col, ud);
       const mesh = parts[def.name];
-      this.object.add(mesh);
+      if (mesh.parent !== this.object) this.object.add(mesh);
+      // spawn pose straight onto the mesh (no body reads)
+      mesh.position.copy(_v); mesh.quaternion.copy(_qa);
       const p = { name: def.name, body, mesh, mass: def.mass, collider: col, pv: new Float32Array(3), tf: new Float32Array(14) };
       p.pv[0] = lvx; p.pv[1] = lvy; p.pv[2] = lvz;
       // interpolation buffer: [prev pos(3), prev quat(4), cur pos(3), cur quat(4)]
@@ -167,20 +240,28 @@ export class Ragdoll {
     // joints
     for (const def of PART_DEFS) {
       if (!def.parent) continue;
-      const parent = this.byName[def.parent], child = this.byName[def.name];
-      const a1 = _v.copy(_offs[def.name]).sub(_offs[def.parent]);
-      const anchor1 = { x: a1.x, y: a1.y, z: a1.z }, anchor2 = { x: 0, y: 0, z: 0 };
-      let jd;
-      if (def.joint === 'rev') jd = RAPIER.JointData.revolute(anchor1, anchor2, { x: 1, y: 0, z: 0 });
-      else jd = RAPIER.JointData.spherical(anchor1, anchor2);
-      const joint = world.createImpulseJoint(jd, parent.body, child.body, true);
-      try { joint.setContactsEnabled(false); } catch {}
-      if (def.joint === 'rev') {
-        const lim = def.name.startsWith('lowerLeg') ? KNEE_LIMITS : ELBOW_LIMITS;
-        try { joint.setLimits(lim[0], lim[1]); } catch {}
+      const lim = def.joint === 'rev' ? (def.name.startsWith('lowerLeg') ? KNEE_LIMITS : ELBOW_LIMITS) : null;
+      let rec = reuse && !(kit.missing && kit.missing.has(def.name)) ? kit.joints[def.name] : null;
+      if (rec) {
+        // pooled joint: a limb broken by the previous owner gets its limits back (motors: _setMuscles below)
+        if (lim) { try { rec.joint.setLimits(lim[0], lim[1]); } catch {} }
+      } else {
+        // new kit, or the previous owner tore this limb off (joint removed)
+        const parent = this.byName[def.parent], child = this.byName[def.name];
+        const a1 = _v.copy(_offs[def.name]).sub(_offs[def.parent]);
+        const anchor1 = { x: a1.x, y: a1.y, z: a1.z }, anchor2 = { x: 0, y: 0, z: 0 };
+        let jd;
+        if (def.joint === 'rev') jd = RAPIER.JointData.revolute(anchor1, anchor2, { x: 1, y: 0, z: 0 });
+        else jd = RAPIER.JointData.spherical(anchor1, anchor2);
+        const joint = world.createImpulseJoint(jd, parent.body, child.body, true);
+        try { joint.setContactsEnabled(false); } catch {}
+        if (lim) { try { joint.setLimits(lim[0], lim[1]); } catch {} }
+        rec = { joint, kind: def.joint, name: def.name, side: def.name.endsWith('L') ? 1 : -1 };
+        kit.joints[def.name] = rec;
       }
-      this.joints.push({ joint, kind: def.joint, name: def.name, side: def.name.endsWith('L') ? 1 : -1 });
+      this.joints.push(rec);
     }
+    kit.missing = null; kit.fresh = false;
 
     this.pelvis = this.byName.pelvis.body;
     this.torso = this.byName.torso.body;
@@ -201,13 +282,13 @@ export class Ragdoll {
     this._wind = 0;                                // smoothed windmill strength 0..1
     this._heightAbove = 0;
     this._rayEvery = 0;
-    this._ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
+    this._ray = kit.ray;
     this._g = ctx.physics.gravityY ?? -12.26;
     this._sinceFixed = 0;
     this._fixedCalls = 0;
     this._setMuscles('limp', true);
     ctx.scene.add(this.object);
-    this.update(0);
+    // (meshes already sit at the spawn pose; this.position = pelvis = spawn position)
   }
 
   // ------------------------------------------------------------- muscles (joint motors)
@@ -446,16 +527,48 @@ export class Ragdoll {
   getPosition() { return this.position; }
   getVelocity() { return this.velocity; }
 
+  /** FIX-HITCH2: stop simulating (bodies disabled, meshes keep the last pose) but keep everything until dispose():
+   *  BloodSystem bakes the corpse from it a frame or two later. */
+  halt() {
+    if (this.disposed || this._halted) return;
+    this._halted = true;
+    for (const b of this.bodies) { try { b.setEnabled(false); } catch {} }
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
     const ph = this.ctx.physics;
     for (const c of this.colliders) { try { ph.unregister(c); } catch {} }
-    for (const b of this.bodies) { try { ph.removeBody(b); } catch {} }
-    this.joints.length = 0;
     this.ctx.scene.remove(this.object);
-    // meshes use shared geometries/materials (character.js cache) — nothing else to free
-    this.object.clear();
+    // FIX-HITCH2: back to the kit pool (bodies disabled, joints kept) unless a part mesh was taken away (corpse fallback)
+    // or the pool is full; else the old path (remove bodies -> joints go with them)
+    const kit = this._kit;
+    let pooled = false;
+    if (kit && this.parts.length === PART_DEFS.length) {
+      const pool = kitPool(ph.world);
+      let intact = pool.length < KIT_MAX;
+      for (let i = 0; intact && i < this.parts.length; i++) if (this.parts[i].mesh.parent !== this.object) intact = false;
+      if (intact) {
+        try { for (const b of this.bodies) b.setEnabled(false); pool.push(kit); pooled = true; ragdollPoolStats.pooled++; } catch { pooled = false; }
+      }
+    }
+    if (!pooled) {
+      for (const b of this.bodies) { try { ph.removeBody(b); } catch {} }
+      // meshes use shared geometries/materials (character.js cache) — nothing else to free
+      this.object.clear();
+      ragdollPoolStats.dropped++;
+    }
+    // the kit now belongs to the pool / the next ragdoll: a stale holder of this instance gets inert stand-ins
+    const bn = this.byName;
+    if (bn.pelvis) {
+      this.pelvis = deadBody(bn.pelvis.mesh.position, bn.pelvis.mesh.quaternion);
+      this.torso = deadBody(bn.torso.mesh.position, bn.torso.mesh.quaternion);
+      this.head = deadBody(bn.head.mesh.position, bn.head.mesh.quaternion);
+    }
+    this._kit = null;
+    this.object = _DEAD_OBJECT;
+    this.parts = []; this.bodies = []; this.colliders = []; this.joints = []; this.brokenJoints = []; this.byName = {};
   }
 
   // ------------------------------------------------------------- BLOOD MODE (src/blood) — additive API
@@ -496,6 +609,7 @@ export class Ragdoll {
     const j = list[i];
     list.splice(i, 1);
     try { this.ctx.physics.world.removeImpulseJoint(j.joint, true); } catch (e) { console.error('[ragdoll] detachLimb', e); }
+    if (this._kit) (this._kit.missing || (this._kit.missing = new Set())).add(name); // pooled kit: re-create it on re-use
     (this.detached || (this.detached = new Set())).add(name);
     return this.byName[name] || null;
   }

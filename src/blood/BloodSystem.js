@@ -43,6 +43,8 @@ const SPOT_MAX = 96;
 const DEAD_SYNC_EVERY = 15;        // s: full dead-list broadcast (online), covers peers that missed a 'blood:kill'
 const GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
 const SPURT_MAX = 20;
+const LAUNCH_PER_FRAME = 2;        // FIX-HITCH2: blast victims turned into ragdolls per rendered frame (rest queued)
+const BLAST_Q_MAX = 16;
 const PERSON_LIMBS_BREAK = ['lowerLegL', 'lowerLegR', 'lowerArmL', 'lowerArmR'];
 const PERSON_DETACH = ['upperArmL', 'upperArmR', 'lowerLegL', 'lowerLegR', 'upperLegL', 'upperLegR', 'lowerArmL', 'lowerArmR'];
 const DOG_DETACH = ['legFL', 'legFR', 'legRL', 'legRR', 'tail'];
@@ -76,6 +78,9 @@ export class BloodSystem {
     this.time = 0;
     this._step = 0;
     this._lastVictim = new Map(); // car -> {t, n}
+    this._blastQ = [];            // FIX-HITCH2: queued blast victims {w, entry, kind, type, px, pz, R, F, car, t}
+    this._bakeQ = [];             // FIX-HITCH2: frozen ragdolls waiting for their corpse bake (see _freeze)
+    this._launchLeft = LAUNCH_PER_FRAME;
     this.stats = { hits: 0, dogs: 0, dismember: 0, heads: 0, squish: 0, bloodyWheels: 0, msFixed: 0, msFrame: 0, n: 0 };
     this._statT = 0;
     this._log = !!(args().stats || args().bloodStats);
@@ -90,6 +95,9 @@ export class BloodSystem {
     // persistent blood splats (1 draw)
     this.decals = null;
     try { this.decals = new BloodDecals({ scene: this.ctx.scene, physics: this.ctx.physics, quality: this.quality }); this.decals.camera = this.ctx.camera; } catch (e) { console.error('[blood] decals', e); }
+    // FIX-HITCH2: pre-built ragdoll kits (bodies/joints/meshes) so a blast victim / hit pedestrian is a cheap re-use, not a
+    // 1+ ms build in the crash frame (BloodSystem is created by the prewarm update behind the loading screen)
+    { const t0 = performance.now(); Ragdoll.prewarmPool(this.ctx, this.Q.rags + 4); DogRagdoll.prewarmPool(this.ctx, 5); this._poolMs = performance.now() - t0; }
     // kill sync (online events only; the menu attract race runs on the real net but must never talk to it)
     this.evKey = this.seed | 0;
     this.killLog = [];          // [{id, t, src:'local'|'remote'}] (debug / proof)
@@ -102,7 +110,7 @@ export class BloodSystem {
       const l = rep.onEvent('blood:dead', (d, from) => { try { this._onRemoteDeadList(d, from); } catch (err) { console.error('[blood] dead list', err); } });
       if (k) this._offs.push(k); if (l) this._offs.push(l);
     }
-    console.log(`[blood] blood mode ready (${this.quality}) on ${this.track?.def?.id || '?'}`);
+    console.log(`[blood] blood mode ready (${this.quality}) on ${this.track?.def?.id || '?'} (ragdoll kits ${this._poolMs.toFixed(1)} ms)`);
   }
 
   /** Online + a real event (not the menu demo): kills are broadcast. */
@@ -143,6 +151,7 @@ export class BloodSystem {
     try {
       if (on && this.crowd && this.crowd.count) { this._prepCars(); this._hitWalkers(); }
       else if (this.rags.length || this.corpses.length) this._prepCars();
+      if (this._blastQ.length) this._drainBlastQ();
       this._stepRags(dt);
       if ((this._step & 1) === 0) this._tyres();
       if ((this._step & 3) === 2) this._squishCorpses();
@@ -367,7 +376,9 @@ export class BloodSystem {
   /** Lap the local car is driving (1-based; race:lap carries completed laps). */
   _curLap() { return this._lapNow || 1; }
 
-  /** Shockwaves: walkers near the blast become flying ragdolls (radial + up kick), live ragdolls get thrown again. */
+  /** Shockwaves: walkers near the blast become flying ragdolls (radial + up kick), live ragdolls get thrown again.
+   *  FIX-HITCH2: the walkers are queued (_blastQ) and launched at most LAUNCH_PER_FRAME per rendered frame (a chain of
+   *  barrels next to a sidewalk used to spawn 5 ragdolls per explosion inside one physics step). */
   _onExplosion(e) {
     const p = e?.position; if (!p) return;
     const R = e.radius || 10, F = e.force || 14;
@@ -378,10 +389,9 @@ export class BloodSystem {
         const w = crowd.walkers[i];
         const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz);
         if (d > R * 0.8) continue;
-        const k = F * 1.25 * Math.sqrt(Math.max(0, 1 - d / R)) + 3;
-        const ix = d > 0.01 ? dx / d : Math.random() - 0.5, iz = d > 0.01 ? dz / d : Math.random() - 0.5;
-        _v.set(ix * k, k * 0.85 + 4, iz * k);
-        this._launchWalker(w, _v, k, e.car && e.car.isLocal !== undefined ? e.car : null, 'blast');
+        if (this._blastQ.some((q) => q.w === w)) continue; // already flagged by an earlier blast of the chain
+        if (this._blastQ.length >= BLAST_Q_MAX) break;
+        this._blastQ.push({ w, entry: w.entry, kind: w.kind, type: w.type, px: p.x, pz: p.z, R, F, car: e.car && e.car.isLocal !== undefined ? e.car : null, t: this.time });
         n++;
       }
       crowd.panic(p.x, p.z, R * 2.2);
@@ -393,6 +403,28 @@ export class BloodSystem {
       const k = F * Math.sqrt(1 - d / R), m = r.rd.mass;
       r.rd.applyImpulse({ x: (dx / (d || 1)) * k * m, y: (k * 0.8 + 3) * m, z: (dz / (d || 1)) * k * m });
       if (this.gore && d < R * 0.4 && Math.random() < 0.6) this._dismember(r, null, 30, 1);
+    }
+  }
+
+  /** FIX-HITCH2: launch queued blast victims, LAUNCH_PER_FRAME per rendered frame (the frame share is reset in update()).
+   *  The kick is computed from where the walker is NOW (it was panicking for a step or two), with the same formula. */
+  _drainBlastQ() {
+    const Q = this._blastQ, crowd = this.crowd;
+    if (!Q.length) return;
+    if (!crowd || !this.enabled) { Q.length = 0; return; }
+    while (Q.length && this._launchLeft > 0) {
+      const q = Q.shift();
+      const w = q.w;
+      // still the same living individual? (slots are recycled: entry/kind/type must match and it must still be alive)
+      const idx = crowd.walkers.indexOf(w);
+      if (idx < 0 || idx >= crowd.count || w.entry !== q.entry || w.kind !== q.kind || w.type !== q.type) continue;
+      if (this.time - q.t > 0.5) continue; // stale (should not happen: drained every frame)
+      const dx = w.x - q.px, dz = w.z - q.pz, d = Math.hypot(dx, dz);
+      const k = q.F * 1.25 * Math.sqrt(Math.max(0, 1 - d / q.R)) + 3;
+      const ix = d > 0.01 ? dx / d : Math.random() - 0.5, iz = d > 0.01 ? dz / d : Math.random() - 0.5;
+      _v.set(ix * k, k * 0.85 + 4, iz * k);
+      this._launchLeft--;
+      this._launchWalker(w, _v, k, q.car, 'blast');
     }
   }
 
@@ -616,8 +648,18 @@ export class BloodSystem {
       } catch (e) { console.error('[blood] getup', e); }
     }
     if (rd.noBlood && rag.id >= 0 && this.crowd) this.crowd.unout(rag.id); // (gore off, getup failed)
+    // FIX-HITCH2: physics stops now (bodies disabled, meshes stay in the last pose); the corpse bake (11 geometry clones +
+    // merge + ground ray, ~0.5-3 ms) runs from update(), 1 per frame. Freezes come in bursts exactly in the crash frames
+    // (the ragdoll cap is hit when a blast launches several walkers).
+    try { rd.update(0); rd.halt?.(); } catch {}
+    this._bakeQ.push(rag);
+  }
+
+  /** Deferred second half of _freeze: corpse mesh (one merged geometry), blood pool, eviction. */
+  _bakeCorpse(rag) {
+    const rd = rag.rd;
+    if (rd.disposed) return;
     try {
-      rd.update(0);
       const t = rd.torso.translation();
       // sank in the harbour / sea: no corpse (it would sit on the bed forever)
       let sunk = false;
@@ -783,6 +825,7 @@ export class BloodSystem {
   // ------------------------------------------------------------------ per render frame
   update(dt) {
     const t0 = performance.now();
+    this._launchLeft = LAUNCH_PER_FRAME; // FIX-HITCH2: new frame -> new share of blast launches
     try {
       const on = this.enabled;
       if (on) this._ensureCrowd();
@@ -798,6 +841,7 @@ export class BloodSystem {
         }
       }
       for (const r of this.rags) r.rd.update(dt);
+      if (this._bakeQ.length) { let n = this._bakeQ.length > 6 ? 2 : 1; while (n-- > 0 && this._bakeQ.length) this._bakeCorpse(this._bakeQ.shift()); }
       if (this._camRag && this.time - this._camT > 3) { this._camRag = null; try { this.mode._clearFollow(); } catch {} }
       this._updateSpurts(dt);
       // corpses stay for the whole event (FIX-NORESPAWN): only distance-hidden (1 draw each, frustum-culled by three)
@@ -924,6 +968,8 @@ export class BloodSystem {
     this.decals = null;
     for (const r of this.rags) { try { r.rd.dispose(); } catch {} }
     this.rags.length = 0;
+    for (const r of this._bakeQ) { try { r.rd.dispose(); } catch {} }
+    this._bakeQ.length = 0;
     while (this.corpses.length) this._removeCorpse(this.corpses.length - 1);
     for (const s of this.spurts) { s.active = false; s.rag = null; s.body = null; }
     try { this.crowd?.dispose(); } catch (e) { console.error('[blood] dispose', e); }
