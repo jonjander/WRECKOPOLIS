@@ -283,7 +283,7 @@ export class Director {
         s.dur = s.type === 'boom' ? 3.6 : 3.8;
         s.center.copy(s.ev?.position || cp);
         s.ang = rand() * Math.PI * 2; s.angVel = pickSign() * 0.32;
-        s.r = s.type === 'boom' ? 19 : 9 + rand() * 3; s.h = s.type === 'boom' ? 7.5 : 3 + rand() * 1.5;
+        s.r = s.type === 'boom' ? 24 : 11 + rand() * 3; s.h = s.type === 'boom' ? 9 : 3.8 + rand() * 1.5;
         // pick the orbit start angle with a clear view (city blocks would otherwise pull the lens into the fireball/smoke)
         if (this.rig.getPhysics()) {
           _c.copy(s.center); _c.y += 1.2;
@@ -299,6 +299,7 @@ export class Director {
             if (clear > bestClear) { bestClear = clear; bestA = a; if (clear === 3) break; }
           }
           s.ang = bestA;
+          if (bestClear < 3) s.angVel *= 0.25; // tight street: hold the clear angle instead of sweeping into a wall
         }
         return true;
       }
@@ -611,7 +612,8 @@ export class Director {
         if (s.type === 'trackside') {
           // TV zoom: keep the car at a roughly constant screen size, widen as it comes close
           const target = clamp(2 * Math.atan(5.5 / Math.max(1, d)) * 180 / Math.PI, 13, 58);
-          s.fov += (target - s.fov) * expK(2.2, dt);
+          // widen fast (a car closing at 150 km/h used to fill the whole telephoto frame), zoom in slowly
+          s.fov += (target - s.fov) * expK(target > s.fov ? 7 : 2.2, dt);
           out.fov = s.fov;
           if (s.passed && (along > 30 || d > 70)) return false;
           if (!s.passed && d > 160 && s.age > 3) return false; // car went elsewhere
@@ -655,7 +657,8 @@ export class Director {
         rig.carLift(out.pos, this.list, null, s, dt);
         s.look.lerp(_c, expK(6, dt));
         out.look.copy(s.look);
-        out.fov = lerp(54, 46, smoothstep(s.age / s.dur));
+        // a blast fills a long lens with fireball/bloom: frame booms wide, crashes tighter
+        out.fov = s.type === 'boom' ? lerp(70, 58, smoothstep(s.age / s.dur)) : lerp(54, 46, smoothstep(s.age / s.dur));
         return true;
       }
       case 'ragdoll': {

@@ -11,7 +11,7 @@ import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { args } from '../core/env.js';
 
-const DERBY_DAMAGE_SCALE = 0.92, DERBY_DAMAGE_END = 1.45, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
+const DERBY_DAMAGE_SCALE = 1.0, DERBY_DAMAGE_END = 1.8, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
 export class DerbyMode extends Mode {

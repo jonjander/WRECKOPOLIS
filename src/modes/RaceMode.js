@@ -16,7 +16,7 @@ const wrap01 = (x) => ((x % 1) + 1) % 1;
 const wrapHalf = (x) => { x = wrap01(x); return x > 0.5 ? x - 1 : x; };
 const ORD = (n) => n + (n % 10 === 1 && n % 100 !== 11 ? 'ST' : n % 10 === 2 && n % 100 !== 12 ? 'ND' : n % 10 === 3 && n % 100 !== 13 ? 'RD' : 'TH');
 
-const PLAYER_DAMAGE_SCALE = 0.55, AI_DAMAGE_SCALE = 1.5;
+const PLAYER_DAMAGE_SCALE = 0.55, AI_DAMAGE_SCALE = 1.35;
 
 export class RaceMode extends Mode {
   async load() {

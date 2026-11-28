@@ -1225,6 +1225,8 @@ export class Car {
     // one blast never wrecks a healthy car on its own (cars still fly): stops a wreck -> car explosion -> wreck runaway
     // through a whole pack (7 wrecks in 30 s on docks); protected player cars take even less
     dmg = Math.min(dmg, this.damageTakenScale < 1 ? 0.22 : 0.45);
+    // protected player car: blasts (usually AI wrecks cooking off next to you) never deliver the final blow
+    if (this.damageTakenScale < 1) dmg = Math.min(dmg, Math.max(0, this.health - 0.1) / this.damageTakenScale);
     _q1.copy(this._curQuat).invert();
     const dl = _v4.copy(dir).negate().applyQuaternion(_q1); // direction toward the blast in local space
     const zone = Math.abs(dl.z) >= Math.abs(dl.x) ? (dl.z > 0 ? 'front' : 'rear') : (dl.x > 0 ? 'left' : 'right');
