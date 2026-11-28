@@ -242,6 +242,7 @@ export class Car {
     this._rpmTarget = this.rpm;
     this._flipT = 0; this._wreckT = 0;
     this._chaosT = 0; // > 0: stabilizers mostly off (after big hits / blasts)
+    this._bodyTouchT = -10; // last time the chassis touched the world (tumbling vs. flying)
     this._ignoreDv = 2;
     this._landPending = false; this._airVel = new THREE.Vector3(); this._groundN = new THREE.Vector3(0, 1, 0);
     this._contacts = [0, 1, 2, 3].map(() => ({ mine: -1, other: -1, ud: null, force: 0 }));
@@ -647,8 +648,12 @@ export class Car {
 
     // ---------------- airtime / landing ----------------
     if (nContact === 0) {
-      if (!this.airborne) { this.airSpin.pitch = 0; this.airSpin.roll = 0; this.airSpin.yaw = 0; }
-      this.airTime += dt; this.airborne = true;
+      // tumbling along the ground on the roof/side is not air: airTime / tricks / air nitro only count free flight
+      const tumbling = this._time - this._bodyTouchT < 0.12;
+      if (!this.airborne || tumbling) { this.airSpin.pitch = 0; this.airSpin.roll = 0; this.airSpin.yaw = 0; }
+      if (tumbling) { this.airTime = 0; this._landPending = false; }
+      else this.airTime += dt;
+      this.airborne = true;
       this._airVel.copy(vel);
       // accumulate rotation about the car's own axes (for trick scoring): pitch + = nose down, roll + = right side down, yaw + = left
       this.airSpin.pitch += w.dot(left) * dt; this.airSpin.roll += w.dot(fwd) * dt; this.airSpin.yaw += w.dot(up) * dt;
@@ -866,6 +871,7 @@ export class Car {
     // scraping decays unless refreshed
     let scrapeTarget = 0;
     if (this._nContacts > 0) {
+      for (let i = 0; i < this._nContacts; i++) { const k = this._contacts[i].ud?.kind; if (k === 'static' || k === 'car' || k === 'prop') { this._bodyTouchT = this._time; break; } }
       if (this._ignoreDv > 0) { this._ignoreDv--; }
       else {
         const c = this._pickContact();

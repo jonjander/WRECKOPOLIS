@@ -6,6 +6,8 @@
 // nitro wall crash (ejection), 3 T-bone a parked van, 4 big air off the steep kicker, 5 skidpad (full lock at speed).
 // Each ends with an explosion + respawn.
 // --netghost adds a REMOTE proxy of your car fed by getNetState() 120 ms late (tests net smoothing + remote parts/ejection).
+// --booms[=sec] periodic explosions beside the autopilot car; --closeup[=side|front|chase] trackside camera; --stack car-on-car;
+// --dyno[=nitro|brake|slalom] all 8 cars on a 3 km strip (0-100, top speed, braking, high-speed lane-change stability).
 // --stats logs vehicle telemetry every 0.5 s.  --dev-car-all spawns one of every car in a row (handling comparison).
 import * as THREE from 'three';
 import { createEnvironment } from '../world/environment.js';
@@ -238,6 +240,7 @@ export async function run(ctx, args) {
       return true;
     });
   }
+  const kmh0 = (c) => c.speedKmh;
   const dynoStep = (dt) => {
     for (const d of dyno) {
       const c = d.car, k = c.controls;
@@ -250,6 +253,13 @@ export async function run(ctx, args) {
         if (d.b0 && !d.bDist && c.speedKmh < 1) d.bDist = c.position.distanceTo(d.b0);
       }
       k.steer = THREE.MathUtils.clamp(head * 3 + (c.position.x - d.x) * 0.05, -1, 1); // +X is the car's left
+      // --dyno=slalom: keyboard-style full-lock lane changes at top speed (high-speed stability check)
+      if (args.dyno === 'slalom' && d.t > 16) {
+        k.steer = Math.sin((d.t - 16) * 2.2) > 0 ? 1 : -1;
+        d.maxDrift = Math.max(d.maxDrift || 0, Math.abs(c.driftAngle));
+        d.minUp = Math.min(d.minUp ?? 1, new THREE.Vector3(0, 1, 0).applyQuaternion(c.quaternion).y);
+        if (!d.slalomV) d.slalomV = kmh0(c);
+      }
       const kmh = c.speedKmh;
       if (!d.t100 && kmh >= 100) d.t100 = d.t;
       if (d.t <= 5) d.v5 = kmh; if (d.t <= 10) d.v10 = kmh; if (d.t <= 20) d.v20 = kmh;
@@ -257,7 +267,7 @@ export async function run(ctx, args) {
     }
     if (dyno.length && !dyno.reported && dyno[0].t > (parseFloat(args.dynoTime) || 38)) {
       dyno.reported = true;
-      for (const d of dyno) log(`DYNO ${d.car.spec.id.padEnd(9)} 0-100=${d.t100 ? d.t100.toFixed(1) + 's' : '--'} v5=${d.v5.toFixed(0)} v10=${d.v10.toFixed(0)} v20=${d.v20.toFixed(0)} vmax=${d.vmax.toFixed(0)} target=${d.car.tune.topSpeed} gear=${d.car.gear} hp=${(d.car.health * 100).toFixed(0)}${d.bDist ? ' brake100=' + d.bDist.toFixed(1) + 'm' : ''}`);
+      for (const d of dyno) log(`DYNO ${d.car.spec.id.padEnd(9)} 0-100=${d.t100 ? d.t100.toFixed(1) + 's' : '--'} v5=${d.v5.toFixed(0)} v10=${d.v10.toFixed(0)} v20=${d.v20.toFixed(0)} vmax=${d.vmax.toFixed(0)} target=${d.car.tune.topSpeed} gear=${d.car.gear} hp=${(d.car.health * 100).toFixed(0)}${d.bDist ? ' brake100=' + d.bDist.toFixed(1) + 'm' : ''}${d.slalomV ? ` slalom@${d.slalomV.toFixed(0)}: maxDrift=${(d.maxDrift * 57.3).toFixed(0)}deg minUp=${d.minUp.toFixed(2)}` : ''}`);
     }
   };
 
@@ -327,6 +337,12 @@ export async function run(ctx, args) {
   const autopilot = (dt) => {
     const c = local.controls, car = local;
     auto.t += dt;
+    // --booms[=sec]: periodic blast a few metres beside the car while driving (explosion response test)
+    if (args.booms) {
+      auto.boomT += dt;
+      const every = parseFloat(args.booms) > 0 ? parseFloat(args.booms) : 6;
+      if (auto.boomT > every) { auto.boomT = 0; boom(car.position.clone().addScaledVector(car.forward, 4).add(new THREE.Vector3(car.forward.z * 4, 0, -car.forward.x * 4))); }
+    }
     if (auto.phase === 'crashed') {
       c.throttle = 0; c.brake = 1; c.steer = 0; c.nitro = false; c.handbrake = false;
       auto.wait += dt;
