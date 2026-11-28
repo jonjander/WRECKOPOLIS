@@ -810,11 +810,13 @@ export class FX {
         float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
         void main() {
-          float v = 1.0 - vUv.y; // 0 at the pipe, 1 at the tip
+          // clamp: MSAA evaluates edge samples at the pixel centre, extrapolating varyings outside [0,1]
+          // -> pow(negative) = NaN, which additive blending would write straight into the HDR buffer.
+          float v = clamp(1.0 - vUv.y, 0.0, 1.0); // 0 at the pipe, 1 at the tip
           float n = n2(vec2(vUv.x * 7.0, v * 4.0 - uTime * 16.0)) * 0.6 + n2(vec2(vUv.x * 13.0, v * 9.0 - uTime * 27.0)) * 0.4;
-          float a = pow(1.0 - v, 1.3) * smoothstep(0.0, 0.06, v + 0.02) * (0.55 + 0.75 * n) * pow(vRim, 1.4);
+          float a = pow(1.0 - v, 1.3) * smoothstep(0.0, 0.06, v + 0.02) * (0.55 + 0.75 * n) * pow(clamp(vRim, 0.0, 1.0), 1.4);
           vec3 col = v < 0.45 ? mix(uA, uB, v / 0.45) : mix(uB, uC, (v - 0.45) / 0.55);
-          gl_FragColor = vec4(col * a * uI, 0.0);
+          gl_FragColor = vec4(max(col * a * uI, vec3(0.0)), 0.0);
         }`,
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,

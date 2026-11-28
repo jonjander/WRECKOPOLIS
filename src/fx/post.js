@@ -24,6 +24,7 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { args } from '../core/env.js';
 
 const MAX_SHOCKS = 4;
 const SHOCK_DURATION = 0.85;
@@ -202,14 +203,29 @@ export function createPostPipeline(renderer, scene, camera, { quality = 'high' }
   // Sanitize HDR: a single NaN/Inf pixel (degenerate normal, bad shader math) would be smeared across the whole
   // screen by the bloom blur and turn the frame black. Kill NaN/Inf and clamp extreme HDR before bloom.
   const sanitize = new ShaderPass({
-    uniforms: { tDiffuse: { value: null } },
+    uniforms: { tDiffuse: { value: null }, uTexel: { value: new THREE.Vector2(1 / 1920, 1 / 1080) } },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    // NaN -> average of the valid 4-neighbours (invisible instead of a black speck); +Inf / half-float overflow -> clamped
+    // bright (it was "too bright", not "black"); negative -> 0. Real NaN sources should still be fixed at the source.
+    fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 uTexel; varying vec2 vUv;
+      bool isNan3(vec3 c) { return !(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b); }
+      vec3 fixV(vec3 c) { return clamp(c, vec3(0.0), vec3(48.0)); }
       void main(){ vec4 c = texture2D(tDiffuse, vUv);
-        bool bad = !(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b) || !(c.a == c.a) || any(greaterThan(abs(c.rgb), vec3(65000.0)));
-        gl_FragColor = bad ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(min(c.rgb, vec3(48.0)), c.a); }`,
+        if (isNan3(c.rgb)) {
+          vec3 s = vec3(0.0); float n = 0.0;
+          vec3 a = texture2D(tDiffuse, vUv + vec2(uTexel.x, 0.0)).rgb; if (!isNan3(a)) { s += fixV(a); n += 1.0; }
+          a = texture2D(tDiffuse, vUv - vec2(uTexel.x, 0.0)).rgb; if (!isNan3(a)) { s += fixV(a); n += 1.0; }
+          a = texture2D(tDiffuse, vUv + vec2(0.0, uTexel.y)).rgb; if (!isNan3(a)) { s += fixV(a); n += 1.0; }
+          a = texture2D(tDiffuse, vUv - vec2(0.0, uTexel.y)).rgb; if (!isNan3(a)) { s += fixV(a); n += 1.0; }
+          gl_FragColor = NANCOLOR;
+        } else {
+          gl_FragColor = vec4(fixV(c.rgb), (c.a == c.a) ? c.a : 1.0);
+        }
+      }`,
   });
-  if (quality !== 'low') composer.addPass(sanitize);
+  const nanDebug = !!args().nanDebug;
+  sanitize.material.fragmentShader = sanitize.material.fragmentShader.replace('NANCOLOR', nanDebug ? 'vec4(30.0, 0.0, 30.0, 1.0)' : 'vec4(n > 0.0 ? s / n : vec3(0.0), 1.0)');
+  if (quality !== 'low' || nanDebug) composer.addPass(sanitize);
 
   let bloom = null;
   const BLOOM_STRENGTH = 0.55;
@@ -275,6 +291,7 @@ export function createPostPipeline(renderer, scene, camera, { quality = 'high' }
       composer.setPixelRatio(pixelRatio);
       composer.setSize(w, h);
       U.uRes.value.set(Math.max(1, w * pixelRatio), Math.max(1, h * pixelRatio));
+      sanitize.uniforms.uTexel.value.set(1 / Math.max(1, w * pixelRatio), 1 / Math.max(1, h * pixelRatio));
     },
     setScene(s, c) { renderPass.scene = s; renderPass.camera = c; },
     dispose() {
