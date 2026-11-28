@@ -84,7 +84,7 @@ export function fmtTime(sec, digits = 2) {
   if (sec === null || sec === undefined || !isFinite(sec)) return '--:--.--';
   sec = Math.max(0, sec);
   const m = Math.floor(sec / 60), s = sec - m * 60;
-  const ss = s.toFixed(digits).padStart(digits + 3, '0');
+  const ss = s.toFixed(digits).padStart(digits ? digits + 3 : 2, '0');
   return `${m}:${ss}`;
 }
 

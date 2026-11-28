@@ -86,8 +86,8 @@ export class Hud {
     this.derby = h('div', 'wk-derby wk-hide', '<div><span class="k">ALIVE</span><span class="v a"></span></div><div><span class="k">TIME</span><span class="v t"></span></div><div><span class="k">POINTS</span><span class="v p"></span></div>');
     this.dA = this.derby.querySelector('.a'); this.dT = this.derby.querySelector('.t'); this.dP = this.derby.querySelector('.p');
     // stunt
-    this.stunt = h('div', 'wk-stunt wk-hide', '<div class="nm"></div><div class="att"></div><div class="ph"></div><div class="sc"></div><div class="lb"></div>');
-    this.stNm = this.stunt.querySelector('.nm'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
+    this.stunt = h('div', 'wk-stunt wk-hide', '<div class="ttl"></div><div class="att"></div><div class="ph"></div><div class="sc"></div><div class="lb"></div>');
+    this.stNm = this.stunt.querySelector('.ttl'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
     this.stSc = this.stunt.querySelector('.sc'); this.stLb = this.stunt.querySelector('.lb');
     this.aim = h('div', 'wk-aim wk-hide');
     this.aim.innerHTML = `<svg viewBox="-110 -110 220 220">
@@ -202,7 +202,7 @@ export class Hud {
       const tgt = rig && rig.spectateTarget;
       setText(this.specNm, (hs.spectateName || tgt?.name || '—').toUpperCase());
       const col = tgt?.color || '#fff'; if (p.specCol !== col) { p.specCol = col; this.specChip.style.background = col; }
-      setText(this.tvLbl, rig?.shotLabel || 'LIVE CAM');
+      setText(this.tvLbl, String(rig?.shotLabel || 'LIVE CAM').replace(/^WRECK-TV LIVE$/, 'WRECK-TV'));
     }
     const driving = !spectating;
 
@@ -216,7 +216,8 @@ export class Hud {
     }
     // --- lap + times
     const showLap = driving && hs.laps > 0 && kind === 'race';
-    toggleCls(this.lapBox, 'wk-hide', !(driving && (showLap || hs.raceTime > 0) && kind !== 'stunt'));
+    toggleCls(this.lapBox, 'wk-hide', !(driving && (showLap || hs.raceTime > 0) && kind === 'race'));
+    toggleCls(this.el, 'spec', spectating || !showPos);
     toggleCls(this.lap, 'wk-hide', !showLap);
     if (showLap) {
       const lap = Math.max(1, Math.min(hs.laps, hs.lap || 1));
@@ -433,26 +434,24 @@ export class Hud {
     c.fillStyle = hs.nitroActive ? '#19d3ff' : '#ff2d3c'; c.beginPath(); c.moveTo(-14 * u, -4.5 * u); c.lineTo(108 * u, -1.2 * u); c.lineTo(108 * u, 1.2 * u); c.lineTo(-14 * u, 4.5 * u); c.closePath(); c.fill();
     c.restore();
     c.fillStyle = '#ffd21a'; c.strokeStyle = '#15121f'; c.lineWidth = 4 * u; c.beginPath(); c.arc(0, 0, 13 * u, 0, TAU); c.fill(); c.stroke();
-    // digital speed
-    c.textAlign = 'right'; c.textBaseline = 'alphabetic';
-    c.font = `${78 * u}px Teko, sans-serif`;
-    c.lineWidth = 8 * u; c.strokeStyle = '#15121f'; c.lineJoin = 'round';
+    // digital speed (bottom gap of the dial)
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic'; c.lineJoin = 'round';
+    c.font = `${70 * u}px Teko, sans-serif`;
+    c.lineWidth = 9 * u; c.strokeStyle = '#15121f';
     const txt = String(Math.round(sp));
-    c.strokeText(txt, 58 * u, 92 * u); c.fillStyle = '#fff'; c.fillText(txt, 58 * u, 92 * u);
-    c.font = `${15 * u}px Bungee, sans-serif`; c.textAlign = 'left'; c.fillStyle = '#19d3ff';
-    c.fillText('KM/H', 62 * u, 90 * u);
-    // gear box
+    c.strokeText(txt, 0, 96 * u); c.fillStyle = hs.nitroActive ? '#b8f6ff' : '#fff'; c.fillText(txt, 0, 96 * u);
+    c.font = `${13 * u}px Bungee, sans-serif`; c.fillStyle = '#19d3ff';
+    c.fillText('KM/H', 0, 116 * u);
+    // gear badge (sticker on the bottom-left of the dial, outside the needle sweep)
     if (gear) {
-      c.save(); c.translate(86 * u, 40 * u); c.transform(1, 0, -0.2, 1, 0, 0);
-      c.fillStyle = '#15121f'; c.fillRect(-17 * u, -24 * u, 40 * u, 46 * u);
-      c.fillStyle = gear === 'R' ? '#ff2d3c' : '#ffd21a'; c.fillRect(-20 * u, -27 * u, 40 * u, 46 * u);
-      c.fillStyle = '#15121f'; c.font = `${36 * u}px Bungee, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(gear, 0, -3 * u);
+      c.save(); c.translate(-104 * u, 100 * u); c.transform(1, 0, -0.22, 1, 0, 0);
+      c.fillStyle = '#15121f'; c.fillRect(-18 * u, -21 * u, 42 * u, 46 * u);
+      c.fillStyle = gear === 'R' ? '#ff2d3c' : '#ffd21a'; c.fillRect(-22 * u, -25 * u, 42 * u, 46 * u);
+      c.lineWidth = 3 * u; c.strokeStyle = '#fff'; c.strokeRect(-22 * u, -25 * u, 42 * u, 46 * u);
+      c.fillStyle = '#15121f'; c.font = `${32 * u}px Bungee, sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(gear, -1 * u, -1 * u);
       c.restore();
     }
-    // rpm label
-    c.font = `${12 * u}px Bungee, sans-serif`; c.fillStyle = 'rgba(255,255,255,.6)'; c.textAlign = 'center';
-    c.fillText('RPM ×1000', 0, -38 * u);
     c.restore();
   }
 

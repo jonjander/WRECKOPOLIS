@@ -20,8 +20,11 @@ import { h } from './menu.js';
 import { Hud } from './hud.js';
 import { SCREENS } from './screens.js';
 import { TAGLINES, pick, ordinal, escapeHtml } from './data.js';
+import { args } from '../core/env.js';
+import { runUiTest } from './uitest.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
+const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
 
 export class UI {
   constructor(game) {
@@ -35,6 +38,7 @@ export class UI {
     this.lastQuick = null;
     this.frame = 0;
     this._shownFrame = -1;
+    this._focusMem = {};
 
     this.hud = new Hud(this);
     this.screensLayer = h('div', 'wk-layer');
@@ -72,6 +76,7 @@ export class UI {
     subs.on('session:changed', ({ state } = {}) => {
       if (state?.phase === 'podium' && (this.screen === 'results' || this.screen === 'hud')) this.show('podium', { standings: state.standings });
     });
+    try { if (args().uiTest) runUiTest(this); } catch (e) { console.error(e); }
   }
 
   get rem() { return this._rem || 16; }
@@ -118,6 +123,7 @@ export class UI {
     if (screen === 'stunts') data = { ...data, kind: 'stunt' };
     if (this.cur) {
       const old = this.cur; this.cur = null;
+      if (old.menu && FOCUS_MEMORY.has(prev)) this._focusMem[prev] = old.menu.index;
       try { old.dispose(); } catch (e) { console.error('[ui] screen dispose failed', e); }
       old.el.classList.add('out');
       setTimeout(() => old.el.remove(), 170);
@@ -129,6 +135,8 @@ export class UI {
     const Cls = SCREENS[screen];
     if (Cls) {
       this.cur = new Cls(this, data);
+      const mem = this._focusMem[screen];
+      if (mem !== undefined && this.cur.menu && FOCUS_MEMORY.has(screen) && this.cur.menu._enabled(mem)) { this.cur.menu.index = mem; this.cur.menu.refresh(); }
       this.screensLayer.appendChild(this.cur.el);
     }
     if (screen === 'pause') { try { g.setPaused(true); } catch {} }
@@ -198,8 +206,9 @@ export class UI {
     const g = this.game;
     try {
       const fresh = this.frame === this._shownFrame + 1 || this.frame === this._shownFrame;
+      const scr = this.screen;
       if (this.cur && !fresh) this.cur.update(dt);
-      if (this.screen === 'hud' && !fresh) {
+      if (this.screen === 'hud' && scr === 'hud' && !fresh) {
         if (g.input.pressed('pause')) { this.sfx('select'); this.show('pause'); }
         else {
           const rig = g.cameraRig;

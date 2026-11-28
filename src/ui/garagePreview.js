@@ -73,9 +73,9 @@ export class GaragePreview {
       this.carHolder.add(root);
       // fit camera distance to car size
       const len = spec.dims?.length ?? 4.6;
-      const d = 6.4 + (len - 4.5) * 1.1;
-      this.camera.position.set(d * 0.86, 2.0 + (spec.dims?.height ?? 1.4) * 0.35, d);
-      this.camera.lookAt(0, 0.55, 0);
+      const d = 9.6 + (len - 4.5) * 1.4;
+      this.camera.position.set(d * 0.78, 2.9 + (spec.dims?.height ?? 1.4) * 0.3, d);
+      this.camera.lookAt(0, 0.45, 0);
       this.pop = 0;
     } catch (e) { console.error('[ui] garage preview setCar failed', e); }
   }

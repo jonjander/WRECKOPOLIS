@@ -29,7 +29,7 @@ export const CSS = `
 @keyframes wkSlideR { from { opacity:0; transform: translateX(140%) skewX(20deg); } 70% { opacity:1; transform: translateX(-4%) skewX(4deg);} to { opacity:1; transform:none; } }
 @keyframes wkDrop { from { opacity:0; transform: translateY(-60%) scale(1.3) rotate(-4deg); } 60% { opacity:1; transform: translateY(4%) scale(.97) rotate(1deg);} to { opacity:1; transform:none; } }
 @keyframes wkPop { 0% { opacity:0; transform: scale(2.6) rotate(-8deg); } 35% { opacity:1; transform: scale(.9) rotate(2deg);} 55% { transform: scale(1.06) rotate(-1deg);} 100% { opacity:1; transform: scale(1) rotate(0);} }
-@keyframes wkCount { 0% { opacity:0; transform: scale(3.2) skewX(-10deg); } 22% { opacity:1; transform: scale(.92) skewX(-10deg);} 34% { transform: scale(1.05) skewX(-10deg);} 80% { opacity:1; transform: scale(1) skewX(-10deg);} 100% { opacity:0; transform: scale(.6) skewX(-10deg) translateY(30%);} }
+@keyframes wkCount { 0% { opacity:.2; transform: scale(3.2) skewX(-10deg); } 14% { opacity:1; transform: scale(.92) skewX(-10deg);} 26% { transform: scale(1.05) skewX(-10deg);} 85% { opacity:1; transform: scale(1) skewX(-10deg);} 100% { opacity:.3; transform: scale(.7) skewX(-10deg) translateY(20%);} }
 @keyframes wkWobble { 0%,100% { transform: skewX(-9deg) rotate(-2deg); } 50% { transform: skewX(-6deg) rotate(-1deg) scale(1.015); } }
 @keyframes wkShine { 0% { background-position: -200% 0; } 60%,100% { background-position: 200% 0; } }
 @keyframes wkBlink { 0%,49% { opacity:1; } 50%,100% { opacity:.25; } }
@@ -95,7 +95,7 @@ export const CSS = `
 .wk-toast.warn { border-left-color: var(--y); } .wk-toast.error { border-left-color: var(--r); background: linear-gradient(90deg, rgba(150,10,30,.92), rgba(200,30,60,.85)); }
 .wk-toast.good { border-left-color: var(--g); }
 .wk-toast.out { animation: wkFadeOut .2s ease-in forwards; }
-.wk-music { position:absolute; left:2rem; bottom:9.5rem; display:flex; align-items:stretch; transform: skewX(-12deg); animation: wkSlideL .3s cubic-bezier(.2,1.2,.35,1) both;
+.wk-music { position:absolute; left:2rem; bottom:12rem; display:flex; align-items:stretch; transform: skewX(-12deg); animation: wkSlideL .3s cubic-bezier(.2,1.2,.35,1) both;
   box-shadow: .35rem .35rem 0 rgba(21,18,31,.7); }
 .wk-music .n { font-family: var(--ft); font-size: 1.6rem; background: var(--m); color:#fff; padding: .15rem .7rem; display:flex; align-items:center; }
 .wk-music .t { font-family: var(--fn); font-size: 1.9rem; letter-spacing:.04em; background: rgba(255,255,255,.95); color: var(--ink); padding: .1rem 1.1rem 0; line-height:1.3; }
@@ -184,7 +184,8 @@ export const CSS = `
 .wk-loading::before { content:''; position:absolute; inset:0; background: ${HALFTONE_DARK}; opacity:.6; }
 .wk-loading::after { content:''; position:absolute; inset:0; background: ${NOISE}; opacity:.25; mix-blend-mode: multiply; }
 .wk-load-band { position:absolute; left:-5%; right:-5%; top: 30%; height: 40%; background: linear-gradient(90deg, var(--m), #8a2be2); transform: skewY(-5deg); box-shadow: 0 .8rem 0 var(--ink), 0 -.8rem 0 var(--ink); z-index:1; }
-.wk-load-in { position:absolute; left: 7%; top: 33%; z-index:2; }
+.wk-load-ghost { position:absolute; right:-2rem; top: 31%; z-index:1; font-family: var(--ft); font-size: 17rem; line-height:1; color: transparent; -webkit-text-stroke: .25rem rgba(255,255,255,.35); transform: skewY(-5deg) skewX(-10deg); white-space:nowrap; animation: wkSlideR .5s .1s both; }
+.wk-load-in { position:absolute; left: 7%; top: 37%; z-index:2; }
 .wk-load-in .kind { animation: wkSlideL .3s .05s both; }
 .wk-load-in .name { font-family: var(--ft); font-size: 6.2rem; line-height:1; color:#fff; text-shadow: .06em .06em 0 var(--r), .12em .12em 0 var(--ink); transform: skewX(-10deg); margin-top:.8rem; animation: wkSlideL .35s .1s cubic-bezier(.2,1.2,.35,1) both; white-space:nowrap; }
 .wk-load-in .sub { font-family: var(--fn); font-size: 2.1rem; letter-spacing:.06em; margin-top:.4rem; color: var(--y); text-shadow: .1rem .1rem 0 var(--ink); animation: wkSlideL .35s .16s both; }
@@ -223,7 +224,7 @@ export const CSS = `
 .wk-confetti i { position:absolute; top:-5vh; width:.7rem; height:1.1rem; animation: wkConfetti linear infinite; }
 
 /* ---------- pause / overlay ---------- */
-.wk-dim { position:absolute; inset:0; background: linear-gradient(110deg, rgba(255,47,160,.28), rgba(25,211,255,.18)); pointer-events:auto; }
+.wk-dim { position:absolute; inset:0; background: linear-gradient(110deg, rgba(255,47,160,.16), rgba(25,211,255,.12)); backdrop-filter: saturate(1.25) blur(1.5px); pointer-events:auto; }
 .wk-pause { position:absolute; left: 50%; top: 50%; width: 30rem; margin-left:-15rem; margin-top:-14rem; animation: wkDrop .25s cubic-bezier(.2,1.3,.4,1) both; }
 
 /* ---------- HUD ---------- */
@@ -241,6 +242,7 @@ export const CSS = `
 .wk-times { font-family: var(--fn); font-size: 1.7rem; line-height: 1; letter-spacing:.04em; text-shadow: .09rem .09rem 0 var(--ink); margin-top:.2rem; }
 .wk-times .k { color: var(--y); margin-right:.5rem; font-size: 1.3rem; }
 .wk-times .best { color: var(--g); }
+.wk-hud.spec .wk-stand { top: 5.2rem; }
 .wk-stand { position:absolute; left: 2rem; top: 15.6rem; display:flex; flex-direction:column; gap:.16rem; width: 17rem; }
 .wk-srow { display:flex; align-items:center; gap:.45rem; height: 1.75rem; padding: 0 .6rem 0 .4rem; background: rgba(28,22,80,.6); transform: skewX(-12deg); font-size: 1rem; transition: background .2s; }
 .wk-srow > * { transform: skewX(12deg); }
@@ -316,7 +318,7 @@ export const CSS = `
 .wk-derby .v { font-family: var(--fn); font-size: 2.6rem; line-height: .95; }
 .wk-derby .v.low { color: var(--r); animation: wkBlink .5s infinite; }
 .wk-stunt { position:absolute; left: 2rem; top: 1.6rem; width: 21rem; }
-.wk-stunt .nm { font-family: var(--ft); font-size: 2.1rem; line-height:1; color: var(--y); text-shadow: .06em .06em 0 var(--r), .12em .12em 0 var(--ink); transform: skewX(-10deg); }
+.wk-stunt .ttl { font-family: var(--ft); font-size: 2.1rem; line-height:1; color: var(--y); text-shadow: .06em .06em 0 var(--r), .12em .12em 0 var(--ink); transform: skewX(-10deg); }
 .wk-stunt .att { display:flex; gap:.4rem; margin-top:.6rem; align-items:center; }
 .wk-stunt .att i { width: 2rem; height: 1rem; transform: skewX(-20deg); background: rgba(255,255,255,.25); border: .12rem solid #fff; }
 .wk-stunt .att i.used { background: var(--r); } .wk-stunt .att i.cur { background: var(--y); animation: wkBlink .6s infinite; }
