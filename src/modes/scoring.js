@@ -89,10 +89,11 @@ export class ScoreKeeper {
     const e = this.get(car);
     points = Math.max(1, Math.round(points));
     if (!e.comboActive) { e.comboActive = true; e.pending = 0; e.kinds.clear(); e.count = 0; e.props = 0; e.spreeLevel = 0; }
-    e.pending += points; e.kinds.add(kind); e.count++; e.tricks++;
-    e.multiplier = Math.min(12, e.kinds.size + Math.floor((e.count - e.kinds.size) / 2));
+    e.pending += points; e.kinds.add(kind); e.tricks++;
+    e.count += kind === 'demolition' ? 0.25 : 1; // smashing 30 fence planks shouldn't max the multiplier
+    e.multiplier = Math.min(12, e.kinds.size + Math.max(0, Math.floor((e.count - e.kinds.size) / 2)));
     e.lastTrickAt = this.time; e.lastName = name; e.lastPoints = points;
-    if (car.isLocal) car.addNitro?.(Math.min(0.12, 0.015 + points / 5000));
+    if (car.isLocal) car.addNitro?.(Math.min(0.06, 0.01 + points / 8000));
     if (this._reports(car)) bus.emit('score:trick', { car, name, points, combo: Math.round(e.pending * e.multiplier), multiplier: e.multiplier });
   }
 

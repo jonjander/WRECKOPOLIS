@@ -37,7 +37,7 @@ export function drawSignText(g, text, x, y, size, { fill = '#ffd21a', stroke = '
 }
 
 /** Billboard sprite with a text label (name + score etc.). Returns {sprite, texture, material}. */
-export function makeLabelSprite(lines, { color = '#ffffff', bg = 'rgba(20,20,60,0.75)', width = 512, height = 160, scale = 6 } = {}) {
+export function makeLabelSprite(lines, { color = '#ffffff', bg = 'rgba(16,16,48,0.82)', width = 512, height = 160, scale = 6 } = {}) {
   const tex = canvasTexture(width, height, (g, w, h) => {
     g.clearRect(0, 0, w, h);
     g.fillStyle = bg;
@@ -47,7 +47,7 @@ export function makeLabelSprite(lines, { color = '#ffffff', bg = 'rgba(20,20,60,
     const n = lines.length;
     lines.forEach((ln, i) => drawSignText(g, ln, w / 2, h * (i + 0.5) / n + 2, i === 0 ? h * 0.36 : h * 0.3, { fill: i === 0 ? color : '#ffffff', stroke: '#000', shadow: null }));
   });
-  const mat = new THREE.SpriteMaterial({ map: tex, depthWrite: false, transparent: true, fog: false });
+  const mat = new THREE.SpriteMaterial({ map: tex, depthWrite: false, transparent: true, fog: false, toneMapped: false });
   const sprite = new THREE.Sprite(mat);
   sprite.scale.set(scale, scale * height / width, 1);
   sprite.renderOrder = 10;

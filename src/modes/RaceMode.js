@@ -169,13 +169,16 @@ export class RaceMode extends Mode {
   }
 
   _sortStandings() {
-    const P = this.progress;
-    this.order.sort((a, b) => {
-      const pa = P.get(a.id), pb = P.get(b.id);
-      if (pa.finished !== pb.finished) return pa.finished ? -1 : 1;
-      if (pa.finished) return pa.finishOrder - pb.finishOrder;
-      return pb.dist - pa.dist;
-    });
+    if (!this._cmp) {
+      const P = this.progress;
+      this._cmp = (a, b) => {
+        const pa = P.get(a.id), pb = P.get(b.id);
+        if (pa.finished !== pb.finished) return pa.finished ? -1 : 1;
+        if (pa.finished) return pa.finishOrder - pb.finishOrder;
+        return pb.dist - pa.dist;
+      };
+    }
+    this.order.sort(this._cmp);
   }
 
   positionOf(car) { return this.order.indexOf(car) + 1; }

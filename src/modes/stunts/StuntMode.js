@@ -134,7 +134,7 @@ export class StuntMode extends Mode {
   _beginAttempt(first = false) {
     this.phase = 'runup'; this.phaseT = 0; this.attemptT = 0;
     this.aimAngle = this.stunt.aim.def;
-    this._ejectReq = false; this._launchReq = false;
+    this._ejectReq = false; this._launchReq = false; this._zoneShown = false;
     this._autoAngle = this.stunt.autoAngle[0] + Math.random() * (this.stunt.autoAngle[1] - this.stunt.autoAngle[0]);
     this._disposeRagdoll();
     try { this.event.reset(this.attempt - 1); } catch (e) { console.error('[stunt] reset', e); }
@@ -394,6 +394,7 @@ export class StuntMode extends Mode {
       this.attemptT += dt;
       const f = this.frameOf(car.position);
       const canEject = f.s > -90; // within ~90 m of the lip
+      if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: 'Press E / RB to launch yourself', style: 'small', ms: 1500 }); }
       if (this._ejectReq && canEject) this._enterAim('button');
       else if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
       else if (this.attemptT > ATTEMPT_TIME) this._enterAim('time');
@@ -436,8 +437,14 @@ export class StuntMode extends Mode {
 
   update(dt, alpha) {
     super.update(dt, alpha);
+    if (this.ctx.game?.paused) { // offline pause: freeze real-time aim timer too
+      if (this._aimStartReal) this._aimStartReal += dt * 1000;
+      if (this._slowUntil) this._slowUntil += dt * 1000;
+      return;
+    }
     const inp = this.ctx.input;
     const en = this.inputEnabled;
+    this._updateIntro();
     if (this.phase === 'runup' && en && inp.pressed?.('eject') && this.started) {
       this._ejectReq = true;
       if (this.localCar && this.frameOf(this.localCar.position).s <= -90) this.flashSmall('TOO EARLY! Get closer to the ramp');
@@ -454,6 +461,7 @@ export class StuntMode extends Mode {
         if ((en && realT > 0.12 && inp.pressed?.('eject')) || realT > AIM_REAL_TIME) this._launch();
       }
     }
+    this._updateArc();
     if (this._slowUntil && performance.now() > this._slowUntil) this._setSlowmo(1);
     if (this.ragdoll && this.ragOwned) { try { this.ragdoll.update(dt); } catch (e) { console.error(e); } }
     if (this.phase === 'scored' && this.phaseT > SCORED_HOLD) {
@@ -463,6 +471,68 @@ export class StuntMode extends Mode {
     if (this.started) this._revealAI(this.localFinished && this.phaseT > 1);
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
     try { this.stadium?.update(dt, this.ctx.camera); } catch (e) { console.error('[stunt] stadium.update', e); }
+  }
+
+  /** Dotted launch-arc preview during aiming (first ~45% of the flight, so it hints without solving). */
+  _updateArc() {
+    const car = this.localCar;
+    const show = this.phase === 'aim' && !!car;
+    if (!this._arc) {
+      if (!show) return;
+      const N = 36;
+      const g = this.D.add(new THREE.BufferGeometry());
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+      const m = this.D.add(new THREE.PointsMaterial({ color: 0xffe14a, size: 0.55, sizeAttenuation: true, transparent: true, opacity: 0.95, depthWrite: false, fog: false }));
+      this._arc = new THREE.Points(g, m);
+      this._arc.frustumCulled = false; this._arc.renderOrder = 5;
+      this.ctx.scene.add(this._arc);
+    }
+    this._arc.visible = show;
+    if (!show) return;
+    _v.copy(car.velocity); _v.y = 0;
+    const hs = _v.length();
+    if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
+    const speed = THREE.MathUtils.clamp(22 + Math.max(hs, car.velocity.length()) * 0.4, 22, 42);
+    const a = THREE.MathUtils.degToRad(this.aimAngle);
+    const vx = _v.x * Math.cos(a) * speed, vz = _v.z * Math.cos(a) * speed, vy = Math.sin(a) * speed;
+    const g = -(this.ctx.physics.gravityY || -12.26);
+    const x0 = car.position.x + car.forward.x * 0.6, y0 = car.position.y + 2.1, z0 = car.position.z + car.forward.z * 0.6;
+    const gy = this.stadium.groundY ?? 0;
+    const tLand = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * g * (y0 - gy)))) / g;
+    const T = tLand * 0.45;
+    const arr = this._arc.geometry.attributes.position.array, N = arr.length / 3;
+    for (let i = 0; i < N; i++) {
+      const t = (i + 1) / N * T;
+      arr[i * 3] = x0 + vx * t; arr[i * 3 + 1] = y0 + vy * t - 0.5 * g * t * t; arr[i * 3 + 2] = z0 + vz * t;
+    }
+    this._arc.geometry.attributes.position.needsUpdate = true;
+  }
+
+  /** Cinematic fly-in during the first countdown: target overview -> behind the car. */
+  _updateIntro() {
+    const car = this.localCar;
+    const rig = this.ctx.cameraRig;
+    if (!car || this.started || this.startAt === null) {
+      if (this._introCam && rig.override === this._introCam) { rig.setOverride(null); rig.setTarget(car); }
+      this._introCam = null;
+      return;
+    }
+    if (!this._introCam) {
+      const from = this.toWorld(130, 45, 32, new THREE.Vector3());
+      const fromLook = this.toWorld(70, 0, 4, new THREE.Vector3());
+      const st = { from, fromLook, pos: new THREE.Vector3(), look: new THREE.Vector3(), to: new THREE.Vector3(), toLook: new THREE.Vector3() };
+      this._introCam = (cam) => {
+        const cd = this.countdown();
+        const k = THREE.MathUtils.smoothstep(1 - Math.min(1, cd / 3.4), 0, 1);
+        st.to.copy(car.position).addScaledVector(this.runDir, -8); st.to.y += 3;
+        st.toLook.copy(car.position).addScaledVector(this.runDir, 4); st.toLook.y += 1;
+        st.pos.lerpVectors(st.from, st.to, k); st.pos.y += Math.sin(k * Math.PI) * 16;
+        st.look.lerpVectors(st.fromLook, st.toLook, THREE.MathUtils.smoothstep(Math.min(1, k * 1.7), 0, 1));
+        cam.position.copy(st.pos); cam.lookAt(st.look);
+        return true;
+      };
+      rig.setOverride(this._introCam);
+    }
   }
 
   _enterDone() {
@@ -558,6 +628,7 @@ export class StuntMode extends Mode {
     this._restoreCarGroups();
     this._disposeRagdoll();
     try { this._offAttempt?.(); } catch {}
+    if (this._arc) { this.ctx.scene.remove(this._arc); this._arc = null; }
     for (const m of this.markers) { this.ctx.scene.remove(m.grp); m.label.dispose(); }
     this.markers.length = 0;
     try { this.event?.dispose(); } catch (e) { console.error(e); }

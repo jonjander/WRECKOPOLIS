@@ -139,9 +139,12 @@ export async function buildFallbackStadium(ctx, { seed = 1, timeOfDay = 'day', v
       // back (lip face)
       -hw, 0, z1, -hw, H, z1, hw, H, z1, -hw, 0, z1, hw, H, z1, hw, 0, z1,
     ];
+    // fix winding (outward normals): swap the 2nd/3rd vertex of every triangle
+    for (let t = 0; t < v.length; t += 9) for (let k = 0; k < 3; k++) { const a = v[t + 3 + k]; v[t + 3 + k] = v[t + 6 + k]; v[t + 6 + k] = a; }
     wedge.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
     const R = [0.5, 0.985]; // red header strip of the texture for sides/back
     const uv = [0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R, ...R];
+    for (let t = 0; t < uv.length; t += 6) for (let k = 0; k < 2; k++) { const a = uv[t + 2 + k]; uv[t + 2 + k] = uv[t + 4 + k]; uv[t + 4 + k] = a; }
     wedge.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     wedge.computeVertexNormals();
     D.add(wedge);
