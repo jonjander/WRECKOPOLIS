@@ -15,6 +15,8 @@ export const CHAR_EQ = {
 };
 const LOOSE = { dirt: 1, gravel: 1, sand: 1, grass: 1 };
 const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+/** finite number or default — a NaN from physics must never reach an AudioParam (that throws) */
+const num = (x, d = 0) => ((typeof x === 'number' && x - x === 0) ? x : d);
 const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 function makePanner(ctx, ref) {
@@ -24,7 +26,7 @@ function makePanner(ctx, ref) {
   p.refDistance = ref; p.rolloffFactor = 1.1; p.maxDistance = 10000;
   return p;
 }
-function setP(param, v, now, tc) { try { param.setTargetAtTime(v, now, tc); } catch { param.value = v; } }
+function setP(param, v, now, tc) { if (v - v !== 0) return; try { param.setTargetAtTime(v, now, tc); } catch { try { param.value = v; } catch {} } }
 
 export class CarVoice {
   constructor(sys, idx) {
@@ -154,12 +156,13 @@ export class CarSound {
     if (this.shiftT > 0) this.shiftT -= dt;
     // distance + doppler (relative radial velocity)
     const p = car.position;
+    if (!p || num(p.x, NaN) !== p.x || num(p.y, NaN) !== p.y || num(p.z, NaN) !== p.z) return;
     const dx = p.x - L.x, dy = p.y - L.y, dz = p.z - L.z;
     const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 0.001;
     this.dist = d;
     const v = car.velocity;
     let radial = 0;
-    if (v) radial = ((v.x - L.vx) * dx + (v.y - L.vy) * dy + (v.z - L.vz) * dz) / d; // + moving away
+    if (v) radial = num(((v.x - L.vx) * dx + (v.y - L.vy) * dy + (v.z - L.vz) * dz) / d); // + moving away
     let dop = 343 / (343 + Math.max(-150, Math.min(150, radial)));
     dop = Math.max(0.7, Math.min(1.4, dop));
     this.doppler += (dop - this.doppler) * Math.min(1, dt * 8);
@@ -174,7 +177,7 @@ export class CarSound {
     const fw = car.forward;
     vo.engPan.positionX.setTargetAtTime(p.x, now, 0.02); vo.engPan.positionY.setTargetAtTime(p.y + 0.4, now, 0.02); vo.engPan.positionZ.setTargetAtTime(p.z, now, 0.02);
     vo.fxPan.positionX.setTargetAtTime(p.x, now, 0.02); vo.fxPan.positionY.setTargetAtTime(p.y, now, 0.02); vo.fxPan.positionZ.setTargetAtTime(p.z, now, 0.02);
-    if (fw) { vo.engPan.orientationX.value = -fw.x; vo.engPan.orientationY.value = -fw.y; vo.engPan.orientationZ.value = -fw.z; }
+    if (fw && num(fw.x, NaN) === fw.x && num(fw.y, NaN) === fw.y && num(fw.z, NaN) === fw.z) { vo.engPan.orientationX.value = -fw.x; vo.engPan.orientationY.value = -fw.y; vo.engPan.orientationZ.value = -fw.z; }
     const absorb = Math.max(900, Math.min(18000, 18000 * Math.exp(-d / 90)));
     vo.distLP.frequency.setTargetAtTime(absorb, now, 0.1);
     vo.fxLP.frequency.setTargetAtTime(absorb, now, 0.1);
@@ -184,7 +187,7 @@ export class CarSound {
     // ---- engine
     const spec = car.spec || {}; const e = spec.engine || {};
     const idle = e.idleRpm || 800, red = car.maxRpm || e.redline || 6500;
-    let rpm = car.rpm || idle, thr = car.controls ? (car.controls.throttle || 0) : 0;
+    let rpm = num(car.rpm, idle) || idle, thr = clamp01(car.controls ? num(car.controls.throttle) : 0);
     if (car.nitroActive) thr = 1;
     let gain = vo.level * (isFocus ? 1.0 : 0.8);
     if (car.wrecked) {
@@ -198,18 +201,18 @@ export class CarSound {
     const extLim = typeof car.revLimiter === 'boolean';
     if (extLim !== vo.extLimiter) { vo.extLimiter = extLim; try { vo.engine.port.postMessage({ type: 'extLimiter', on: extLim }); } catch {} }
     const cut = (this.shiftT > 0 || car.shifting === true || car.revLimiter === true) ? 1 : 0;
-    const hp = car.engineHealth !== undefined ? Math.min(car.engineHealth, car.health ?? 1) : (car.health ?? 1);
+    const hp = Math.min(num(car.engineHealth, 1), num(car.health, 1));
     const dmg = clamp01((0.6 - hp) / 0.6);
     setP(vo.p.rpm, Math.max(60, this.rpmS * this.doppler * slowRate), now, 0.02);
     setP(vo.p.throttle, thr, now, 0.02);
     setP(vo.p.gain, gain, now, 0.05);
     vo.p.cut.value = cut;
     vo.p.nitro.value = car.nitroActive ? 1 : 0;
-    vo.p.damage.value = dmg;
+    vo.p.damage.value = num(dmg);
     vo.p.detail.value = isFocus || d < 30 ? 1 : 0;
 
     // ---- drivetrain whine
-    const spd = Math.abs(car.speed || 0);
+    const spd = Math.abs(num(car.speed));
     vo.whine.frequency.setTargetAtTime(Math.max(20, spd * 31 * this.doppler * slowRate), now, 0.05);
     setP(vo.whineG.gain, car.wrecked ? 0 : 0.022 * Math.min(1, spd / 18) * (0.35 + 0.65 * thr) * (isFocus ? 1 : 0.5), now, 0.08);
 
@@ -217,15 +220,15 @@ export class CarSound {
     const ws = car.wheels || [];
     let latMax = 0, lonMax = 0, contacts = 0, loose = 0;
     const r = spec.dims ? spec.dims.wheelRadius : 0.33;
-    const sp = Math.abs(car.speed || 0);
+    const sp = Math.abs(num(car.speed));
     for (let i = 0; i < ws.length; i++) {
       const w = ws[i];
       if (!w || !w.contact) continue;
       contacts++;
       if (LOOSE[w.surface]) loose++;
-      const sl = Math.abs(w.slipLat || 0);
-      let sg = Math.abs(w.slipLong || 0);
-      if (w.spinSpeed !== undefined && this.spinOk) { const ds = Math.abs(Math.abs(w.spinSpeed * r) / this.spinCal - sp); if (ds > sg) sg = ds; }
+      const sl = Math.abs(num(w.slipLat));
+      let sg = Math.abs(num(w.slipLong));
+      if (w.spinSpeed !== undefined && this.spinOk) { const ds = Math.abs(Math.abs(num(w.spinSpeed) * r) / this.spinCal - sp); if (ds > sg) sg = ds; }
       if (sl > latMax) latMax = sl;
       if (sg > lonMax) lonMax = sg;
     }
@@ -258,7 +261,7 @@ export class CarSound {
     setP(vo.wind.g.gain, windAmt * 0.32 * (car.airborne ? 1.4 : 1), now, 0.08);
     vo.wind.f.frequency.setTargetAtTime(350 + sp * 22, now, 0.1);
     // scrape
-    const scr = clamp01(car.scraping || 0) * (0.35 + 0.65 * Math.min(1, sp / 12));
+    const scr = clamp01(num(car.scraping)) * (0.35 + 0.65 * Math.min(1, sp / 12));
     setP(vo.scrape.g.gain, scr * 0.7, now, 0.03);
     vo.scrape.src.playbackRate.setTargetAtTime((0.75 + Math.min(0.6, sp / 30)) * slowRate, now, 0.05);
     // nitro roar

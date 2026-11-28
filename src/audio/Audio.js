@@ -261,6 +261,7 @@ export class AudioSystem {
     if (!cam || !cam.matrixWorld) return;
     const e = cam.matrixWorld.elements;
     const x = e[12], y = e[13], z = e[14];
+    for (let i = 0; i < 16; i++) if (e[i] - e[i] !== 0) return; // NaN/Infinity camera: keep the last listener pose
     if (L.has && dt > 0) {
       let vx = (x - L.x) / dt, vy = (y - L.y) / dt, vz = (z - L.z) / dt;
       const sp2 = vx * vx + vy * vy + vz * vz;
@@ -344,7 +345,9 @@ export class AudioSystem {
       const L = this.L;
       const focus = this._resolveFocus();
       this._voiceTimer -= dt;
-      for (const cs of this.cars.values()) cs.update(dt, now, L, focus, this.slowRate);
+      for (const cs of this.cars.values()) {
+        try { cs.update(dt, now, L, focus, this.slowRate); } catch (e) { if (this._errCount++ < 5) console.error('[audio] car update failed', e && e.stack || e); }
+      }
       if (this._voiceTimer <= 0) { this._voiceTimer = 0.2; this._assignVoices(focus); }
       // followers (screams following a flying ragdoll)
       for (let i = this.followers.length - 1; i >= 0; i--) {
@@ -418,20 +421,25 @@ export class AudioSystem {
       this.lastPlay[name] = now;
       // concurrency limits
       const maxN = PER_NAME_MAX[name] || 6;
-      let count = 0, oldest = null;
-      for (const h of this.active) if (h.name === name) { count++; if (!oldest || h.t0 < oldest.t0) oldest = h; }
-      if (count >= maxN && oldest) oldest.stop(0.03);
-      if (this.active.size >= MAX_ONESHOTS) { let o = null; for (const h of this.active) if (!o || h.t0 < o.t0) o = h; if (o) o.stop(0.03); }
+      let count = 0, total = 0, oldest = null, oldestAll = null;
+      for (const h of this.active) {
+        if (h.stopping) continue;
+        total++;
+        if (!oldestAll || h.t0 < oldestAll.t0) oldestAll = h;
+        if (h.name === name) { count++; if (!oldest || h.t0 < oldest.t0) oldest = h; }
+      }
+      if (count >= maxN && oldest) { oldest.stop(0.03); if (oldest === oldestAll) oldestAll = null; total--; }
+      if (total >= MAX_ONESHOTS && oldestAll) oldestAll.stop(0.03);
 
       const busName = opts.bus || def.bus || (name === 'explosion' ? 'big' : 'sfx');
       const dest = this.buses[busName] || this.buses.sfx;
       const world = busName !== 'ui' && busName !== 'music';
-      const vol = (opts.volume ?? 1) * (def.gain ?? 1);
+      const vol = (isFinite(opts.volume) ? opts.volume : 1) * (def.gain ?? 1);
       if (!(vol > 0.0005)) return null;
       const out = ctx.createGain(); out.gain.value = Math.min(4, vol);
       let pan = null, lp = null, delay = 0;
       const pos = opts.position;
-      if (pos && world && isFinite(pos.x)) {
+      if (pos && world && isFinite(pos.x) && isFinite(pos.y) && isFinite(pos.z)) {
         pan = ctx.createPanner();
         pan.panningModel = 'equalpower'; pan.distanceModel = 'inverse';
         pan.refDistance = opts.refDistance || REF_DIST[name] || 8; pan.rolloffFactor = 1; pan.maxDistance = 10000;
@@ -447,7 +455,7 @@ export class AudioSystem {
         if (name === 'explosion' && d > 50) delay = Math.min(0.45, d / 343); // speed of sound: flash first, boom after
       } else out.connect(dest);
 
-      const handle = { name, world, t0: now, done: false, out, pan, src: null, live: null, timer: null, stop: null, setPosition: null };
+      const handle = { name, world, t0: now, done: false, stopping: false, out, pan, src: null, live: null, timer: null, stop: null, setPosition: null };
       const cleanup = () => {
         if (handle.done) return; handle.done = true;
         this.active.delete(handle);
@@ -459,19 +467,20 @@ export class AudioSystem {
         try { if (lp) lp.disconnect(); } catch {}
       };
       handle.stop = (fade = 0.05) => {
-        if (handle.done) return;
+        if (handle.done || handle.stopping) return;
+        handle.stopping = true;
         const t = ctx.currentTime, f = Math.max(0.01, fade);
         try { out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(out.gain.value, t); out.gain.linearRampToValueAtTime(0, t + f); } catch {}
         if (handle.src) { try { handle.src.stop(t + f + 0.01); } catch { cleanup(); } }
         else { clearTimeout(handle.timer); handle.timer = setTimeout(cleanup, f * 1000 + 50); }
       };
       handle.setPosition = (p) => {
-        if (!pan || handle.done || !p) return;
+        if (!pan || handle.done || !p || !isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
         const t = ctx.currentTime;
         pan.positionX.setTargetAtTime(p.x, t, 0.03); pan.positionY.setTargetAtTime(p.y, t, 0.03); pan.positionZ.setTargetAtTime(p.z, t, 0.03);
       };
       const bufs = this.bank && this.bank.get(name);
-      const rate = (opts.pitch ?? 1) * (world ? this.slowRate : 1) * (def.bus === 'ui' ? 1 : (0.96 + Math.random() * 0.08));
+      const rate = (isFinite(opts.pitch) ? opts.pitch : 1) * (world ? this.slowRate : 1) * (def.bus === 'ui' ? 1 : (0.96 + Math.random() * 0.08));
       if (bufs) {
         let idx = Math.floor(Math.random() * bufs.length);
         if (bufs.length > 1 && idx === def._lastIdx) idx = (idx + 1) % bufs.length;
@@ -636,7 +645,7 @@ export class AudioSystem {
     }
     const rel = e.relSpeed || 0, imp = e.impulse || 0, mass = car.spec?.mass || 1500;
     const I = Math.max(clamp01((rel - 1.5) / 22), clamp01(imp / (mass * 14)));
-    if (I < 0.04) return;
+    if (!(I >= 0.04)) return;
     const cs = this.cars.get(car);
     if (cs) {
       if (now - cs.lastImpact < 0.09 && I < cs.lastImpactI * 1.6) return;
@@ -659,6 +668,8 @@ export class AudioSystem {
       if (m !== 'clang' && m !== 'ragdoll_thud') this.play(m, { position: pos, volume: 0.4 + 0.5 * I });
     }
     if (I > 0.6) this.play('tinkle', { position: pos, volume: 0.4 + 0.4 * I });
+    if (I > 0.72 && Math.random() < 0.5) this.play('glass', { position: pos, volume: 0.35 + 0.3 * I, pitch: 0.9 + Math.random() * 0.2 }); // side windows go
+    if (I > 0.85) this.play('thump', { position: pos, volume: 1, pitch: 0.65 });
     if (I > 0.75 && car === this._resolveFocus()) this.duck(0.25, 0.5);
   }
 

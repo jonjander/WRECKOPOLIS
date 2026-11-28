@@ -449,17 +449,26 @@ function lcg(seed) { let s = seed >>> 0 || 1; return () => { s = (s * 1664525 + 
 export function makeLoopBuffers(ctx) {
   const sr = ctx.sampleRate, out = {};
   const R = lcg(777);
-  // tire squeal: tonal partials with random FM + judder
+  // tire squeal: several inharmonic modes wandering independently (they come and go), stick-slip chatter, scrub noise
   {
-    const b = mkBuf(ctx, 2.0), d = b.getChannelData(0);
-    let ph1 = 0, ph2 = 0, ph3 = 0, fm = 0, fmT = 0, am = 1, amT = 1, lp = 0;
+    const b = mkBuf(ctx, 3.0), d = b.getChannelData(0);
+    const modes = [[980, 0.55], [1460, 0.28], [2050, 0.2], [640, 0.16], [2900, 0.08]].map(([f, a]) => ({ f, a, ph: R(), fm: 0, fmT: 0, am: a, amT: a, vr: 6 + R() * 5, vp: R() * 6.28 }));
+    let chat = 0, chatPh = 0, chatF = 25, lp = 0, hp = 0, prev = 0;
     for (let i = 0; i < d.length; i++) {
-      if (i % 600 === 0) { fmT = (R() * 2 - 1) * 0.06; amT = 0.55 + R() * 0.45; }
-      fm += (fmT - fm) * 0.0015; am += (amT - am) * 0.004;
-      const f = 1050 * (1 + fm);
-      ph1 += f / sr; ph2 += f * 2.03 / sr; ph3 += f * 0.51 / sr;
-      const n = R() * 2 - 1; lp += (n - lp) * 0.3;
-      d[i] = (Math.sin(ph1 * 6.2832) * 0.6 + Math.sin(ph2 * 6.2832) * 0.25 + Math.sin(ph3 * 6.2832) * 0.15 + lp * 0.25) * am;
+      let y = 0;
+      for (const m of modes) {
+        if (R() < 1 / (sr * 0.06)) m.fmT = (R() * 2 - 1) * 0.09;
+        if (R() < 1 / (sr * 0.12)) m.amT = m.a * (0.15 + R() * 0.95);
+        m.fm += (m.fmT - m.fm) * 0.0008; m.am += (m.amT - m.am) * 0.0012;
+        const f = m.f * (1 + m.fm + 0.015 * Math.sin(m.vp + i / sr * 6.283 * m.vr));
+        m.ph += f / sr; if (m.ph > 1) m.ph -= 1;
+        y += Math.sin(m.ph * 6.2832) * m.am;
+      }
+      if (R() < 1 / (sr * 0.25)) chatF = 16 + R() * 22;
+      chatPh += chatF / sr; if (chatPh > 1) chatPh -= 1;
+      chat += ((chatPh < 0.5 ? 1 : 0.62) - chat) * 0.02;
+      const n = R() * 2 - 1; lp += (n - lp) * 0.35; hp = 0.95 * (hp + lp - prev); prev = lp;
+      d[i] = y * chat + hp * 0.22;
     }
     seamless(d, sr); normalize(d); out.squeal = b;
   }

@@ -37,6 +37,19 @@ export async function run(ctx, args) {
       quitApp(0);
     }, 100);
   }
+  if (args.audioFuzz) { // robustness: garbage payloads + a car full of NaN/undefined must not throw or silence audio
+    const fake = { id: 'fuzz', spec: { engine: { character: 'nope' } }, position: new THREE.Vector3(NaN, 0, 0), velocity: null, forward: new THREE.Vector3(0, 0, 0), wheels: [null, { contact: true, slipLat: NaN, surface: 'lava' }], controls: null, rpm: NaN, speed: undefined, health: NaN, scraping: Infinity };
+    ctx.audio.attachCar(fake);
+    const names = ['car:impact', 'car:land', 'car:nitro', 'car:part', 'car:wrecked', 'car:explode', 'explosion', 'driver:ejected', 'ragdoll:impact', 'prop:hit', 'prop:broken', 'score:trick', 'score:combo-end', 'car:nearmiss', 'race:lap', 'race:finish', 'mode:go', 'car:shift', 'audio:play'];
+    const junk = () => [undefined, null, {}, { car: fake }, { car: fake, position: { x: NaN, y: 1, z: 2 }, impulse: NaN, relSpeed: Infinity, impactSpeed: NaN, active: true, ragdoll: {}, point: { x: 1, y: NaN, z: 0 }, material: 'unobtainium', kind: 42, name: 'nope', opts: { volume: NaN, pitch: -Infinity } }][Math.floor(Math.random() * 5)];
+    let n = 0;
+    const iv = setInterval(() => {
+      for (let i = 0; i < 10; i++) bus.emit(names[Math.floor(Math.random() * names.length)], junk());
+      ctx.audio.play('explosion', { position: { x: Infinity, y: 0, z: 0 }, volume: NaN });
+      fake.position.x = Math.random() < 0.5 ? NaN : Math.random() * 10;
+      if (++n > 60) { clearInterval(iv); ctx.audio.detachCar(fake); console.log('[audiotest] fuzz done', JSON.stringify(ctx.audio.stats())); }
+    }, 50);
+  }
   if (args.audioTest) {
     setTimeout(() => runOfflineTest(args).then(() => { if (!args.noQuit) quitApp(0); }).catch((e) => { console.error('[audiotest] failed', e && e.stack || e); quitApp(1); }), 100);
   }
@@ -406,6 +419,19 @@ async function runOfflineTest(args) {
       }
     }
     console.log('[audiotest] sfx: ' + report.sfx.map((s) => `${s.name}#${s.v} pk=${s.rawPeak} rms=${s.rms}`).join(' | '));
+  }
+
+  // ---- loop buffers (tyres, gravel, scrape, fire...) for inspection
+  if (!only || only.includes('loops')) {
+    const { makeLoopBuffers } = await import('./synth.js');
+    const oc = new OfflineAudioContext(1, sr, sr);
+    const loops = makeLoopBuffers(oc);
+    for (const [k, b] of Object.entries(loops)) {
+      const d = b.getChannelData(0), st = stats(d);
+      if (st.nan) problem(`loop ${k}: NaN`);
+      writeWav(path.join(dir, `loop_${k}.wav`), [d], sr);
+      spectrogramPng(path.join(dir, `loop_${k}.png`), d, sr, `loop ${k}`);
+    }
   }
 
   // ---- fallback radio (13 s from the first verse)
