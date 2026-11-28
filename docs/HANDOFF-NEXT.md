@@ -1,5 +1,11 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
+## Uppdatering 10:35 (aktuellt läge)
+- ALLT är ihopslaget i main; inga agenter eller worktrees kvar (bara `C:\Git\PerfectCarGame`).
+- Release byggd 10:33: `release/Wreckopolis.zip` (176,6 MB, 13 låtar, musik även inbyggd). Röktestad ur zippen.
+- Ingick sedan förra releasen: fix av heading för fjärrbilar (multiplayer), lättare att svänga, nitro håller bilen stabil, props upp till 300 kg påverkar inte bilen, explosioner max 2 m lyft och 2 % skada, stunts: håll Ctrl = slowmo + pendlande mätare, släpp = eject, oändlig nitro i stunts, lugnare ragdoll, texter får plats.
+- Kvar att titta på: hur lugn ragdollen ser ut (bara bedömd på skärmdumpar), tunnkedjor går igång oftare nu, pickup/skåpbil kan välta efter bilkontakt, ~1 % kvarvarande heading-avvikelse när två fjärrbilar trycker mot varandra.
+
 ## Uppdatering 10:00
 - Blood mode ihopslagen i main. Release byggd ~09:55 (`release/Wreckopolis.zip`, 176 MB): musiken ligger både i `music/` bredvid exe:n OCH inbyggd i appen (`package.json` build.extraResources → resources/music, används om mappen bredvid exe:n saknar låtar). Verifierat: portable-exe ur zippen spelar musik.
 - TESTLÄGE: alla körningar med testflaggor (--timeout/--exitAfter/--quick/--dev/--shot/--host/--join ...) är ljudlösa, ligger utanför skärmen utan fokus och använder egen userData (`instance-testN`). Användaren spelar annat under tiden — kör ALDRIG med --visible och håll nere antalet samtidiga instanser.
