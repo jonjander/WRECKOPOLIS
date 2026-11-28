@@ -102,10 +102,10 @@ standing in for a good human). No console errors in any run.
 
 The final build ran a full 3-lap race on every circuit plus a derby: no console errors. Results were reported (`race: over`, `derby: over`).
 
-- Explosions with shockwaves: 3–4 per race on downtown, 9–12 on boardwalk/suburbs, 20+ on docks.
+- Explosions with shockwaves: 3–4 per race on downtown, 7–13 on suburbs/boardwalk, 20+ on docks.
 - AI shortcuts: 4–11 per race on downtown/suburbs/docks; boardwalk has none.
 - Best AI laps: downtown 68–75 s, suburbs 69–73 s, docks 58–60 s, boardwalk 60 s. Autodrive "player" laps: downtown 78–81, suburbs 77–81, docks 74, boardwalk 67–69, so the AI field is competitive with or faster than a good player.
-- Solo downtown trace before the steering fix: lap 1 89.7–100 s, wall taps every few seconds, 4–9 m wide in every 90° corner. After: corners on the line.
+- Solo downtown trace before the steering fix: lap 1 89.7–100 s, wall taps every few seconds, 4–9 m wide in every 90° corner. After: the car still drifts 1.5–4 m wide in some 90° corners (the slidey handling at the limit), but wall hits and resets per race are well down (see table).
 
 **Derby** (20 cars, 3:00):
 - Before: 9 of 20 out after 30 s, and the derby ended long before the clock.
