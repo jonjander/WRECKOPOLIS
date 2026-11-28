@@ -52,6 +52,7 @@ const _r4 = (x, y, z, w) => { _R.x = x; _R.y = y; _R.z = z; _R.w = w; return _R;
 // 6-7 ms per step (2-3 steps per frame) for about a second; the total number of flying pieces is now higher than before.
 const POOL = { low: 110, medium: 190, high: 260 };
 const FLY = { low: 160, medium: 320, high: 480 };
+const FLY_RAYS_PER_STEP = 40; // static raycasts flyers may cast per physics step (landing spot, wall, final ground check)
 const HYBRID_VY = 6;          // m/s: pieces thrown up faster than this start as flyers and get a body just before they land
 const STATIC_RAY = groups(G.WHEELRAY, G.STATIC);
 const _qa = new THREE.Quaternion(), _va = new THREE.Vector3(), _vb = new THREE.Vector3();
@@ -220,7 +221,7 @@ export class DebrisSystem {
       }
       b.rest = rest; b.mass = mass; b.material = material;
       b.x = position.x; b.y = position.y; b.z = position.z; b.qx = qx; b.qy = qy; b.qz = qz; b.qw = qw;
-      b.slowT = 0; b.kickT = -9; b.tT = this.time;
+      b.slowT = 0; b.kickT = -9; b.tT = this.time; b.fromFly = false; b.ax = position.x; b.ay = position.y; b.az = position.z; b.avy = velocity ? velocity.y : 0;
       b.active = true; b.age = 0; b.life = lifetime * (0.8 + Math.random() * 0.4); b.asleep = false;
       this.mesh.setColorAt(idx, _c.set(color));
       b.color = _c.getHex();
@@ -247,6 +248,7 @@ export class DebrisSystem {
     const hit = this._ray(lx, Math.max(f.y, h0) + 4, lz, 0, -1, 0, 80);
     // (toi ~0 = the ray started inside a building: keep the last ground estimate instead of "landing" mid-air)
     f.gy = hit ? (hit.toi > 0.01 ? hit.point.y : h0) : -60;
+    f.tLand = t;
     return t;
   }
 
@@ -260,11 +262,9 @@ export class DebrisSystem {
     f.vx = velocity ? velocity.x : 0; f.vy = velocity ? velocity.y : 0; f.vz = velocity ? velocity.z : 0;
     f.wx = angularVelocity ? angularVelocity.x : 0; f.wy = angularVelocity ? angularVelocity.y : 0; f.wz = angularVelocity ? angularVelocity.z : 0;
     this.g = this.ctx.physics?.gravityY ?? -12.26;
-    // ground under the spawn point, then where it will come down
-    const down = this._ray(f.x, f.y + 0.5, f.z, 0, -1, 0, 30);
-    f.gy = down ? down.point.y : f.y - 1;
-    const tLand = this._predictLanding(f);
-    this._wallRay(f, tLand);
+    // landing spot + wall rays are cast from _stepFlyers under a per-step ray budget (a chain spawns 40+ flyers a frame);
+    // until then the ground is assumed ~1.5 m below the spawn point (pieces spawn at a prop's base)
+    f.gy = f.y - 1.5; f.wallD = Infinity; f.tLand = 1; f.needRays = 3; f.refined = false;
     _c.set(color); f.color = _c.getHex();
     this.mesh.setColorAt(f.i, _c); this.mesh.instanceColor.needsUpdate = true;
     this.flyers.push(f);
@@ -294,15 +294,20 @@ export class DebrisSystem {
     const sp = dv * 1.5;
     f.wx += (Math.random() - 0.5) * sp; f.wy += (Math.random() - 0.5) * sp; f.wz += (Math.random() - 0.5) * sp;
     f.bounces = 0; f.kickT = this.time;
-    const tLand = this._predictLanding(f);
-    this._wallRay(f, tLand);
+    f.wallD = Infinity; f.needRays = 3; f.refined = false; // new trajectory: landing spot + wall again (budgeted)
     return true;
   }
 
   _stepFlyers(dt) {
     const g = this.g ?? -12.26, ld = 1 - 0.08 * dt, ad = 1 - 0.25 * dt;
+    let budget = FLY_RAYS_PER_STEP;
     for (let k = this.flyers.length - 1; k >= 0; k--) {
       const f = this.flyers[k];
+      // pending rays (spawn / kick / wall bounce / JS bounce), a few per step
+      if (f.needRays && budget > 0) {
+        if (f.needRays & 1) { this._predictLanding(f); budget--; f.needRays &= ~1; }
+        if ((f.needRays & 2) && budget > 0) { this._wallRay(f, f.tLand); budget--; f.needRays &= ~2; }
+      }
       f.age += dt;
       f.vy += g * dt;
       f.vx *= ld; f.vy *= ld; f.vz *= ld; f.wx *= ad; f.wy *= ad; f.wz *= ad;
@@ -320,23 +325,33 @@ export class DebrisSystem {
           const vn = f.vx * f.wnx + f.vz * f.wnz;
           if (vn < 0) { f.vx -= 1.3 * vn * f.wnx; f.vz -= 1.3 * vn * f.wnz; f.vx *= 0.7; f.vz *= 0.7; f.wx *= -0.6; f.wz *= 0.6; this.stats.flyWall++; }
           f.wallD = Infinity;
-          this._predictLanding(f);
+          f.needRays |= 1; f.refined = false;
         }
       }
       // ground impact (lowest corner reaches the ground): the impact itself is resolved here (a fast fall would tunnel a
       // thin body through the ground mesh: debris has no CCD), then a real body takes over ON the ground for the rest
       // (bounce, slide, tumble, props); without a free body it bounces once or twice in JS and settles as rubble
       const ext = this._upExtent(f);
+      if (f.vy < 0 && !f.refined && f.gy > -59 && budget > 0 && f.y - ext <= f.gy + 0.25 - f.vy * dt) {
+        // about to land: the exact ground right here (the predicted spot ignores drag, curbs, roof edges)
+        budget--; f.refined = true;
+        const hit = this._ray(f.x, f.y + 0.5, f.z, 0, -1, 0, 6);
+        if (hit && hit.toi > 0.01) f.gy = hit.point.y;
+        else if (!hit) { f.needRays |= 1; continue; } // nothing close below (a roof edge / a hole): predict again
+        else { this._freeFlyer(f, k); this.stats.flyInside = (this.stats.flyInside || 0) + 1; continue; } // inside a building (flew into a facade the wall ray missed): it is out of sight, drop it
+      }
+      // apex: one more wall ray from up here (the first one ran along the ground and misses facades hit higher up)
+      if (f.vy <= 0 && f.vy - g * dt > 0 && f.wallD === Infinity && !(f.needRays & 2)) f.needRays |= 2;
       if (f.vy < 0 && f.y - ext <= f.gy) {
         if (f.gy <= -59) { if (f.y < -60) { this._freeFlyer(f, k); this.stats.flyLost++; } continue; }
         const hard = f.vy < -3.5;
         if (hard) {
-          f.y = f.gy + ext + 0.005;
+          f.y = f.gy + ext + 0.01;
           f.vy = -f.vy * 0.3; f.vx *= 0.55; f.vz *= 0.55;
           f.wx = f.wx * 0.5 + (Math.random() - 0.5) * 6; f.wy *= 0.5; f.wz = f.wz * 0.5 + (Math.random() - 0.5) * 6;
         }
-        if (this.free.length) { if (!hard) f.y = f.gy + ext + 0.005; this._flyerToBody(f, k); continue; }
-        if (hard && f.bounces < 2) { f.bounces++; this._predictLanding(f); }
+        if (this.free.length) { if (!hard) f.y = f.gy + ext + 0.01; this._flyerToBody(f, k); continue; }
+        if (hard && f.bounces < 2) { f.bounces++; f.refined = false; f.needRays |= 1; }
         else this._settleFlyer(f, k);
       } else if (f.age > 12) { this._settleFlyer(f, k); } // never found its ground: lay it down where it is
     }
@@ -364,7 +379,7 @@ export class DebrisSystem {
     const idx = this.free.pop();
     const b = this._activateBox(idx, f.hx, f.hy, f.hz, f.color, _p.set(f.x, f.y, f.z), f.qx, f.qy, f.qz, f.qw,
       _sv.set(f.vx, f.vy, f.vz), _va.set(f.wx, f.wy, f.wz), f.mass, f.lifetime, f.material);
-    if (b) { b.age = f.age; b.kickT = f.kickT; this.stats.flyToBody = (this.stats.flyToBody || 0) + 1; }
+    if (b) { b.fromFly = true; b.agy = f.gy; b.age = f.age; b.kickT = f.kickT; this.stats.flyToBody = (this.stats.flyToBody || 0) + 1; }
     this._freeFlyer(f, k);
   }
 
@@ -557,7 +572,7 @@ export class DebrisSystem {
         const body = b.body;
         const t = body.translation();
         // far from the camera: keep simulating (it becomes rubble where it lands); only the old pool mode despawns
-        if ((!this.rmesh && (t.x - cx) * (t.x - cx) + (t.z - cz) * (t.z - cz) > 220 * 220) || t.y < -60) { if (t.y < -60) this.stats.fellOut = (this.stats.fellOut || 0) + 1; this._freeBox(b); dirty = true; continue; }
+        if ((!this.rmesh && (t.x - cx) * (t.x - cx) + (t.z - cz) * (t.z - cz) > 220 * 220) || t.y < -60) { if (t.y < -60) this._fellOut(b); this._freeBox(b); dirty = true; continue; }
         const r = body.rotation();
         // FIX-HITCH2: "stopped" detection from the frame-to-frame motion (no extra WASM calls): moved < SLOW_V m/s and
         // turned < SLOW_W rad/s (1 - |q0.q1| ~ angle^2 / 8) for SETTLE_SLOW s -> rubble
@@ -593,6 +608,16 @@ export class DebrisSystem {
       }
     } catch (e) { console.error('[debris] update failed', e); }
     if (dirty || this._dirty) { this.mesh.instanceMatrix.needsUpdate = true; this._dirty = false; }
+  }
+
+  /** A body fell through the world (y < -60): count it (and log the first few with --propScan / --stats). */
+  _fellOut(b) {
+    const S = this.stats;
+    S.fellOut = (S.fellOut || 0) + 1;
+    if (b.fromFly) S.fellOutFly = (S.fellOutFly || 0) + 1;
+    if (LOG && (this._fo = (this._fo || 0) + 1) <= 12) {
+      console.log(`[debris] fell out: ${b.fromFly ? 'landed flyer gy=' + (b.agy ?? 0).toFixed(2) : 'spawned body'} at (${(b.ax ?? 0).toFixed(1)},${(b.ay ?? 0).toFixed(2)},${(b.az ?? 0).toFixed(1)}) vy0=${(b.avy ?? 0).toFixed(1)} age=${b.age.toFixed(1)} h=${(b.hy * 2).toFixed(2)}`);
+    }
   }
 
   _freeBox(b) {
