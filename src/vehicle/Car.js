@@ -125,12 +125,12 @@ const VEH_LOG = !!cliArgs().vehLog;
 //    arrives at 52 instead of 59 km/h);
 //  - soft alone tunnelled through a 1400 kg barrier at >= 200 km/h (hence full CCD above 115 km/h);
 //  - no CCD at all below 115 km/h (--ccd=nosoft) lets cars ride over low heavy props untouched.
-// --ccd=hybrid | <m> (soft distance) | nosoft, plus --ccd=none to never use full CCD in those modes.
+// --ccd=hybrid | <m> (hybrid with that soft distance) | nosoft (hybrid without soft CCD) | soft (soft 0.5 only, never full).
 const CCD_FULL_KMH = 115;
 const CCD_ARG = (() => { try { return cliArgs().ccd; } catch { return undefined; } })();
 const SOFT_CCD = 0.5;
-const CCD_MODE = CCD_ARG === 'hybrid' ? SOFT_CCD : CCD_ARG === 'nosoft' ? 0 : (parseFloat(CCD_ARG) > 0 ? parseFloat(CCD_ARG) : -1); // -1 = full (default); >= 0: hybrid with that soft distance
-const CCD_FULL_V = CCD_ARG === 'none' ? Infinity : CCD_FULL_KMH / 3.6;
+const CCD_MODE = (CCD_ARG === 'hybrid' || CCD_ARG === 'soft') ? SOFT_CCD : CCD_ARG === 'nosoft' ? 0 : (parseFloat(CCD_ARG) > 0 ? parseFloat(CCD_ARG) : -1); // -1 = full (default); >= 0: hybrid with that soft distance
+const CCD_FULL_V = CCD_ARG === 'soft' ? Infinity : CCD_FULL_KMH / 3.6;
 const PERF = { on: undefined, ms: 0, steps: 0, cars: 0, lastT: -1, maxStep: 0, stepMs: 0, lastLog: 0 };
 function perfSample(car, ms) {
   const t = car.ctx.physics.time;
