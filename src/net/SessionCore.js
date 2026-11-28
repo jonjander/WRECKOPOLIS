@@ -579,13 +579,13 @@ export class SessionCore {
     const parts = ev.participants.filter((id) => s.players[id]);
     const ok = [], bad = [];
     for (const id of parts) { const r = got.get(id); if (r && !r.dnf) ok.push(r); else bad.push(r || { playerId: id, dnf: true, missing: true }); }
-    const hasTime = ok.some((r) => typeof r.time === 'number');
-    const hasScore = ok.some((r) => typeof r.score === 'number');
-    ok.sort((a, b) => {
-      if (hasTime) { const ta = typeof a.time === 'number' ? a.time : Infinity, tb = typeof b.time === 'number' ? b.time : Infinity; if (ta !== tb) return ta - tb; }
-      if (hasScore) { const sa = a.score ?? -Infinity, sb = b.score ?? -Infinity; if (sa !== sb) return sb - sa; }
-      return (a.rank ?? 99) - (b.rank ?? 99) || a.playerId.localeCompare(b.playerId);
-    });
+    // race: finish time; stunt (played in parallel): best score; derby/other: the mode's rank (score as tie-break)
+    const kind = ev.def?.kind;
+    const byTime = (a, b) => { const ta = typeof a.time === 'number' ? a.time : Infinity, tb = typeof b.time === 'number' ? b.time : Infinity; return ta - tb; };
+    const byScore = (a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity);
+    const byRank = (a, b) => (a.rank ?? 99) - (b.rank ?? 99);
+    const order = kind === 'race' ? [byTime, byRank, byScore] : kind === 'stunt' ? [byScore, byRank, byTime] : [byRank, byScore, byTime];
+    ok.sort((a, b) => { for (const f of order) { const d = f(a, b); if (d) return d; } return a.playerId.localeCompare(b.playerId); });
     bad.sort((a, b) => (!!a.missing - !!b.missing) || ((b.score ?? -Infinity) - (a.score ?? -Infinity)) || ((a.rank ?? 99) - (b.rank ?? 99)) || a.playerId.localeCompare(b.playerId));
     const n = parts.length;
     const final = [...ok, ...bad].map((r, i) => {
@@ -642,7 +642,13 @@ export class SessionCore {
   _sanitizeResult(x) {
     const pid = str(x.playerId, 64, this.localId) || this.localId;
     const r = { playerId: pid };
-    for (const k of ['rank', 'time', 'score', 'laps', 'wrecks', 'kills', 'bestLap']) if (typeof x[k] === 'number' && Number.isFinite(x[k])) r[k] = x[k];
+    // keep any small scalar fields the modes add (time, score, bestLap, wrecks, takedowns, ...); leader computes name/points/isAI
+    let n = 0;
+    for (const k of Object.keys(x)) {
+      if (n >= 24 || k === 'playerId' || k === 'name' || k === 'points' || k === 'isAI' || k === 'detail' || k.length > 24) continue;
+      const v = x[k];
+      if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 64)) { r[k] = v; n++; }
+    }
     r.dnf = !!x.dnf;
     if (x.detail !== undefined) { try { const d = JSON.stringify(x.detail); if (d.length < 2000) r.detail = JSON.parse(d); } catch {} }
     return r;

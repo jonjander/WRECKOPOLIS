@@ -53,8 +53,9 @@ Owner: NET. Files: `src/net/*` (all public names/signatures from the original st
 | Everyone else leaves | you become leader, own every car, continue with AI |
 | Room full / protocol mismatch | clear error string from `join()` |
 
-Points: `pointsFor(rank, n)` = `max(1, n-rank+1)` + 3/2/1 bonus for podium; DNF 0. Final ranking: time asc (if any
-times), else score desc, else reported rank; DNF/missing after, ranked last.
+Points: `pointsFor(rank, n)` = `max(1, n-rank+1)` + 3/2/1 bonus for podium; DNF 0. Final ranking: race → finish time, stunt → best
+score, derby/other → the mode's reported rank (score tie-break); DNF/missing after, ranked last. Result objects keep
+any small scalar fields the mode adds (e.g. `takedowns`, `bestLap`) plus `detail` (≤ 2 KB JSON).
 
 Playlist: deterministic from a seed, first event a race, then a mix of race (`TRACKS` type `circuit`), derby (only if
 `EVENT_TYPES` lists `kind:'derby'` entries; `trackId` from the entry or the first arena) and stunt (only if
@@ -65,7 +66,9 @@ scheduled, so a missing mode can't produce a broken event.
 
 ```
 node src/net/test/mesh.test.mjs        # reliability (20% loss, 150 ms jitter, reordering), restart resync, relay, gossip mesh, clock, version mismatch
-node src/net/test/session.test.mjs     # election, leader kill mid-race/countdown, drop+rejoin, spectators, never-stuck timeouts, split-brain heal, room full, 20 players, offline path
+node src/net/test/session.test.mjs     # election, leader kill mid-race/countdown, drop+rejoin, spectators, never-stuck timeouts, split-brain heal,
+                                       # new leader adopting a newer follower copy, chaos (15% loss, 120 ms jitter, leader crashes, rejoins,
+                                       # partitions; CHAOS_SEED=n to vary), room full, 20 players (~160 kbps/peer session+heartbeat), offline path
 node src/net/test/replicator.test.mjs  # snapshot codec/size, interpolation smoothness under loss, ownership hand-over, reliable events
 ```
 Real multi-process (4 local Electron instances, LAN discovery; kills the leader hard at 32 s, kills the last instance at 48 s,
