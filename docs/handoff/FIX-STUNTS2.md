@@ -149,7 +149,16 @@ That batch ran with the older autoplay release window (3–35 m), so many attemp
 
 **Skipping fix:** releases before the lip at flat angles slammed the driver into the kicker. Now, from launch until the
 COM is 2.5 m past the lip (max 1.2 s), the ragdoll's colliders are set to `RAG_GHOST_GROUPS` (props and ragdolls only),
-then restored to `DEFAULT_GROUPS.ragdoll`. Re-check: SKIP_RESULTS.
+then restored to `DEFAULT_GROUPS.ragdoll`. Touchdown detection and the carrier's ground stop are paused meanwhile,
+because the ray hits the ramp.
+
+**Re-checks on the final build:**
+- Skipping:
+  - Release at 4 m before the lip, 4.4°: 10 skips, 1014.
+  - Release at 28.7 m, 10.9°: 11 skips, 776.
+  - Lip auto-launch: 7 skips at 9.4° (735), but PLOP at 26–27°, which is correct for a steep entry.
+- `--uiSweep --sweepOnly=hud` at 1280×720: no overflow reported for the stunt prompt or meter. The only hits are the
+  name-ellipsis cases owned by UI.
 
 ## Open / notes
 - **Ragdoll calmness** has only been checked on screenshots (see the FLAIL metric caveat above). If it is still too
