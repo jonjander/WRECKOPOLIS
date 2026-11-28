@@ -392,7 +392,7 @@ export class MultiplayerScreen extends Screen {
     this.menu = new Menu(ui, [
       { label: 'HOST GAME', cls: 'go big', action: () => this.host() },
       { label: 'REJOIN LAST GAME', hidden: () => !settings.lastRoom || settings.lastRoom === '*', sub: () => String(settings.lastRoom || '').toUpperCase(), action: () => this.join(settings.lastRoom) },
-      { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${String(r.hostName || 'ROOM').toUpperCase()} ${r.players ?? '?'}/${r.maxPlayers ?? 20}` })) : [{ value: -1, label: 'SEARCHING…' }]),
+      { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${r.players ?? '?'}/${r.maxPlayers ?? 20} · ${String(r.hostName || 'ROOM').toUpperCase()}` })) /* count first: a long host name gets the ellipsis, not the count */ : [{ value: -1, label: 'SEARCHING…' }]),
         get: () => (this.rooms.length ? Math.min(this.roomSel ?? 0, this.rooms.length - 1) : -1), set: (v) => { this.roomSel = v; } },
       { label: 'JOIN LAN GAME', disabled: () => !this.rooms.length, action: () => { const r = this.rooms[this.roomSel ?? 0]; if (r) this.join(r.address || r.roomCode); } },
       { label: 'ROOM CODE', type: 'input', maxLength: 12, placeholder: 'ABCD12', get: () => this.code, set: (v) => { this.code = v.trim().toUpperCase(); }, submit: () => this.join(this.code) },
@@ -603,6 +603,8 @@ export class LobbyScreen extends Screen {
       return `<div class="wk-prow${cls}" data-id="${escapeHtml(p.id)}" style="--i:${i}"><span class="chip" style="background:${escapeHtml(p.color || '#fff')}"></span>${p.id === st.leaderId ? '<span class="crown">♛</span>' : ''}<span class="nm">${escapeHtml(String(p.name || '?').toUpperCase())}</span><span class="sm">${escapeHtml(car.toUpperCase())}</span><span class="sm" style="min-width:6.5rem;text-align:right">${escapeHtml(ping)}</span>${p.isAI ? '' : `<span class="rdy${p.ready ? ' on' : ''}">${p.ready ? 'READY' : 'WAIT'}</span>`}</div>`;
     }).join('');
     // only animate rows on first render; afterwards replace without animation
+    // big lobbies (up to 20) switch to compact rows so the list + status line stay on screen
+    toggleCls(this.plist, 'dense', players.length > 12);
     this.plist.innerHTML = html;
     if (this._rendered) for (const r of this.plist.children) r.style.animation = 'none';
     this._rendered = true;
@@ -716,8 +718,9 @@ export class ResultsScreen extends Screen {
     const kind = def.kind || (results.some((r) => r.score !== undefined) && !results.some((r) => r.time) ? 'derby' : 'race');
     const evName = kind === 'stunt' ? stuntName(def.stuntId) : (trackName(def.trackId) || 'RESULTS');
     this.title('RESULTS', `${String(evName).toUpperCase()}${this.tournament ? ` · EVENT ${(sess.eventIndex ?? 0) + 1}/${sess.playlist.length}` : ''}`);
-    const wrap = h('div', 'wk-res');
     const rows = [...results].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
+    // up to 20 drivers: compact rows past 12 so the table never runs into the footer / off-screen
+    const wrap = h('div', 'wk-res' + (rows.length > 12 ? ' dense' : ''));
     const localId = this.fakePlayers ? 'me' : g.session?.localId;
     const byId = Object.fromEntries(results.map((r) => [r.playerId, r]));
     const nameOf = (id) => this.fakePlayers?.[id]?.name || sess?.players?.[id]?.name || byId[id]?.name || playerName(g, id);
@@ -733,7 +736,7 @@ export class ResultsScreen extends Screen {
       if (r.dnf && r.wrecks) val = 'WRECKED';
       const pts = r.points ?? r.pointsGained;
       const tot = standings?.[r.playerId];
-      html += `<div class="row${r.playerId === localId ? ' local' : ''}${rank <= 3 ? ' p' + rank : ''}" style="--i:${i}"><span class="rk">${rank}<small style="font-size:.6em">${ordinal(rank)}</small></span><span class="chip" style="background:${escapeHtml(colorOf(r.playerId))}"></span><span class="nm">${escapeHtml(String(nameOf(r.playerId)).toUpperCase())}<small>${escapeHtml(carOf(r.playerId).toUpperCase())}</small></span><span class="num">${val}</span><span class="pts">${pts !== undefined ? '+' + pts : ''}</span><span class="num">${tot ?? ''}</span></div>`;
+      html += `<div class="row${r.playerId === localId ? ' local' : ''}${rank <= 3 ? ' p' + rank : ''}" style="--i:${i}"><span class="rk">${rank}<small style="font-size:.6em">${ordinal(rank)}</small></span><span class="chip" style="background:${escapeHtml(colorOf(r.playerId))}"></span><span class="nm"><b>${escapeHtml(String(nameOf(r.playerId)).toUpperCase())}</b><small>${escapeHtml(carOf(r.playerId).toUpperCase())}</small></span><span class="num">${val}</span><span class="pts">${pts !== undefined ? '+' + pts : ''}</span><span class="num">${tot ?? ''}</span></div>`;
     });
     wrap.innerHTML = html;
     this.el.appendChild(wrap);
@@ -832,8 +835,8 @@ export class PodiumScreen extends Screen {
     this.el.appendChild(pod);
     const rest = order.slice(3, 10);
     if (rest.length) {
-      const l = h('div', 'wk-list'); l.style.cssText = 'position:absolute;right:3rem;top:9rem;width:24rem';
-      l.innerHTML = rest.map((e, i) => `<div class="wk-prow" style="--i:${i + 6}"><span class="sm">${i + 4}${ordinal(i + 4)}</span><span class="chip" style="background:${escapeHtml(players[e[0]]?.color || '#fff')}"></span><span class="nm">${escapeHtml(String(players[e[0]]?.name || e[0]).toUpperCase())}</span><span class="sm">${e[1]}</span></div>`).join('');
+      const l = h('div', 'wk-list'); l.style.cssText = 'position:absolute;right:3rem;top:9rem;width:28rem';
+      l.innerHTML = rest.map((e, i) => `<div class="wk-prow" style="--i:${i + 6}"><span class="sm" style="min-width:2.6rem">${i + 4}${ordinal(i + 4)}</span><span class="chip" style="background:${escapeHtml(players[e[0]]?.color || '#fff')}"></span><span class="nm">${escapeHtml(String(players[e[0]]?.name || e[0]).toUpperCase())}</span><span class="sm">${e[1]}</span></div>`).join('');
       this.el.appendChild(l);
     }
     const localId = g.session?.localId;
@@ -885,7 +888,8 @@ export class PauseScreen extends Screen {
       if (hs.laps > 0 && def.kind === 'race') bits.push(`LAP ${Math.max(1, Math.min(hs.laps, hs.lap || 1))}/${hs.laps}`);
       if (hs.position > 0 && hs.total > 0) bits.push(`${hs.position}${ordinal(hs.position)} OF ${hs.total}`);
       if (hs.stunt) bits.push(`ATTEMPT ${hs.stunt.attempt || 1}/${hs.stunt.attempts || 3}`);
-      info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase())).join(' · ');
+      // wrap only between the bits ("SURFSIDE BOARDWALK · LAP 3/12 · / 12TH OF 20"), never inside one ("12TH OF / 20")
+      info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase()).replace(/ /g, '&nbsp;')).join('&nbsp;· ');
     } catch {}
     u.innerHTML = `<div class="wk-h1" style="font-size:3rem;margin-bottom:.3rem">PAUSED</div>${info ? `<div class="wk-tag" style="background:var(--c);color:var(--ink);margin:.1rem 0 .5rem">${info}</div>` : ''}<div class="wk-hint" style="margin-bottom:1rem">${online ? 'THE RACE GOES ON WITHOUT YOU!' : pick(['TAKE A BREATH.', 'THE WALL WILL WAIT.', 'HYDRATE. THEN DESTROY.'])}</div>`;
     const cup = !online && (g.session?.state?.playlist?.length || 0) > 1;
@@ -895,10 +899,15 @@ export class PauseScreen extends Screen {
       { label: cup ? 'RESTART EVENT' : 'RESTART', hidden: () => online, action: () => this.restart(cup) },
       { label: 'HOW TO PLAY', action: () => ui.show('help', { from: 'pause' }) },
       { label: 'OPTIONS', action: () => ui.show('options', { from: 'pause' }) },
-      { label: quitLabel, cls: 'danger', labelFn: () => (this._quitArm ? (online ? 'REALLY LEAVE?' : cup ? 'QUIT CUP? PROGRESS IS LOST' : 'REALLY QUIT?') : quitLabel),
+      { label: quitLabel, cls: 'danger', labelFn: () => (this._quitArm ? (online ? 'REALLY LEAVE?' : cup ? 'REALLY QUIT CUP?' : 'REALLY QUIT?') : quitLabel),
         action: () => {
           // online leaving and quitting a cup lose progress -> ask twice; a quick race quits right away
-          if ((online || cup) && !this._quitArm) { this._quitArm = true; clearTimeout(this._qt); this._qt = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); return; }
+          // (the armed label must fit the 30rem pause panel; the "progress is lost" detail goes to a toast)
+          if ((online || cup) && !this._quitArm) {
+            this._quitArm = true; clearTimeout(this._qt); this._qt = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500);
+            if (cup) ui.toast('Quitting ends the cup — progress is lost', { type: 'warn', ms: 2500 });
+            return;
+          }
           g.setPaused(false); if (online) g.leaveSession(); else g.returnToMenu();
         } },
     ], { onBack: () => this.back() });

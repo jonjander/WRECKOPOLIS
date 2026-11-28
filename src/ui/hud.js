@@ -180,7 +180,14 @@ export class Hud {
   _trickHtml(names, newLast) {
     const groups = [];
     for (const n of names) { const nm = String(n || '').trim(); if (!nm) continue; const g = groups[groups.length - 1]; if (g && g.name === nm) g.n++; else groups.push({ name: nm, n: 1 }); }
-    const shown = groups.slice(-5);
+    // newest groups first, within ~2 lines of text (so the latest trick is never the one clipped away)
+    const shown = [];
+    let chars = 0;
+    for (let i = groups.length - 1; i >= 0 && shown.length < 5; i--) {
+      const len = groups[i].name.length + (groups[i].n > 1 ? 4 : 0) + 3;
+      if (shown.length && chars + len > 72) break;
+      chars += len; shown.unshift(groups[i]);
+    }
     const last = shown.length - 1;
     const parts = shown.map((g, i) => `<span class="${i === last && newLast ? 'new' : ''}">${escapeHtml(g.name)}${g.n > 1 ? ` <em>×${g.n}</em>` : ''}</span>`);
     return (groups.length > shown.length ? '<span class="more">…</span> + ' : '') + parts.join(' + ');
@@ -686,7 +693,7 @@ export class Hud {
       const ping = s.isLocal ? '—' : s.isAI || pl?.isAI ? 'CPU' : rtt !== undefined && rtt !== null ? Math.round(rtt) + 'ms' : '';
       const pts = sess?.standings?.[s.id];
       const gap = s.finished ? 'FIN' : s.wrecked ? 'WRECKED' : s.disconnected ? 'DC' : fmtGap(s.gap);
-      html += `<div class="row${s.isLocal ? ' me' : ''}"><span class="rk">${s.position || ''}</span><span class="chip" style="background:${escapeHtml(s.color || this._colorFor(s.id) || '#fff')}"></span><span>${escapeHtml(String(s.name || '?').toUpperCase())}</span><span class="num">${gap}</span><span class="num">${ping}</span><span class="num">${pts ?? ''}</span></div>`;
+      html += `<div class="row${s.isLocal ? ' me' : ''}"><span class="rk">${s.position || ''}</span><span class="chip" style="background:${escapeHtml(s.color || this._colorFor(s.id) || '#fff')}"></span><span class="nm">${escapeHtml(String(s.name || '?').toUpperCase())}</span><span class="num">${gap}</span><span class="num">${ping}</span><span class="num">${pts ?? ''}</span></div>`;
     }
     this.board.innerHTML = `<div class="wk-unskew">${html}</div>`;
   }

@@ -92,6 +92,7 @@ export class UI {
       if (state?.phase === 'podium' && (this.screen === 'results' || this.screen === 'hud')) this.show('podium', { standings: state.standings });
     });
     try { if (args().uiTest) runUiTest(this); else if (args().uiMp) runMpUiTest(this, String(args().uiMp)); } catch (e) { console.error(e); }
+    if (args().uiSweep) import('./uisweep.js').then((m) => m.runUiSweep(this)).catch((e) => console.error('[sweep]', e));
   }
 
   get rem() { return this._rem || 16; }
@@ -166,6 +167,9 @@ export class UI {
     if (screen === 'pause') { try { g.setPaused(true); } catch {} }
     const hudOn = screen === 'hud' || screen === 'pause' || (screen === 'options' && data.from === 'pause');
     this.hud.setVisible(hudOn);
+    // menus keep their right-side cards readable: toasts go top-center there, top-right (below the minimap) in game
+    this.toastLayer.classList.toggle('menu', !hudOn);
+    this.musicLayer.classList.toggle('menu', !hudOn);
     this.hud.el.classList.toggle('dim', screen !== 'hud');
     if (screen === 'hud' && prev !== 'pause' && prev !== 'options') this.hud.clearTransient();
     // director framing: keep the attract action clear of the left-side menu on the main screen
@@ -212,6 +216,8 @@ export class UI {
 
   musicToast(title) {
     if (!title) return;
+    // the main menu has its own now-playing chip (bottom-left, over the ticker) -> no duplicate slide-in there
+    if (this.screen === 'main' && this.game.audio?.music?.nowPlaying) return;
     try {
       this._music?.remove();
       const parts = String(title).split(/\s+[-–]\s+/);

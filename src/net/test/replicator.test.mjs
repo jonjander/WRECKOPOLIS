@@ -42,6 +42,69 @@ const tests = [
     assert(kbpsTypical < 600, 'typical upload ' + kbpsTypical.toFixed(0) + ' kbps');
   }],
 
+  ['snapshot codec: quaternion / heading precision (random rotations, all headings, both signs)', () => {
+    let seed = 12345; const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
+    const r4 = (x) => Math.round(x * 10000) / 10000; // Car.getNetState() rounding
+    const angle = (a, b) => { const la = Math.hypot(...a), lb = Math.hypot(...b); const d = Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) / (la * lb); return 2 * Math.acos(Math.min(1, d)); };
+    const yaw = (q) => { const [x, y, z, w] = q; return Math.atan2(2 * (x * z + w * y), 1 - 2 * (x * x + y * y)); }; // heading of local +Z
+    let maxA = 0, maxYaw = 0;
+    const qs = [];
+    for (let i = 0; i < 4000; i++) { // uniform random rotations (Shoemake)
+      const u1 = rnd(), u2 = rnd() * 2 * Math.PI, u3 = rnd() * 2 * Math.PI;
+      qs.push([Math.sqrt(1 - u1) * Math.sin(u2), Math.sqrt(1 - u1) * Math.cos(u2), Math.sqrt(u1) * Math.sin(u3), Math.sqrt(u1) * Math.cos(u3)]);
+    }
+    for (let h = -360; h <= 360; h += 0.5) { const a = h * Math.PI / 360; qs.push([0, Math.sin(a), 0, Math.cos(a)], [0, -Math.sin(a), 0, -Math.cos(a)]); }
+    for (let i = 0; i < qs.length; i += 12) {
+      const batch = qs.slice(i, i + 12).map((q, k) => ({ id: 'c' + k, s: { p: [1, 2, 3], q: q.map(r4), v: [0, 0, 0], w: [0, 0, 0], c: [] }, extras: '' }));
+      const d = decodeSnapshots(encodeSnapshots(0, batch));
+      for (let k = 0; k < batch.length; k++) {
+        const q = qs[i + k], o = d.cars[k].s.q;
+        maxA = Math.max(maxA, angle(q, o));
+        const dy = Math.abs(Math.atan2(Math.sin(yaw(o) - yaw(q)), Math.cos(yaw(o) - yaw(q))));
+        if (Math.abs(1 - 2 * (q[0] * q[0] + q[2] * q[2])) > 0.05) maxYaw = Math.max(maxYaw, dy); // heading undefined when nose points straight up/down
+      }
+    }
+    console.log(`       codec: max rotation error ${(maxA * 180 / Math.PI).toFixed(4)} deg, max heading error ${(maxYaw * 180 / Math.PI).toFixed(4)} deg over ${qs.length} quats`);
+    assert(maxA * 180 / Math.PI < 0.05, 'quat precision ' + (maxA * 180 / Math.PI) + ' deg');
+    assert(maxYaw * 180 / Math.PI < 1, 'heading precision ' + (maxYaw * 180 / Math.PI) + ' deg');
+  }],
+
+  ['interpolation: heading through +-180 deg wrap and quaternion sign flips stays on the shortest arc', () => {
+    const net = { localId: 'me', inRoom: true, time: () => 0, broadcast() {}, on() { return () => {}; }, connectedPeerIds: () => [] };
+    const rep = new Replicator(net, { isOnline: true, state: null });
+    const car = new FakeCar('car1'); rep.addCar(car, 'other');
+    const e = rep.cars.get('car1');
+    const yawRate = 2.5; // rad/s, snapshots every 40 ms, Rapier may hand out either quaternion sign: alternate it
+    for (let i = 0; i < 60; i++) {
+      const a = (2.6 + yawRate * i * 0.04) / 2, sg = i % 2 ? -1 : 1;
+      e.buf.push({ tl: i * 40, t: i * 40, s: { p: [0, 0, 0], q: [0, Math.sin(a) * sg, 0, Math.cos(a) * sg], v: [0, 0, 0], w: [0, yawRate, 0], c: [0, 0, 0, 0, 0], h: 1, n: 0, rpm: 0, wr: 0 } });
+    }
+    let maxErr = 0;
+    for (let rt = 5; rt < 2300; rt += 7) {
+      const T = rep._sample(e, rt);
+      const want = 2.6 + yawRate * rt / 1000;
+      const got = 2 * Math.atan2(T.q[1], T.q[3]);
+      maxErr = Math.max(maxErr, Math.abs(Math.atan2(Math.sin(got - want), Math.cos(got - want))));
+      assert(Math.abs(Math.hypot(...T.q) - 1) < 1e-9, 'normalized');
+    }
+    console.log(`       interpolated heading max error ${(maxErr * 180 / Math.PI).toFixed(3)} deg`);
+    assert(maxErr * 180 / Math.PI < 0.5, 'interpolated heading error ' + (maxErr * 180 / Math.PI).toFixed(2) + ' deg');
+    // late snapshots (underrun): heading is extrapolated with the angular velocity (<= 120 ms), position with velocity (<= 250 ms)
+    let maxExt = 0;
+    for (const late of [30, 80, 120, 240]) {
+      const rt = 59 * 40 + late;
+      const T = rep._sample(e, rt);
+      const want = 2.6 + yawRate * (59 * 40 + Math.min(120, late)) / 1000, got = 2 * Math.atan2(T.q[1], T.q[3]);
+      maxExt = Math.max(maxExt, Math.abs(Math.atan2(Math.sin(got - want), Math.cos(got - want))));
+      assert(T.w[1] === yawRate, 'angular velocity kept while extrapolating');
+    }
+    console.log(`       extrapolated heading (30..240 ms late) max error ${(maxExt * 180 / Math.PI).toFixed(3)} deg`);
+    assert(maxExt * 180 / Math.PI < 0.5, 'extrapolated heading error ' + (maxExt * 180 / Math.PI).toFixed(2) + ' deg (rotation held instead of extrapolated?)');
+    // owner silent > 250 ms (crash / disconnect before the AI takeover): the target is held still, without velocities
+    const H = rep._sample(e, 59 * 40 + 1500);
+    assert(H.w[1] === 0 && H.v[0] === 0 && H.v[1] === 0 && H.v[2] === 0, 'held target has zero velocities');
+  }],
+
   ['replication: remote car follows smoothly under loss/jitter; ownership hand-over', () => {
     const net = new SimNet({ seed: 21, loss: 0.1, latency: 40, jitter: 40 });
     const A = net.addNode('A', 'alice'), B = net.addNode('B', 'bob');

@@ -47,7 +47,7 @@ export class Menu {
     const r = { it, wrap, row, lab, val: null };
     if (it.type === 'select') {
       const val = h('span', 'wk-val');
-      const l = h('span', 'wk-arrow', '◀'), txt = h('span', ''), rr = h('span', 'wk-arrow', '▶');
+      const l = h('span', 'wk-arrow', '◀'), txt = h('span', 'wk-vtxt'), rr = h('span', 'wk-arrow', '▶');
       l.onclick = (e) => { e.stopPropagation(); this._focus(i); this._change(-1); };
       rr.onclick = (e) => { e.stopPropagation(); this._focus(i); this._change(1); };
       val.append(l, txt, rr); row.appendChild(val); r.val = txt;
