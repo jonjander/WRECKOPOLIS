@@ -90,16 +90,21 @@ export class Hud {
     this.stPrompt = h('div', 'wk-stunt-prompt wk-hide'); this.stAtt = this.stunt.querySelector('.att'); this.stPh = this.stunt.querySelector('.ph');
     this.stSc = this.stunt.querySelector('.sc'); this.stLb = this.stunt.querySelector('.lb');
     this.aim = h('div', 'wk-aim wk-hide');
-    // launch-angle gauge drawn "side view": 0deg = forward (right), 90deg = straight up
-    this.aim.innerHTML = `<svg viewBox="-24 -126 156 190">
-      <path class="arc" fill="none" stroke="rgba(21,18,31,.65)" stroke-width="24"/>
-      <path class="zone" fill="none" stroke="#9cf21a" stroke-width="16"/>
+    this.aim.style.width = '18rem'; this.aim.style.height = '21rem'; // bigger: the meter is the whole game during the aim
+    // launch-angle gauge drawn "side view": 0deg = forward (right), 90deg = straight up. The needle ping-pongs between
+    // the zone ends; RELEASE (or TAP during an automatic aim) launches at the angle shown.
+    this.aim.innerHTML = `<svg viewBox="-24 -126 156 206">
+      <path class="arc" fill="none" stroke="rgba(21,18,31,.7)" stroke-width="26"/>
+      <path class="zone" fill="none" stroke="#9cf21a" stroke-width="18"/>
       <g class="ticks" stroke="#fff" stroke-width="3"></g>
-      <line class="ndl" x1="0" y1="0" x2="104" y2="0" stroke="#ff2d3c" stroke-width="8" stroke-linecap="round"/>
-      <circle r="11" fill="#ffd21a" stroke="#15121f" stroke-width="4"/>
-      <text class="deg" x="64" y="40" text-anchor="middle" font-family="Teko" font-size="46" fill="#fff" stroke="#15121f" stroke-width="2" paint-order="stroke"></text>
-      <text x="56" y="60" text-anchor="middle" font-family="Bungee" font-size="14" fill="#ffd21a" stroke="#15121f" stroke-width="3" paint-order="stroke">AIM · LAUNCH!</text></svg>`;
+      <line class="ndl" x1="0" y1="0" x2="110" y2="0" stroke="#ff2d3c" stroke-width="9" stroke-linecap="round"/>
+      <circle r="12" fill="#ffd21a" stroke="#15121f" stroke-width="4"/>
+      <text class="deg" x="64" y="42" text-anchor="middle" font-family="Teko" font-size="50" fill="#fff" stroke="#15121f" stroke-width="2.5" paint-order="stroke"></text>
+      <text class="cap" x="56" y="62" text-anchor="middle" font-family="Bungee" font-size="13" fill="#ffd21a" stroke="#15121f" stroke-width="3" paint-order="stroke"></text>
+      <text class="sub" x="56" y="78" text-anchor="middle" font-family="Bungee" font-size="11" fill="#5dff3a" stroke="#15121f" stroke-width="3" paint-order="stroke"></text></svg>`;
     this.aimArc = this.aim.querySelector('.arc'); this.aimZone = this.aim.querySelector('.zone'); this.aimNdl = this.aim.querySelector('.ndl'); this.aimDeg = this.aim.querySelector('.deg');
+    this.aimCap = this.aim.querySelector('.cap'); this.aimSub = this.aim.querySelector('.sub');
+    this.stPrompt.style.maxWidth = '94vw'; this.stPrompt.style.textAlign = 'center';
     // spectate bar
     this.spec = h('div', 'wk-spec wk-hide', '<div class="a"><span>SPECTATING</span></div><div class="n"><span class="chip"></span><span class="nm"></span></div><div class="k wk-i"><span>◀ ▶</span></div>');
     this.specChip = this.spec.querySelector('.chip'); this.specNm = this.spec.querySelector('.nm');
@@ -617,10 +622,18 @@ export class Hud {
     if (s.phase === 'runup' && s.distanceToRamp > 0) ph += ` · RAMP ${Math.round(s.distanceToRamp)} M`;
     if (s.attemptTimeLeft > 0 && s.phase === 'runup') ph += ` · ${Math.ceil(s.attemptTimeLeft)}s`;
     setText(this.stPh, String(ph).toUpperCase());
-    const prompt = s.phase === 'runup' && s.canEject ? 'PRESS E TO EJECT!' : (s.hint && (s.phase === 'runup' || s.phase === 'aim') ? String(s.hint).toUpperCase() : '');
+    // eject prompt: HOLD the nitro key (CTRL / pad A) in the zone = slow-mo + ping-pong meter, RELEASE = launch
+    const key = String(s.ejectKey || 'CTRL');
+    let prompt = '', sub = '', hot = false;
+    if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = 'SLOW-MO AIM · RELEASE TO LAUNCH'; hot = true; }
+    else if (s.phase === 'runup' && s.holdingEarly) { prompt = `KEEP HOLDING ${key}…`; sub = `EJECT ZONE IN ${Math.max(0, Math.round((s.distanceToRamp || 0) - (s.ejectZone || 90)))} M`; }
+    else if (s.phase === 'runup' && hs.started) { prompt = 'NITRO IS ON · FLOOR IT!'; sub = `NEAR THE RAMP: HOLD ${key} TO AIM, RELEASE TO LAUNCH`; }
+    else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP · RELEASE TO LAUNCH`; sub = s.hint ? String(s.hint) : ''; }
+    else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : 'AT THE ANGLE ON THE METER'; hot = true; }
+    else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = s.aimAutoLeft !== null && s.aimAutoLeft !== undefined ? `AUTO-LAUNCH IN ${s.aimAutoLeft.toFixed(1)}s` : 'AT THE ANGLE ON THE METER'; hot = true; }
     toggleCls(this.stPrompt, 'wk-hide', !prompt);
-    toggleCls(this.stPrompt, 'hot', s.phase === 'runup' && !!s.canEject);
-    if (prompt) setText(this.stPrompt, prompt);
+    toggleCls(this.stPrompt, 'hot', hot);
+    if (prompt) setHtml(this.stPrompt, escapeHtml(prompt) + (sub ? `<small style="display:block;font-size:.42em;line-height:1.2;white-space:normal;letter-spacing:.03em;margin:.05em 0 .15em">${escapeHtml(String(sub).toUpperCase())}</small>` : ''));
     const unit = s.unit ? ' ' + s.unit : '';
     const fmt = (v) => (v === undefined || v === null ? '—' : (typeof v === 'number' ? (Math.abs(v) < 100 && v % 1 ? v.toFixed(1) : fmtNum(v)) : v) + unit);
     setHtml(this.stSc, `<b>LAST</b> ${escapeHtml(fmt(s.lastScore))}<br><b>BEST</b> ${escapeHtml(fmt(s.best))}`);
@@ -648,6 +661,10 @@ export class Hud {
       const deg = Math.max(0, Math.min(90, s.aimAngle));
       this.aimNdl.setAttribute('transform', `rotate(${(-deg).toFixed(1)})`);
       setText(this.aimDeg, Math.round(s.aimAngle) + '°');
+      setText(this.aimCap, s.aimHeld ? `RELEASE ${key} = GO!` : `TAP ${key} = GO!`);
+      setText(this.aimSub, s.perfectNow ? '+SPEED ZONE!' : (s.distanceToRamp > 0 ? `RAMP ${Math.round(s.distanceToRamp)} M` : ''));
+      const nc = s.perfectNow ? '#5dff3a' : '#ff2d3c';
+      if (p.aimNdlC !== nc) { p.aimNdlC = nc; this.aimNdl.setAttribute('stroke', nc); }
     }
   }
 
