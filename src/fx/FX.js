@@ -154,6 +154,8 @@ export class FX {
     this._boost = 0; this._dmgFlash = 0;
     this._recentExplosions = [];
     this._lastComic = -10;
+    this._slowmo = 0; this._lastNow = 0; this._drivingSlowmo = false;
+    this.autoSlowmo = true; // FX drives post.params.slowmo from loop time-scale; set false if another module owns it
     this.disposed = false;
 
     this.atlas = createAtlasTexture();
@@ -220,6 +222,7 @@ export class FX {
   update(dt, camera) {
     if (this.disposed) return;
     const t0 = this._stats ? performance.now() : 0;
+    try { this._updateSlowmo(dt); } catch { /* cosmetic */ }
     if (camera) this.camera = camera;
     dt = Math.min(dt, 0.1);
     if (!(dt > 0)) dt = 0;
@@ -293,6 +296,18 @@ export class FX {
     // secondary rolling fire puffs rising (mushroom feel)
     for (let i = 0; i < Math.round(12 * k) + 3; i++) {
       this._emit(P.FIRE, x + sym(1.2 * s), by + rnd(0.5, 2) * s, z + sym(1.2 * s), sym(2) * s, rnd(5, 9) * s, sym(2) * s, s * 1.8, rnd(1.2, 1.7), gy, rnd(0.05, 0.25));
+    }
+    // 2b) secondary "popcorn" fire bursts around the blast (fuel pockets going off)
+    const pops = 2 + (s > 1.2 ? 1 : 0);
+    for (let j = 0; j < pops; j++) {
+      const a = Math.random() * Math.PI * 2, r = rnd(1.5, 3) * s, dly = rnd(0.2, 0.55);
+      const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r, py = by + rnd(0.3, 1.6) * s;
+      for (let i = 0; i < Math.round(5 * Math.max(0.6, k)); i++) {
+        _v.set(sym(1), rnd(0, 1), sym(1)).normalize();
+        this._emit(P.FIREBALL, px, py, pz, _v.x * 4 * s, _v.y * 4 * s + 2, _v.z * 4 * s, s * rnd(0.4, 0.6), 0.8, gy + 0.3, dly + rnd(0, 0.05));
+      }
+      this._emit(P.EXPLO_SMOKE, px, py + 0.5, pz, sym(1), 3, sym(1), s * 0.7, 1, gy + 0.5, dly + 0.15);
+      for (let i = 0; i < 6; i++) this._emit(P.SPARK, px, py, pz, sym(12), rnd(3, 12), sym(12), 1.2, 1, gy + 0.02, dly);
     }
     // 3) dark smoke billowing after the fire
     const ns = Math.round(22 * k) + 5;
@@ -885,6 +900,21 @@ export class FX {
   }
 
   // ------------------------------------------------------------------ focus car -> post params
+  /** Detect loop slow-motion (scaled dt vs real frame time) and drive post.params.slowmo, unless someone else owns it. */
+  _updateSlowmo(dt) {
+    const now = performance.now();
+    const real = (now - (this._lastNow || now)) / 1000;
+    this._lastNow = now;
+    if (real > 0.0005 && real < 0.1) {
+      const target = clamp(1 - dt / real, 0, 1);
+      this._slowmo += (target - this._slowmo) * Math.min(1, real * 6);
+    }
+    const post = this.renderer?.post;
+    if (post?.params && this.autoSlowmo) {
+      if (this._slowmo > 0.05 || this._drivingSlowmo) { post.params.slowmo = this._slowmo > 0.05 ? this._slowmo : 0; this._drivingSlowmo = this._slowmo > 0.05; }
+    }
+  }
+
   _updateFocus(dt) {
     let car = this.focusCar;
     if (this._autoFocus && this.camera) {
@@ -951,6 +981,27 @@ export class FX {
       this.debrisBurst(_v, e.car.color || '#888888', 8, P.PAINT);
       this.debrisBurst(_v, '#ffffff', 5, P.METAL_BIT);
       if (String(e.part || '').toLowerCase().includes('wheel')) this.debrisBurst(_v, '#ffffff', 4, P.TIRE_BIT);
+    });
+    s.on('car:respawn', (e) => {
+      const car = e?.car; if (!car?.position) return;
+      // cartoon "poof": white smoke ring + sparkles where the car pops back in
+      const p = car.position;
+      for (let i = 0; i < 14; i++) {
+        const a = (i / 14) * Math.PI * 2;
+        this._emit(P.DUST, p.x + Math.cos(a) * 1.2, p.y, p.z + Math.sin(a) * 1.2, Math.cos(a) * 4, rnd(0.5, 2), Math.sin(a) * 4, 0.8, 0.7, p.y - 0.6, 0, 1, 1, 1);
+      }
+      for (let i = 0; i < 8; i++) this._emit(P.GLINT, p.x + sym(1.5), p.y + rnd(0, 1.5), p.z + sym(1.5), 0, rnd(0.5, 2), 0, rnd(1.5, 2.5), 1.4, -1e9, rnd(0, 0.3));
+    });
+    s.on('car:nitro', (e) => {
+      const car = e?.car; if (!e?.active || !car?.model?.exhaustOffsets || !this.camera) return;
+      if (car.position.distanceToSquared(this.camera.position) > 90 * 90) return;
+      const fw = car.forward || _v3.set(0, 0, 1);
+      for (const ex of car.model.exhaustOffsets) { // ignition kick: flash + blue shock puff out of the pipes
+        this._localToWorld(car, ex, _v);
+        this._emit(P.NITRO_GLOW, _v.x, _v.y, _v.z, 0, 0, 0, 2, 2.5);
+        this._emit(P.AIR_RING, _v.x - fw.x * 0.6, _v.y, _v.z - fw.z * 0.6, -fw.x * 4 + (car.velocity?.x || 0), 0, -fw.z * 4 + (car.velocity?.z || 0), 2.5, 0.8, -1e9, 0, 0.6, 0.8, 1.0);
+        this._backfire(car, ex);
+      }
     });
     s.on('race:finish', (e) => {
       const focus = this._currentFocus || this.focusCar;

@@ -147,9 +147,13 @@ export async function run(ctx, args) {
     { at: 7.2, fn: () => { const o = new THREE.Object3D(); o.position.copy(smoker.position); bus.emit('car:part', { car: smoker, part: 'hood', object: o }); } },
     { at: 8.8, fn: () => bus.emit('car:damage', { car: donut, amount: 0.08, zone: 'front', health: 0.9 }) },
     { at: 12.0, fn: () => bus.emit('race:finish', { car: donut, time: 60 }) },
+    { at: 12.6, fn: () => bus.emit('car:respawn', { car: smoker }) },
+    // slow-mo crash cam moment around the wreck blast (post grade follows loop.timeScale automatically)
+    { at: 9.3, fn: () => { if (ctx.game?.loop && !args.fxnoslowmo) ctx.game.loop.timeScale = 0.35; } },
+    { at: 10.3, fn: () => { if (ctx.game?.loop) ctx.game.loop.timeScale = 1; } },
   ];
   events.sort((a, b) => a.at - b.at);
-  let scrapeT = 0;
+  let scrapeT = 0, nitroWas = false;
   let cycleT = 0, nextIdx = 0;
   let sparkAcc = 0;
 
@@ -163,7 +167,7 @@ export async function run(ctx, args) {
       dirt.controls.throttle = 1; dirt.controls.steer = -1; dirt.controls.handbrake = (t % 4) < 2.8; dirt.controls.brake = 0;
       wreck.controls.throttle = 0; wreck.controls.brake = 1; wreck.controls.handbrake = true;
       smoker.controls.throttle = 0; smoker.controls.brake = 1; smoker.controls.handbrake = true;
-      nitroCar.controls.throttle = 0; nitroCar.controls.brake = 1; nitroCar.controls.handbrake = true; nitroCar.controls.nitro = (t % 3) < 2.2; nitroCar.nitro = 1;
+      nitroCar.controls.throttle = 0; nitroCar.controls.brake = 0; nitroCar.controls.handbrake = true; nitroCar.controls.nitro = (t % 3) < 2.2; nitroCar.nitro = 1;
       for (const c of cars.values()) c.fixedUpdate(dt);
       // keep the donut cars inside the lot
       for (const [c, x, z] of [[donut, -8, 4], [dirt, 24, 4]]) {
@@ -179,6 +183,8 @@ export async function run(ctx, args) {
       donut.scraping = scrapeT > 0 ? 0.8 : 0;
       for (const c of cars.values()) c.update(dt, alpha);
       wreck.health = 0.02; wreck.wrecked = true; // keep burning
+      if (nitroCar.nitroActive && !nitroWas) bus.emit('car:nitro', { car: nitroCar, active: true });
+      nitroWas = nitroCar.nitroActive;
       env.update(dt, camera);
       // continuous grinder spark shower at the concrete block
       sparkAcc += dt;
@@ -200,6 +206,7 @@ export async function run(ctx, args) {
     isOver() { return false; },
     dispose() {
       offShake();
+      if (ctx.game?.loop) ctx.game.loop.timeScale = 1;
       ctx.cameraRig.setOverride(null);
       for (const c of cars.values()) { fx.detachCar(c); c.dispose(); }
       cars.clear();
