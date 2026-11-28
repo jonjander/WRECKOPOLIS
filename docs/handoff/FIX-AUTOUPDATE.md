@@ -138,10 +138,13 @@ zip.** From then on, one player with the newest exe updates everybody he plays w
 
 ## Test procedure
 ```
-node src/update/test/update.test.mjs        # unit + simulation (10 tests, ~2 s)
+node src/update/test/update.test.mjs        # unit + simulation (11 tests, ~2 s)
 node build.mjs
 node src/update/test/e2e.mjs all            # real 2-instance Electron test: happy | tamper | badsig | forged (~4 min)
+node src/update/test/crash.mjs              # real Electron crash safety: throwing main.cjs, renderer never ready (~1 min)
+# after scripts\release.ps1 (needs the real key; signs temporary fixtures with it and deletes them):
 node scripts/update-sign.cjs verify --manifest release\win-unpacked\resources\update-manifest.json --asar release\win-unpacked\resources\app.asar
+node src/update/test/packaged.mjs           # portable exe: boot installed build, update again, relaunch via the portable launcher
 ```
 e2e fixture (all in git-ignored `scratch/upd-test`): a TEST key, and "build 2" = copy of the checkout's app files with
 changed `dist/game.js`/`index.html`, stamped build 2, signed with the test key. A = `electron scratch/upd-test/srv/app`
@@ -153,8 +156,56 @@ hard `--timeout`. Never the real updates dir: dev runs default to `<repo>/scratc
 Dev-only flags: `--updTest`, `--fakeBuild=N`, `--updPubKey=<pem>`, `--updEvil=tamper|badsig|forged`,
 `--updNoOverride`; any build: `--updatesDir=<dir>`.
 
-## Test results
-(filled in below)
+## Test results (2026-11-28, this PC)
+**Unit + simulation** (`update.test.mjs`): 11/11 — sign/verify/tamper/wrong key; 12-digit build numbers end to end; 22 malicious path patterns + a
+*validly signed* manifest containing `../../evil.js` refused; manifest rules (dupes, file/dir conflicts, required
+files, sizes, hashes); store: local copy of unchanged files, out-of-range / decompression-bomb / garbage chunks refused,
+atomic install, boot selection, ready reset, 2-failed-launches fallback + bad build never re-installed, tampered and
+foreign-key installs refused at boot, Electron mismatch refused; pruning; agent on the NET simulator with 8 % loss +
+60 ms jitter: B pulls build 5 from A (only changed files: 103 KB on the wire for an 820 KB build), then C pulls it
+from B after A left (re-serve); tampered chunk → peer ignored, nothing installed; bad signature / forged newer build →
+ignored; Electron mismatch → "needs full download", zero bytes moved; running event ≈ 7 KB/s on the wire vs. menu finish
+in 0.4 s.
+
+**Real Electron, two instances, LAN** (`e2e.mjs all`): all 4 PASS.
+- happy: B (build 1) saw build 2 at Alice → 12 files copied locally, 3 downloaded (8.19 MB raw dev bundle) in **3.6 s**
+  → verified + installed → relaunched → `boot: starting installed build 2` → self-check OK (B can now re-serve) →
+  `rejoined room` → `game ready: build 2 (crash counter reset)`; installed files re-verified, current.json launches 0.
+- tamper: `REJECTED data from Alice: hash mismatch for index.html`, nothing installed, no restart.
+- badsig (edited manifest, original signature) and forged (build 999999999999 signed with a random key):
+  `IGNORING Alice: its update is not validly signed`, nothing written.
+
+**Real Electron crash safety** (`crash.mjs`): both PASS — installed build whose main.cjs throws → marked bad,
+relaunch, built-in runs and gets ready; build whose renderer never gets ready → booted twice, third launch
+`rejected (2 launches in a row never reached "game ready")` → built-in.
+
+**Regression:** `--uiTest` → `DONE fails=0` (includes host → lobby → leave). No `src/net` changes.
+
+**Release** (`scripts/release.ps1` in the worktree, writes only to the worktree's `release/`): afterPack signed
+build 202611281142 (15 files, 6.6 MB — the stale 9 MB sourcemap is gone); `verify` OK against the packed asar;
+worktree restored to dev state afterwards (no build-info, dev bundle). Exe 112 MB (was 149 MB; no music in the worktree).
+
+**Packaged flow, real key, real portable exe** (`packaged.mjs`): PASS. The first attempt found a real bug — the main
+process coerced the 12-digit build number with `| 0` (32-bit) → 202611281142 became 747818230 (fixed in
+`updater.cjs` + `agent.js`; regression test added to `update.test.mjs`, verified to fail on the old code). Since that
+bug sat in the built-in `init()` of the exe I had just built, the test (instead of a second CPU-heavy release run)
+pre-installs a fixed N+1 so the exe's (correct) bootstrap hands over to fixed code. Result: portable
+`release\Wreckopolis.exe` (built-in N) → `boot: starting installed build N+1` → self-check OK → newer N+2 at Alice →
+13 files copied locally, 2 downloaded (6.07 MB) in 3.1 s → installed (rollback → N+1) → **relaunch via
+`PORTABLE_EXECUTABLE_FILE`** → `boot: starting installed build N+2` → `rejoined room` → `game ready` (crash counter
+reset). All real-signed fixtures deleted afterwards. **Do not ship the worktree's `release/` (built before the fix) —
+build a fresh release after merging.**
+
+## What the lead must do
+1. **Back up** `%APPDATA%\Wreckopolis-dev\update-signing-key.pem` now.
+2. Merge `fix/autoupdate` (files outside `src/update` + `electron/update*.cjs`: `electron/main.cjs`, `src/game/Game.js`,
+   `src/ui/screens.js`, `scripts/release.ps1`, `.gitignore` — all small and additive).
+3. Next release: just `scripts\release.ps1` as before (it now checks the key, stamps, signs, verifies). Ship the zip as
+   usual — **this first updater release must reach everyone as the zip** (the release they have now has no updater).
+   After that, any player with a newer exe updates the players he plays with.
+4. Optional check after the release: `node src/update/test/packaged.mjs` (~2 min, 2 instances).
+5. Keep `package.json build.electronVersion` unchanged unless you intend everyone to re-download the zip; keep
+   `PROTOCOL_VERSION` unchanged after the first updater release (see limits).
 
 ## Limits / known issues
 - **Electron upgrades need the full zip** (the bootstrap can only swap the app files, not the Electron runtime).

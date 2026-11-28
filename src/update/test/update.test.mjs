@@ -275,6 +275,24 @@ const tests = [
     assert(A.agent.stats.servedBytes === 0 && !stB.readCurrent(), 'nothing transferred');
   }],
 
+  ['agent: real 12-digit build numbers (yyyyMMddHHmm) survive end to end (no 32-bit truncation)', async () => {
+    const OLDB = 202611270905, NEWB = 202611281142;
+    assert((NEWB | 0) !== NEWB, 'sanity: these numbers do NOT fit in 32 bits');
+    const oldDir = path.join(TMP, 'big-old'), newDir = path.join(TMP, 'big-new');
+    writeApp(oldDir, OLDB, { game: text(200000, 'o'), font: FONT });
+    writeApp(newDir, NEWB, { game: text(250000, 'n'), font: FONT });
+    const signedBig = signApp(newDir, NEWB);
+    const w = simWorld({ loss: 0.03 });
+    const stB = mkStore('simBig');
+    w.add('A', 'alice', nodeBackend({ store: mkStore('simBigA'), runningBuild: NEWB, servingRoot: newDir, servingSigned: signedBig, localRoot: newDir }));
+    const B = w.add('B', 'bob', nodeBackend({ store: stB, runningBuild: OLDB, localRoot: oldDir }));
+    const ok = await w.run(30000, () => stB.readCurrent()?.build === NEWB);
+    assert(ok && B.agent.installed === NEWB, 'installed the 12-digit build. logs:\n' + B.logs.join('\n'));
+    assert(B.agent.peerBuild('alice').b === NEWB && B.agent.mine === NEWB, 'advertised/compared without truncation');
+    const sel = stB.selectOverride(OLDB);
+    assert(sel && sel.build === NEWB, 'boot selection with 12-digit builds');
+  }],
+
   ['agent: running event throttles hard (<= ~60 KB/s), menu is fast', async () => {
     let phase = 'event';
     const w = simWorld({ loss: 0 });

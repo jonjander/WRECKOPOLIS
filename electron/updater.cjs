@@ -122,7 +122,8 @@ function init({ app, ipcMain }) {
   if (!boot) boot = global[BOOT_KEY] = { v: 1, builtinRoot: APP_ROOT, builtinBuild: builtinBuildOf(app, args), updatesDir: null, override: null };
   const runningOverride = !!(boot.override && path.resolve(boot.override.appRoot || '') === APP_ROOT);
   const own = core.readBuildInfo(APP_ROOT);
-  const runningBuild = runningOverride ? own.build : (boot.builtinBuild | 0);
+  // NB: build numbers are 12 digits (yyyyMMddHHmm) — never coerce them with `| 0` (32-bit)
+  const runningBuild = runningOverride ? own.build : (Number.isSafeInteger(boot.builtinBuild) ? boot.builtinBuild : 0);
   const updatesDir = resolveUpdatesDir(app, args, boot);
   const enabled = updaterEnabled(app, args);
   if (enabled) setLogDir(updatesDir);

@@ -37,6 +37,8 @@ const MAX_QUEUE = 160;
 const MAX_CHUNK = 256 * 1024;
 
 const isInt = (v) => Number.isSafeInteger(v) && v >= 0;
+/** Build numbers are 12 digits (yyyyMMddHHmm): NEVER `| 0` them (32-bit truncation). */
+const bn = (v) => (Number.isSafeInteger(v) && v > 0 ? v : 0);
 
 export class UpdateAgent {
   /**
@@ -80,9 +82,9 @@ export class UpdateAgent {
 
   get enabled() { return !!this.info.enabled; }
   /** Best build we have (running, installed and waiting for restart). */
-  get mine() { return Math.max(this.info.build | 0, this.info.have | 0, this.installed | 0); }
+  get mine() { return Math.max(bn(this.info.build), bn(this.info.have), bn(this.installed)); }
   /** Best build we can hand out. */
-  get servable() { return Math.max(this.info.canServe ? this.info.build | 0 : 0, this.info.have | 0, this.installed | 0); }
+  get servable() { return Math.max(this.info.canServe ? bn(this.info.build) : 0, bn(this.info.have), bn(this.installed)); }
 
   start() {
     if (this.started || !this.enabled) return;
@@ -103,8 +105,8 @@ export class UpdateAgent {
   }
 
   _hi(q) {
-    const h = Math.max(this.servable, this.info.advertise || 0); // advertise: dev-only rejection test (--updEvil=forged)
-    return { t: 'hi', b: this.info.build | 0, h, e: this.info.electron, s: h > 0, v: this.info.version || '', q: q ? 1 : 0 };
+    const h = Math.max(this.servable, bn(this.info.advertise)); // advertise: dev-only rejection test (--updEvil=forged)
+    return { t: 'hi', b: bn(this.info.build), h, e: this.info.electron, s: h > 0, v: this.info.version || '', q: q ? 1 : 0 };
   }
   _send(id, msg) { try { return this.net.send(id, CH, msg, { reliable: true }); } catch { return false; } }
   _sendHi(id, q) { this._send(id, this._hi(q)); }
@@ -384,7 +386,7 @@ export class UpdateAgent {
       const before = this.servable;
       this.refreshInfo();
       changed = this.servable !== before;
-      if (this.info.have > this.installed && this.info.have > (this.info.build | 0) && !this.dl) {
+      if (bn(this.info.have) > this.installed && bn(this.info.have) > bn(this.info.build) && !this.dl) {
         // another copy of the game on this PC installed it into the shared updates dir
         this.installed = this.info.have;
         this.log(`build ${this.installed} was installed by another copy of the game`);
