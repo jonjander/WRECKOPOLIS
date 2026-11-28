@@ -199,6 +199,18 @@ export function createPostPipeline(renderer, scene, camera, { quality = 'high' }
   const renderPass = new RenderPass(scene, camera);
   composer.addPass(renderPass);
 
+  // Sanitize HDR: a single NaN/Inf pixel (degenerate normal, bad shader math) would be smeared across the whole
+  // screen by the bloom blur and turn the frame black. Kill NaN/Inf and clamp extreme HDR before bloom.
+  const sanitize = new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+      void main(){ vec4 c = texture2D(tDiffuse, vUv);
+        bool bad = !(c.r == c.r) || !(c.g == c.g) || !(c.b == c.b) || !(c.a == c.a) || any(greaterThan(abs(c.rgb), vec3(65000.0)));
+        gl_FragColor = bad ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(min(c.rgb, vec3(48.0)), c.a); }`,
+  });
+  if (quality !== 'low') composer.addPass(sanitize);
+
   let bloom = null;
   const BLOOM_STRENGTH = 0.55;
   if (quality !== 'low') {

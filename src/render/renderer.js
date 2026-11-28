@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { createPostPipeline } from '../fx/post.js';
 import { settings } from '../core/settings.js';
+import { args } from '../core/env.js';
 
 export class Renderer {
   constructor(canvas) {
@@ -24,7 +25,7 @@ export class Renderer {
     this.camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 2500);
     this.camera.position.set(0, 5, 10);
     this.post = null;
-    this.quality = settings.quality || 'high';
+    this.quality = (typeof args().quality === 'string' && args().quality) || settings.quality || 'high';
     this.pixelRatio = 1;
     this._onResize = () => this.resize();
     window.addEventListener('resize', this._onResize);
