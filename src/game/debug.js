@@ -14,6 +14,7 @@
 //   --host                                host a multiplayer room on start (room code is logged: "[net] ROOM <code>")
 //   --join=<code|ip[:port]|lan>           join a room on start ('lan' = first LAN room found, retried until found)
 //   --autostart=<sec>                     (host) start after N seconds:  --autoevent=race:downtown | derby:scrapbowl | stunt:longjump | tournament
+//   --lobbyEvent=kind:id[:laps]           (host) lobby PLAY = ONE EVENT (e.g. derby:scrapbowl); --autoevent=tournament starts it
 //   --quick=cup [--events=5 --ai=7 --laps=2]   single-player WRECK CUP (offline tournament) straight away
 //   --eventSecs=N                         flow testing: the leader ends every event N s after GO (missing results = DNF)
 //   --autoflow                            flow testing: confirm results/podium screens after ~4 s (drives the real UI path)
@@ -119,6 +120,11 @@ export class DebugTools {
         const r = await g.hostGame();
         console.log('[net] ROOM ' + (r && r.roomCode));
         g.ui.show('lobby');
+        // --lobbyEvent=kind:id[:laps]  lobby set to ONE EVENT (then --autostart --autoevent=tournament starts it like the START button)
+        if (a.lobbyEvent) {
+          const [kind, id, laps] = String(a.lobbyEvent).split(':');
+          g.session.setOptions({ format: 'single', single: { kind, trackId: kind === 'stunt' ? undefined : id, stuntId: kind === 'stunt' ? id : undefined, laps: laps ? parseInt(laps, 10) : 3 } });
+        }
         if (a.autoloop) bus.on('session:lobby', () => { if (g.session.isLeader) setTimeout(() => { if (g.session.isLeader && g.session.state?.phase === 'lobby') g.startTournament(); }, parseFloat(a.autostart || 5) * 1000); });
         if (a.autostart) {
           setTimeout(() => {

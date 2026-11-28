@@ -10,7 +10,7 @@
 //     event: { def: EventDef, index, loadAt, loadBy, startAt, endBy, participants: [playerId] } | null,  // times in net.time() ms
 //     results: Result[] | null,           // results of the current/last event (final + ranked + points after the event)
 //     standings: { [playerId]: points },  // tournament points
-//     options: { aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds },
+//     options: { aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds, format: 'cup'|'single', single: {kind, trackId, stuntId, laps}|null },
 //     deadline, deadlineKind: 'autostart'|'loading'|'countdown'|'event'|'results'|'podium'|null,  // UI countdowns: (deadline - net.time())/1000
 //     autoStartAt, lastFinal (results are the tournament's final ones)
 //   }

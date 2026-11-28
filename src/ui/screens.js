@@ -485,14 +485,30 @@ export class LobbyScreen extends Screen {
     const codeEl = head.querySelector('.wk-code'); codeEl.classList.add('wk-i'); codeEl.style.cursor = 'pointer'; codeEl.title = 'Click to copy'; codeEl.onclick = () => this.copyCode();
     const col = h('div', 'wk-col-left'); col.style.top = '10.5rem'; col.style.width = '33rem';
     const kindsOpts = [{ value: 'all', label: 'EVERYTHING' }, { value: 'race', label: 'RACES ONLY' }, { value: 'derby,race', label: 'NO STUNTS' }, { value: 'derby,stunt', label: 'CARNAGE ONLY' }, { value: 'race,stunt', label: 'NO DERBY' }];
+    this.kindsOpts = kindsOpts;
+    // PLAY: WRECK CUP (mixed playlist) or ONE EVENT (host picks the exact type + track/arena/stunt; replicated in
+    // options.format / options.single so every player sees what's next)
+    const one = () => opts().format === 'single';
+    const lead1 = () => isLeader() && one(), leadCup = () => isLeader() && !one();
+    const setSingle = (patch) => {
+      const g = { ...this.singleSel(), ...patch };
+      if (g.kind !== 'stunt' && !trackList(g.kind).some((t) => t.id === g.trackId)) g.trackId = trackList(g.kind)[0]?.id;
+      this.setOpt({ single: g });
+    };
     this.menu = new Menu(ui, [
       { label: 'READY', type: 'toggle', on: 'READY!', off: 'NOT READY', hidden: () => isLeader() && false, get: () => !!this.state()?.players?.[sess?.localId]?.ready, set: (v) => { try { sess?.setReady?.(v); } catch (e) { console.error(e); } } },
-      { label: 'START TOURNAMENT', cls: 'go', hidden: () => !isLeader(), action: () => { if (this.fake) return; this.game.startTournament(); } },
-      { label: 'QUICK EVENT', hidden: () => !isLeader(), action: () => ui.show('quickrace', { online: true, kind: 'race' }) },
-      { label: 'EVENTS', type: 'select', hidden: () => !isLeader(), options: [3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })), get: () => opts().tournamentLength ?? 5, set: (v) => this.setOpt({ tournamentLength: v }) },
+      { label: 'START CUP', cls: 'go', hidden: () => !isLeader(), labelFn: () => (one() ? 'START EVENT' : 'START CUP'), action: () => { if (this.fake) return; this.game.startTournament(); } },
+      { label: 'PLAY', type: 'select', hidden: () => !isLeader(), options: [{ value: 'cup', label: 'WRECK CUP' }, { value: 'single', label: 'ONE EVENT' }], get: () => (one() ? 'single' : 'cup'),
+        set: (v) => this.setOpt(v === 'single' ? { format: 'single', single: this.singleSel() } : { format: 'cup' }) },
+      { label: 'EVENT', type: 'select', hidden: () => !lead1(), options: EVENT_KINDS.map((k) => ({ value: k.kind, label: k.name })), get: () => this.singleSel().kind, set: (v) => setSingle({ kind: v }) },
+      { label: 'TRACK', type: 'select', hidden: () => !lead1() || this.singleSel().kind === 'stunt', labelFn: () => (this.singleSel().kind === 'derby' ? 'ARENA' : 'TRACK'),
+        options: () => trackList(this.singleSel().kind).map((t) => ({ value: t.id, label: t.name.toUpperCase() })), get: () => this.singleSel().trackId, set: (v) => setSingle({ trackId: v }) },
+      { label: 'STUNT', type: 'select', hidden: () => !lead1() || this.singleSel().kind !== 'stunt', options: () => stuntList().map((t) => ({ value: t.stuntId, label: t.name })), get: () => this.singleSel().stuntId, set: (v) => setSingle({ stuntId: v }) },
+      { label: 'EVENTS', type: 'select', hidden: () => !leadCup(), options: [3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })), get: () => opts().tournamentLength ?? 5, set: (v) => this.setOpt({ tournamentLength: v }) },
       { label: 'CPU FILL', type: 'select', hidden: () => !isLeader(), options: Array.from({ length: 20 }, (_, i) => ({ value: i, label: i ? String(i) : 'NONE' })), get: () => opts().aiCount ?? 0, set: (v) => this.setOpt({ aiCount: v }) },
-      { label: 'LAPS', type: 'select', hidden: () => !isLeader(), options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) })), get: () => opts().laps ?? 3, set: (v) => this.setOpt({ laps: v }) },
-      { label: 'EVENT MIX', type: 'select', hidden: () => !isLeader(), options: kindsOpts, get: () => { const k = opts().allowedKinds; if (!Array.isArray(k) || k.length >= 3) return 'all'; const j = [...k].sort().join(','); return kindsOpts.some((o) => o.value === j) ? j : 'all'; },
+      { label: 'LAPS', type: 'select', hidden: () => !isLeader() || (one() && this.singleSel().kind !== 'race'), options: [1, 2, 3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })),
+        get: () => (one() ? this.singleSel().laps : (opts().laps ?? 3)), set: (v) => (one() ? setSingle({ laps: v }) : this.setOpt({ laps: v })) },
+      { label: 'EVENT MIX', type: 'select', hidden: () => !leadCup(), options: kindsOpts, get: () => { const k = opts().allowedKinds; if (!Array.isArray(k) || k.length >= 3) return 'all'; const j = [...k].sort().join(','); return kindsOpts.some((o) => o.value === j) ? j : 'all'; },
         set: (v) => this.setOpt({ allowedKinds: v === 'all' ? ['race', 'derby', 'stunt'] : v.split(',') }) },
       // keyboard/gamepad kick: pick a driver with ◀ ▶, ENTER twice (mouse: click their row twice)
       { label: 'KICK', type: 'select', cls: 'small', hidden: () => !isLeader() || this.fake || !this.kickable().length,
@@ -515,8 +531,8 @@ export class LobbyScreen extends Screen {
     const pl = h('div', 'wk-card'); pl.style.cssText = 'left:39rem;right:auto;top:10.5rem;width:44rem';
     const pp = h('div', 'wk-panel'); pp.style.padding = '1rem 1.4rem';
     const pu = h('div', 'wk-unskew'); pp.appendChild(pu); pl.appendChild(pp); this.el.appendChild(pl);
-    pu.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><div class="wk-tag" style="background:var(--y);color:var(--ink)">DRIVERS</div><div class="wk-hint cnt"></div></div><div class="wk-list" style="margin-top:.7rem"></div><div class="wk-hint auto" style="margin-top:.6rem;color:var(--y)"></div>';
-    this.plist = pu.querySelector('.wk-list'); this.cnt = pu.querySelector('.cnt'); this.auto = pu.querySelector('.auto');
+    pu.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><div class="wk-tag" style="background:var(--y);color:var(--ink)">DRIVERS</div><div class="wk-hint cnt"></div></div><div class="wk-hint next" style="margin-top:.5rem;color:var(--c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="wk-list" style="margin-top:.5rem"></div><div class="wk-hint auto" style="margin-top:.6rem;color:var(--y)"></div>';
+    this.plist = pu.querySelector('.wk-list'); this.cnt = pu.querySelector('.cnt'); this.auto = pu.querySelector('.auto'); this.nextEl = pu.querySelector('.next');
     // leader: click a human player twice to kick them
     this.plist.classList.add('wk-i');
     this.plist.addEventListener('click', (e) => {
@@ -548,6 +564,28 @@ export class LobbyScreen extends Screen {
     this.foot(['<span class="wk-key">↑↓</span> SELECT', '<span class="wk-key">T</span> CHAT', '<span class="wk-key">ESC</span> LEAVE']);
     this._dirty = true; this._acc = 0;
     this.menu.index = isLeader() ? 1 : 0; this.menu.refresh();
+  }
+  /** The lobby's ONE EVENT selection with defaults filled in (options.single may be missing or partial). */
+  singleSel() {
+    const op = this.state()?.options || {};
+    const g = { kind: 'race', trackId: null, stuntId: null, laps: op.laps ?? 3, ...(op.single || {}) };
+    if (!['race', 'derby', 'stunt'].includes(g.kind)) g.kind = 'race';
+    if (g.kind !== 'stunt' && !trackList(g.kind).some((t) => t.id === g.trackId)) g.trackId = trackList(g.kind)[0]?.id;
+    if (!stuntList().some((t) => t.stuntId === g.stuntId)) g.stuntId = stuntList()[0]?.stuntId;
+    return g;
+  }
+  /** "NEXT UP" line shown to every player (leader picks it, followers see it via the replicated options). */
+  nextText() {
+    const op = this.state()?.options || {};
+    if (op.format === 'single') {
+      const g = this.singleSel();
+      if (g.kind === 'stunt') return `NEXT UP · STUNT · ${stuntName(g.stuntId)}`;
+      if (g.kind === 'derby') return `NEXT UP · DERBY · ${String(trackName(g.trackId)).toUpperCase()}`;
+      return `NEXT UP · RACE · ${String(trackName(g.trackId)).toUpperCase()} · ${g.laps} LAP${g.laps > 1 ? 'S' : ''}`;
+    }
+    const k = op.allowedKinds; const j = Array.isArray(k) && k.length < 3 ? [...k].sort().join(',') : 'all';
+    const mix = (this.kindsOpts || []).find((o) => o.value === j)?.label || 'EVERYTHING';
+    return `NEXT UP · WRECK CUP · ${op.tournamentLength ?? 5} EVENTS · ${mix}`;
   }
   kickable() {
     const st = this.state(); const me = this.game.session?.localId;
@@ -635,6 +673,7 @@ export class LobbyScreen extends Screen {
       txt = hum.length > 1 ? `${rdy}/${hum.length} READY · YOU'RE THE LEADER: START WHENEVER YOU LIKE` : 'SHARE THE ROOM CODE — OR START RIGHT AWAY WITH CPU DRIVERS';
     } else txt = 'WAITING FOR THE LEADER TO START… (READY UP TO SPEED THINGS UP)';
     setText(this.auto, txt);
+    try { setText(this.nextEl, this.nextText()); } catch {}
     // periodic ping refresh
     this._pingAcc = (this._pingAcc || 0) + dt; if (this._pingAcc > 2) { this._pingAcc = 0; this._dirty = true; }
   }

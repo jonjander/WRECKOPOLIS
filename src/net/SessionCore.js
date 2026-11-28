@@ -93,7 +93,8 @@ export class SessionCore {
     return {
       id: rid, v: 0, leaderId: this.localId, phase: 'lobby', online: this.isOnline, roomCode: this.net.roomCode || null,
       players: {}, playlist: [], eventIndex: -1, event: null, results: null, standings: {},
-      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'] },
+      // format 'cup' = mixed tournament playlist; 'single' = the one event in options.single {kind, trackId, stuntId, laps}
+      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'], format: 'cup', single: null },
       deadline: null, deadlineKind: null, autoStartAt: null, lastFinal: false,
     };
   }
@@ -256,11 +257,21 @@ export class SessionCore {
     }
   }
 
-  /** Leader: change options (aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds). */
+  /** Leader: change options (aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds, format, single). */
   setOptions(o = {}) {
     try {
       const s = this.state; if (!s || !this.isLeader) return false;
       const op = s.options;
+      if (o.format === 'cup' || o.format === 'single') op.format = o.format;
+      if (o.single && typeof o.single === 'object') {
+        const sg = o.single;
+        op.single = {
+          kind: ['race', 'derby', 'stunt'].includes(sg.kind) ? sg.kind : 'race',
+          trackId: typeof sg.trackId === 'string' ? sg.trackId.slice(0, 32) : null,
+          stuntId: typeof sg.stuntId === 'string' ? sg.stuntId.slice(0, 32) : null,
+          laps: clampInt(sg.laps ?? op.laps, 1, 20, 3),
+        };
+      }
       if (o.aiCount !== undefined) op.aiCount = clampInt(o.aiCount, 0, 19, op.aiCount);
       if (o.fillTo !== undefined) op.fillTo = clampInt(o.fillTo, 0, 20, op.fillTo);
       if (o.laps !== undefined) op.laps = clampInt(o.laps, 1, 20, op.laps);
@@ -310,7 +321,9 @@ export class SessionCore {
       if (!this.isLeader) { this._notice('Only the host can start the tournament', 'warn'); return false; }
       if (opts && typeof opts === 'object') this.setOptions(opts);
       const seed = opts.seed ?? (s.id + ':' + Math.floor(this.now()));
-      s.playlist = this.makePlaylist(seed);
+      // lobby set to one specific event (host picked type + track): a one-event "tournament" -> results -> back to lobby
+      const single = s.options.format === 'single' ? this.singleEventDef() : null;
+      s.playlist = single ? [{ ...single, seed: this.deps.makeRng(seed).int(1, 999999999) }] : this.makePlaylist(seed);
       s.eventIndex = 0;
       s.standings = {};
       for (const p of Object.values(s.players)) s.standings[p.id] = 0;
@@ -359,6 +372,29 @@ export class SessionCore {
       for (const extra of ['timeLimit', 'desc']) if (e[extra] !== undefined) ev[extra] = e[extra];
       return ev;
     });
+  }
+
+  /** The event options.single describes, validated against the catalog (unknown ids fall back to the first entry). */
+  singleEventDef() {
+    const s = this.state; const sg = s?.options?.single; if (!sg) return null;
+    const cat = this._catalog();
+    if (sg.kind === 'derby') {
+      const a = cat.arenas.find((x) => x.id === sg.trackId) || cat.arenas.find((x) => x.id === cat.derbies[0]?.trackId) || cat.arenas[0];
+      const d = cat.derbies.find((x) => x.trackId === a?.id) || cat.derbies[0];
+      if (!a && !d) return null;
+      const ev = { kind: 'derby', trackId: a?.id || d.trackId, name: a?.name || d?.name || 'Derby' };
+      if (d && d.timeLimit !== undefined) ev.timeLimit = d.timeLimit;
+      return ev;
+    }
+    if (sg.kind === 'stunt') {
+      const t = cat.stunts.find((x) => x.stuntId === sg.stuntId) || cat.stunts[0];
+      if (!t) return null;
+      const ev = { kind: 'stunt', stuntId: t.stuntId, name: t.name || 'Stunt' };
+      if (t.trackId) ev.trackId = t.trackId;
+      return ev;
+    }
+    const t = cat.circuits.find((x) => x.id === sg.trackId) || cat.circuits[0];
+    return { kind: 'race', trackId: t.id, laps: clampInt(sg.laps ?? s.options.laps, 1, 20, 3), name: t.name || t.id };
   }
 
   _catalog() {

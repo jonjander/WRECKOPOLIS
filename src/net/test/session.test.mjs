@@ -118,6 +118,31 @@ const tests = [
     assert(peers.every((p) => p.s.phase === 'running'), 'running everywhere: ' + peers.map((p) => p.s.phase));
   }],
 
+  ['ONE EVENT lobby format: host picks type + track, everyone sees it and loads exactly that event, then back to lobby', async () => {
+    const { w, peers } = await lobbyOf(3);
+    const [H, A] = peers;
+    H.session.setOptions({ format: 'single', single: { kind: 'race', trackId: 'docks', laps: 4 } });
+    w.run(1500);
+    for (const p of peers) assert(p.s.options.format === 'single' && p.s.options.single?.trackId === 'docks', p.id + ' sees the single-event option');
+    assert(!A.session.setOptions({ format: 'cup' }) && H.s.options.format === 'single', 'followers cannot change the format');
+    H.session.startTournament();
+    assert(H.s.playlist.length === 1, 'one-event playlist: ' + H.s.playlist.length);
+    const d = H.s.event.def;
+    assert(d.kind === 'race' && d.trackId === 'docks' && d.laps === 4 && d.seed > 0, 'event def ' + JSON.stringify(d));
+    w.run(2000);
+    for (const p of peers) assert(p.s.event?.def?.trackId === 'docks', p.id + ' loads docks');
+    // derby arena + stunt picks, unknown ids fall back to the catalog
+    H.session.setOptions({ single: { kind: 'derby', trackId: 'scrapbowl' } });
+    assert(JSON.stringify(H.session.singleEventDef()) === JSON.stringify({ kind: 'derby', trackId: 'scrapbowl', name: 'The Scrapbowl' }), 'derby def ' + JSON.stringify(H.session.singleEventDef()));
+    H.session.setOptions({ single: { kind: 'stunt', stuntId: 'nope' } });
+    assert(H.session.singleEventDef().stuntId === 'longjump', 'unknown stunt falls back');
+    H.session.setOptions({ single: { kind: 'race', trackId: 'atlantis' } });
+    assert(H.session.singleEventDef().trackId === 'downtown', 'unknown track falls back');
+    // cup format still builds the mixed playlist
+    H.session.setOptions({ format: 'cup' });
+    assert(H.session.makePlaylist('z').length === H.s.options.tournamentLength, 'cup playlist length');
+  }],
+
   ['leader killed mid-race: instant deterministic takeover, race continues, AI + orphan car reassigned', async () => {
     const { w, peers } = await lobbyOf(4);
     const [H, A, B, C] = peers;
