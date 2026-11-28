@@ -318,7 +318,18 @@ export class SpikeProfiler {
       const extra = (newProgs ? ` NEWPROG+${newProgs.length}[${newProgs.join(',')}]` : '') + (dGeo ? ` geo${dGeo > 0 ? '+' : ''}${dGeo}` : '') + (dTex ? ` tex${dTex > 0 ? '+' : ''}${dTex}` : '')
         + (Math.abs(dHeap) > 1.5e6 ? ` heap${dHeap > 0 ? '+' : ''}${(dHeap / 1048576).toFixed(1)}MB` : '');
       let world = '';
-      try { const c = this.game.ctx; world = ` bodies=${c.physics.world.bodies.len()} debris=${c.debris.count} awakeProps=${this.game.mode?.track?.props?.active?.length ?? '-'}`; } catch {}
+      try {
+        const c = this.game.ctx, m = this.game.mode;
+        world = ` bodies=${c.physics.world.bodies.len()} debris=${c.debris.count} awakeProps=${m?.track?.props?.active?.length ?? '-'}`;
+        const ri = this.index.get('F.rapier');
+        if (ri !== undefined && this.counts[ri] && this.vals[ri] / this.counts[ri] > 5) {
+          // expensive physics step: what is awake?
+          let awake = 0, ccd = 0, kin = 0;
+          c.physics.world.bodies.forEach((b) => { if (!b.isSleeping() && b.isDynamic()) { awake++; if (b.isCcdEnabled()) ccd++; } else if (b.isKinematic()) kin++; });
+          let joints = 0; try { joints = c.physics.world.impulseJoints.len(); } catch {}
+          world += ` awake=${awake} ccdAwake=${ccd} joints=${joints} rags=${m?.blood?.rags?.length ?? '-'}`;
+        }
+      } catch {}
       const line = `[spike] t=${(this.t - (this.loadedAt || 0)).toFixed(2)} gap=${this.gap.toFixed(1)} work=${work.toFixed(1)} outside=${outside.toFixed(1)}${recording ? '' : ' (warmup)'}${extra}${world} | ${brk}`;
       console.log(line);
       if (recording && work > this.thr) this.spikes++;

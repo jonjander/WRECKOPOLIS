@@ -20,6 +20,7 @@ import { DebugTools } from './debug.js';
 import { SpikeProfiler, CrashTest } from './spikeprof.js';
 import { prewarmScene } from '../render/prewarm.js';
 import { prewarmCarMaterials } from '../cars/CarModel.js';
+import { createCharacterParts } from '../ragdoll/character.js';
 
 export class Game {
   constructor(canvas) {
@@ -213,8 +214,55 @@ export class Game {
     let box = null;
     try { extras.push(...(ctx.fx?.prewarmObjects?.() || [])); } catch {}
     try { box = new THREE.BoxGeometry(0.1, 0.1, 0.1); for (const m of prewarmCarMaterials()) extras.push(new THREE.Mesh(box, m)); } catch {}
-    try { await prewarmScene(this.renderer, ctx.scene, this.camera, { extras, label: ctx.def?.kind || 'scene' }); } catch (e) { console.error('[game] prewarm', e); }
+    // ragdoll body parts are baked per (variant, shirt) on the first ejection / blast launch (~1-3 ms + GPU upload in the
+    // crash frame): bake + upload them now for every driver and every street-crowd look
+    try {
+      const looks = new Map();
+      for (const car of mode.cars?.values?.() || []) { const md = car.model; if (md && md.driverVariant !== undefined) looks.set(md.driverVariant + '|' + md.driverShirt, { variant: md.driverVariant, shirtColor: md.driverShirt }); }
+      for (const t of mode.blood?.crowd?.types || []) looks.set(t.variant + '|' + t.shirt, { variant: t.variant, shirtColor: t.shirt });
+      for (const look of looks.values()) { const { parts } = createCharacterParts(look); for (const k in parts) extras.push(parts[k]); }
+    } catch (e) { console.error('[game] prewarm characters', e); }
+    try { await prewarmScene(this.renderer, ctx.scene, this.camera, { extras, label: `${ctx.def?.kind || 'scene'} (+${extras.length} extras)` }); } catch (e) { console.error('[game] prewarm', e); }
     box?.dispose();
+    this._warmPhysics(ctx, mode);
+  }
+
+  /**
+   * FIX-HITCH: Rapier's first steps of a fresh world are very expensive (broadphase build + ~120 clustered props waking
+   * and settling: 180 ms for the first frame, then 25-45 ms frames for ~1 s of the countdown). Run those steps now,
+   * behind the loading screen, with the cars disabled (they stay exactly where they were spawned) and no gameplay
+   * handlers (contact events are drained and dropped). Props that moved get re-synced visually by the PropSystem.
+   */
+  _warmPhysics(ctx, mode) {
+    if (args().noPhysWarm) return;
+    const ph = ctx.physics, w = ph?.world;
+    if (!w || !ph.eventQueue) return;
+    const t0 = performance.now();
+    const disabled = [];
+    try {
+      for (const car of mode.cars?.values?.() || []) { const b = car.body; if (b && b.isEnabled?.() !== false) { b.setEnabled(false); disabled.push(b); } }
+      let n = 0, awake = 0;
+      const countAwake = () => { let a = 0; w.bodies.forEach((b) => { if (b.isDynamic() && !b.isSleeping()) a++; }); return a; };
+      const a0 = countAwake();
+      while (n < 60 && performance.now() - t0 < 350) {
+        w.step(ph.eventQueue);
+        ph.eventQueue.drainContactForceEvents(() => {});
+        ph.eventQueue.drainCollisionEvents(() => {});
+        n++;
+        if ((n & 7) === 0) { awake = countAwake(); if (awake === 0) break; }
+      }
+      // props whose bodies moved while settling: let the PropSystem pick them up (it syncs the instance matrix)
+      const ps = mode.track?.props;
+      if (ps && ps._activate) {
+        for (const p of ps.props) {
+          if (!p.body || p.broken) continue;
+          const t = p.body.translation();
+          if (Math.abs(t.x - p.x) + Math.abs(t.z - p.z) + Math.abs(t.y - (p.y + (p.cy || 0) + 0.04)) > 0.01) ps._activate(p);
+        }
+      }
+      console.log(`[prewarm] physics: ${n} steps in ${(performance.now() - t0).toFixed(0)} ms, awake ${a0} -> ${countAwake()}`);
+    } catch (e) { console.error('[prewarm] physics', e); }
+    for (const b of disabled) { try { b.setEnabled(true); } catch {} }
   }
 
   unloadEvent() {
