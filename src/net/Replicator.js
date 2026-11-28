@@ -230,6 +230,10 @@ export class Replicator {
     }
     const span = Math.max(1, c.tl - a.tl);
     const k = (rt - a.tl) / span, ds = span / 1000;
+    // teleport (respawn/reset) between snapshots: hard cut instead of sweeping through the world
+    const jx = c.s.p[0] - a.s.p[0], jy = c.s.p[1] - a.s.p[1], jz = c.s.p[2] - a.s.p[2];
+    const sp = Math.hypot(a.s.v[0], a.s.v[1], a.s.v[2]) + Math.hypot(c.s.v[0], c.s.v[1], c.s.v[2]);
+    if (jx * jx + jy * jy + jz * jz > (8 + sp * ds) ** 2) { copyState(T, a.s); return T; }
     const k2 = k * k, k3 = k2 * k;
     const h00 = 2 * k3 - 3 * k2 + 1, h10 = k3 - 2 * k2 + k, h01 = -2 * k3 + 3 * k2, h11 = k3 - k2;
     const as = a.s, cs = c.s;

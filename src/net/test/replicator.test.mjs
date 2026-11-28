@@ -68,6 +68,14 @@ const tests = [
     assert(cb.target && cb.target.dm === 0, 'target incl. extras');
     assert(maxErr < 10 * 0.4, 'remote within 0.4 s of motion: ' + maxErr.toFixed(2) + ' m');
     assert(maxJump < 10 / 60 * 3, 'smooth (max per-step jump ' + maxJump.toFixed(3) + ' m)');
+    // teleport (respawn): remote must cut, never sweep through intermediate positions
+    ca.position.x += 500;
+    let swept = false; const x0 = cb.position.x;
+    net.run(1000, 1000 / 60, () => {
+      ca.step(1 / 60); ra.fixedUpdate(1 / 60); rb.fixedUpdate(1 / 60); cb.step(1 / 60);
+      if (cb.position.x > x0 + 30 && cb.position.x < x0 + 450) swept = true;
+    });
+    assert(!swept && cb.position.x > x0 + 450, 'teleport is a cut: ' + (cb.position.x - x0).toFixed(1));
     // hand over to bob (e.g. leader migration)
     rb.setOwner('car1', 'bob'); ra.setOwner('car1', 'bob');
     assert(cb.isLocal && !ca.isLocal, 'ownership swapped');

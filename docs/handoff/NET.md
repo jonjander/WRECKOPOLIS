@@ -16,7 +16,7 @@ Owner: NET. Files: `src/net/*` (all public names/signatures from the original st
 | `SessionCore.js` | The whole session state machine, pure JS with injected deps (unit tested). |
 | `Session.js` | Wires real deps (bus, settings, `TRACKS`, `EVENT_TYPES` read defensively, car specs). Self-ticks every 100 ms (never depends on rendering). |
 | `snapcodec.js` | Compact binary car snapshots (~50 B/car vs ~350 B JSON). Unknown future `getNetState()` fields travel as JSON "extras" only when they change (+1 s keyframe). |
-| `Replicator.js` | Owner-authoritative cars; 25 Hz send (adaptive down to 12 Hz to stay under ~2.4 Mbps upload); adaptive jitter buffer (70–300 ms) from arrival-time timelines (works before clock sync); cubic Hermite interpolation with sent velocities; quaternion nlerp; 250 ms bounded extrapolation; auto ownership from `session:changed`; reliable gameplay events. |
+| `Replicator.js` | Owner-authoritative cars; 25 Hz send (adaptive down to 12 Hz to stay under ~2.4 Mbps upload); adaptive jitter buffer (70–300 ms) from arrival-time timelines (works before clock sync); cubic Hermite interpolation with sent velocities; quaternion nlerp; hard cut on teleports (respawns); 250 ms bounded extrapolation; auto ownership from `session:changed`; reliable gameplay events. |
 | `devscene.js` | `--dev=net` live diagnostics (peers, routes, RTT, kbps, LAN rooms, session players/phase/deadlines). |
 | `test/*.mjs`, `test/multi.ps1` | Node unit/sim tests + real multi-process Electron test. |
 
