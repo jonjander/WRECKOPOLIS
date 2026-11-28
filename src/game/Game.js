@@ -194,6 +194,8 @@ export class Game {
     this._audioFocus = undefined; this._fxFocus = undefined;
     if (this.mode) { try { this.mode.dispose(); } catch (e) { console.error(e); } this.mode = null; }
     if (this.ctx) { this._disposeCtx(this.ctx); this.ctx = null; }
+    // never carry a slow-mo (stunt aim, crash cam, director) over into the next scene
+    try { if (this.loop) this.loop.timeScale = 1; this.audio.setSlowmo?.(0); } catch {}
     this.cameraRig.setOverride(null);
     this.cameraRig.setSpectator(false);
     this.cameraRig.setTarget(null);
