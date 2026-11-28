@@ -193,8 +193,9 @@ pre-installs a fixed N+1 so the exe's (correct) bootstrap hands over to fixed co
 `release\Wreckopolis.exe` (built-in N) → `boot: starting installed build N+1` → self-check OK → newer N+2 at Alice →
 13 files copied locally, 2 downloaded (6.07 MB) in 3.1 s → installed (rollback → N+1) → **relaunch via
 `PORTABLE_EXECUTABLE_FILE`** → `boot: starting installed build N+2` → `rejoined room` → `game ready` (crash counter
-reset). All real-signed fixtures deleted afterwards. **Do not ship the worktree's `release/` (built before the fix) —
-build a fresh release after merging.**
+reset). All real-signed fixtures deleted afterwards. The worktree's `release/` (built before the fix) was deleted
+so it can't be shipped by accident — build a fresh release after merging. Final re-run of `e2e.mjs all` on the fixed
+code: 4/4 PASS. `%APPDATA%\Wreckopolis\updates` was never created by any test.
 
 ## What the lead must do
 1. **Back up** `%APPDATA%\Wreckopolis-dev\update-signing-key.pem` now.
