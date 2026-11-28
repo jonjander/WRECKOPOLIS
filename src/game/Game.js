@@ -158,6 +158,7 @@ export class Game {
     const token = ++this.loadingToken;
     this.attract = false;
     this.ui.show('loading', { name: event.def.name || event.def.trackId, def: event.def });
+    this.net.setBusy?.(15000); // loading blocks the thread: peers extend our liveness timeout instead of declaring us gone
     await new Promise((r) => setTimeout(r, 30)); // let the loading screen paint
     let ctx = null, mode = null;
     try {
@@ -175,7 +176,9 @@ export class Game {
       if (this._pendingStart && this._pendingStart.def.seed === event.def.seed) { mode.start(this._pendingStart.startAt); this._pendingStart = null; }
       else if (event.startAt) mode.start(event.startAt);
       bus.emit('game:event-loaded', { mode, def: event.def });
+      this.net.setBusy?.(0);
     } catch (e) {
+      this.net.setBusy?.(0);
       console.error('failed to load event', e && e.stack || e);
       this.ui.toast('Failed to load event: ' + (e.message || e), { type: 'error' });
       if (this.mode !== mode) { try { mode?.dispose(); } catch (err) { console.error(err); } }
@@ -211,6 +214,8 @@ export class Game {
     if (args().noAttract) return;
     this.unloadEvent();
     const token = ++this.loadingToken;
+    const online = this.session.isOnline;
+    if (online) this.net.setBusy?.(12000);
     try {
       const ctx = this._makeScene();
       const fakeSession = {
@@ -233,6 +238,7 @@ export class Game {
       if (!this.cameraRig.target && mode.cars.size) this.cameraRig.setTarget([...mode.cars.values()][0]);
       this.audio.setListener(this.camera);
     } catch (e) { console.error('attract mode failed', e && e.stack || e); }
+    if (online) this.net.setBusy?.(0);
   }
 
   onResults({ results, standings, final }) {
