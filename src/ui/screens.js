@@ -517,7 +517,8 @@ export class ResultsScreen extends Screen {
       this.quip = h('div', 'wk-tagline', escapeHtml(quip)); this.quip.style.cssText = 'left:auto;right:4rem;top:3rem';
       this.el.appendChild(this.quip);
     }
-    this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint'); this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
+    this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint wk-i'); this.hintTxt.style.cursor = 'pointer'; this.hintTxt.onclick = () => this.confirm();
+    this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
     this.t = 0; this.escArmed = 0;
   }
   update(dt) {
@@ -535,13 +536,18 @@ export class ResultsScreen extends Screen {
     setHtml(this.hintTxt, txt);
     if (this.t < 0.6) return;
     const inp = g.input;
-    if (inp.pressed('confirm')) {
-      this.ui.sfx('select');
-      if (deadline || (this.tournament && !this.lastEvent && online)) return; // session moves on by itself
-      if (this.tournament && this.lastEvent) { this.ui.show('podium', { standings: st?.standings }); return; }
-      if (!online) { if (this.tournament && !this.lastEvent) { try { sess.nextEvent?.(); } catch (e) { console.error(e); } return; } g.returnToMenu(); return; }
-      if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
-    } else if (inp.pressed('back')) this.back();
+    if (inp.pressed('confirm')) this.confirm();
+    else if (inp.pressed('back')) this.back();
+  }
+  confirm() {
+    if (this.t < 0.6) return;
+    const g = this.game, sess = g.session, st = sess?.state, online = !!sess?.isOnline;
+    const deadline = st?.nextAt ?? st?.resultsUntil ?? st?.phaseEndsAt ?? null;
+    this.ui.sfx('select');
+    if (deadline || (this.tournament && !this.lastEvent && online)) return; // session moves on by itself
+    if (this.tournament && this.lastEvent) { this.ui.show('podium', { standings: st?.standings }); return; }
+    if (!online) { if (this.tournament && !this.lastEvent) { try { sess.nextEvent?.(); } catch (e) { console.error(e); } return; } g.returnToMenu(); return; }
+    if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
   }
   back() {
     const g = this.game;
@@ -587,7 +593,8 @@ export class PodiumScreen extends Screen {
       const q = h('div', 'wk-tagline', escapeHtml(myIx === 0 ? 'KING OF WRECKOPOLIS!' : myIx < 3 ? `${myIx + 1}${ordinal(myIx + 1)} OVERALL — NOT BAD!` : `${myIx + 1}${ordinal(myIx + 1)} OVERALL. THERE'S ALWAYS NEXT TIME.`));
       q.style.cssText = 'left:3.5rem;top:8.5rem'; this.el.appendChild(q);
     }
-    this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint'); this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
+    this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint wk-i'); this.hintTxt.style.cursor = 'pointer'; this.hintTxt.onclick = () => this.confirm();
+    this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
     this.t = 0;
     this.ui.sfx('crowd_cheer');
   }
@@ -596,11 +603,15 @@ export class PodiumScreen extends Screen {
     const g = this.game, sess = g.session, online = !!sess?.isOnline;
     setHtml(this.hintTxt, !online || sess.isLeader ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…');
     if (this.t < 1) return;
-    if (g.input.pressed('confirm')) {
-      this.ui.sfx('select');
-      if (!online) g.returnToMenu();
-      else if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
-    } else if (g.input.pressed('back')) this.back();
+    if (g.input.pressed('confirm')) this.confirm();
+    else if (g.input.pressed('back')) this.back();
+  }
+  confirm() {
+    if (this.t < 1) return;
+    const g = this.game, sess = g.session;
+    this.ui.sfx('select');
+    if (!sess?.isOnline) g.returnToMenu();
+    else if (sess.isLeader) { try { sess.returnToLobby?.(); } catch (e) { console.error(e); } }
   }
   back() { const g = this.game; if (!g.session?.isOnline) g.returnToMenu(); else g.leaveSession(); }
 }

@@ -30,8 +30,8 @@ import {
 } from './camUtil.js';
 
 export const CAM_MODES = [
-  { name: 'CHASE NEAR', kind: 'chase', dist: 5.6, height: 2.0, lookH: 1.1, fov: 66, speedDist: 1.6, speedFov: 13, yawK: 16, posK: 70, vK: 30 },
-  { name: 'CHASE FAR', kind: 'chase', dist: 8.6, height: 3.0, lookH: 1.25, fov: 64, speedDist: 3.0, speedFov: 11, yawK: 13, posK: 60, vK: 26 },
+  { name: 'CHASE NEAR', kind: 'chase', dist: 6.2, height: 2.3, lookH: 1.05, fov: 66, speedDist: 1.6, speedFov: 13, yawK: 16, posK: 70, vK: 30 },
+  { name: 'CHASE FAR', kind: 'chase', dist: 9.2, height: 3.3, lookH: 1.2, fov: 64, speedDist: 3.0, speedFov: 11, yawK: 13, posK: 60, vK: 26 },
   { name: 'HOOD', kind: 'mount', mount: 'hood', fov: 74, speedFov: 10 },
   { name: 'BUMPER', kind: 'mount', mount: 'bumper', fov: 78, speedFov: 12 },
 ];
