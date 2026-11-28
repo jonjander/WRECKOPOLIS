@@ -203,6 +203,13 @@ export class StuntMode extends Mode {
       bus.emit('driver:ejected', { car, ragdoll: rag, velocity: vel, stunt: true });
     }
     this.ragdoll = rag;
+    // through the windshield! glass, crunch, shake
+    try {
+      _v2.copy(car.position).addScaledVector(car.forward, 1.2); _v2.y += 1.2;
+      this.ctx.fx?.glass?.(_v2.clone(), vel.clone().multiplyScalar(0.5));
+      this.ctx.audio.play('glass', { position: _v2, volume: 1 });
+      bus.emit('camera:shake', { intensity: 0.45, duration: 0.35 });
+    } catch {}
     // the car slams on the brakes as the driver leaves; it no longer collides with the ragdoll / targets' flyer
     this._setCarGroups(car);
     try {
@@ -231,6 +238,18 @@ export class StuntMode extends Mode {
     const a = g * x * x / (2 * v * v), disc = x * x - 4 * a * (y + a);
     if (disc < 0) return null;
     return THREE.MathUtils.radToDeg(Math.atan((x - Math.sqrt(disc)) / (2 * a)));
+  }
+
+  /** Never get stuck in slow-mo aiming: a failed launch scores 0 and moves on. */
+  _safeLaunch() {
+    try { this._launch(); } catch (e) {
+      console.error('[stunt] launch failed', e && e.stack || e);
+      this._setSlowmo(1);
+      this.phase = 'scored'; this.phaseT = 0;
+      this.lastResult = { score: 0, text: 'NO LAUNCH', sub: '', landing: { x: 0, z: 0 } };
+      const row = this.leader.get(this.localId); if (row) { row.scores.push(0); if (row.best === null) row.best = 0; }
+      this.ctx.cameraRig.setOverride(null);
+    }
   }
 
   _setCarGroups(car) {
@@ -463,10 +482,10 @@ export class StuntMode extends Mode {
       const { min, max } = this.stunt.aim;
       if (this.autoplay) {
         this.aimAngle += (this._autoAngle - this.aimAngle) * Math.min(1, realDt * 6);
-        if (realT > 0.7) this._launch();
+        if (realT > 0.7) this._safeLaunch();
       } else {
         this.aimAngle = THREE.MathUtils.clamp(this.aimAngle + (this._aimInput || 0) * 55 * realDt, min, max);
-        if ((en && realT > 0.12 && inp.pressed?.('eject')) || realT > AIM_REAL_TIME) this._launch();
+        if ((en && realT > 0.12 && inp.pressed?.('eject')) || realT > AIM_REAL_TIME) this._safeLaunch();
       }
     }
     this._updateArc();
@@ -475,7 +494,10 @@ export class StuntMode extends Mode {
     if (this.ragdoll && this.ragOwned) { try { this.ragdoll.update(dt); } catch (e) { console.error(e); } }
     if (this.phase === 'scored' && this.phaseT > SCORED_HOLD) {
       if (this.attempt >= ATTEMPTS) this._enterDone();
-      else { this.attempt++; this._beginAttempt(); }
+      else {
+        this.attempt++;
+        try { this._beginAttempt(); } catch (e) { console.error('[stunt] beginAttempt failed', e && e.stack || e); this._enterDone(); }
+      }
     }
     if (this.started) this._revealAI(this.localFinished && this.phaseT > 1);
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
