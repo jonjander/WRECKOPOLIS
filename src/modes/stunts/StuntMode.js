@@ -524,7 +524,7 @@ export class StuntMode extends Mode {
       const err = K.A.distanceTo(K.C);
       let stop = false;
       if ((rag.lastImpulse || 0) > 140 || rag.sinceImpact < 0.05) stop = true;          // hit something for real
-      else if (K.A.y - gy < 1.15 && K.V.y < 0) stop = true;                                 // about to land: physics takes over
+      else if (!this._ghost && K.A.y - gy < 1.15 && K.V.y < 0) stop = true;                 // about to land: physics takes over
       else if (err > 3) stop = true;                                                       // something is pushing us around
       else { try { if (this.event.carryStop?.(K.A)) stop = true; } catch {} }
       if (stop) { K.on = false; return; }
@@ -782,7 +782,7 @@ export class StuntMode extends Mode {
     if (args().flightLog && Math.floor(R.t * 8) !== Math.floor((R.t - dt) * 8)) this._logFlight(R);
     const sp = R.vel.length();
     R.restT = sp < 0.8 ? R.restT + dt : 0;
-    if (!R.touchdown && R.t > 0.25) {
+    if (!R.touchdown && R.t > 0.25 && !this._ghost) { // (not while passing through the kicker: the ray would hit the ramp)
       const gy = this._groundY(R.pos);
       if (R.pos.y - gy < 0.95 && R.vel.y < 1) {
         R.touchdown = this._touch.copy(R.pos); R.touchdownT = R.t;

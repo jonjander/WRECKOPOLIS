@@ -113,7 +113,36 @@ renderer, so the real `Input` path is used:
 - **attempt 3:** never press. Expected: automatic aim, then launch.
 - It also logs a FLAIL metric: mean limb angular speed relative to the torso while airborne.
 
-RESULTS_PLACEHOLDER
+### Results
+**`--stuntKeyTest` (longjump), synthetic ControlLeft:**
+- Attempt 1:
+  - Keydown at 69.5 m put the game in slow motion (`timeScale=0.25`) and started the aim at
+    `aim (hold) at 68.5 m`.
+  - The meter turned at 59.8° (1.49 s real).
+  - Keyup at 2.6 s launched with `angle=16.1 (hud showed 16.1) how=release`.
+- Attempt 2: held from 69.8 m. The meter turned at 60.0°, then 5.0°. It auto-launched at the lip with
+  `angle=55.0 (hud showed 55.0) how=lip`.
+- Attempt 3: never pressed. Automatic aim at the lip, then `how=auto` after 1.8 s at the meter's angle.
+- Screenshots of the aim phase show the bottom prompt, the meter and the arc (see the report).
+
+**`--autodrive`, all 6 events, 3 attempts each, end to end:**
+- No console errors, 60 FPS average.
+- On every launch the launch angle equals the HUD angle.
+
+| Event | Attempt scores (how the driver left the car) |
+|---|---|
+| Long jump | 123.3 (lip) / 113.6 (lip) / 125.2 m (release, PERFECT) |
+| High jump | 26.1 / 37.1 m / BONK |
+| Bowling | 5 pins / 6 pins / gutter |
+| Darts | miss / miss / OUTER BULL |
+| Hoops | AIR BALL / SLAM DUNK / NOTHING BUT NET |
+| Skipping | PLOP / PLOP / 3 skips: driver hit the kicker (fixed below) |
+
+That batch ran with the older autoplay release window (3–35 m), so many attempts held to the lip. The window is now 8–38 m.
+
+**Skipping fix:** releases before the lip at flat angles slammed the driver into the kicker. Now, from launch until the
+COM is 2.5 m past the lip (max 1.2 s), the ragdoll's colliders are set to `RAG_GHOST_GROUPS` (props and ragdolls only),
+then restored to `DEFAULT_GROUPS.ragdoll`. Re-check: SKIP_RESULTS.
 
 ## Open / notes
 - Releasing early launches from where the car is (as specified), so distance events reward holding late. The meter
