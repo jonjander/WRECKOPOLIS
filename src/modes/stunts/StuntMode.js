@@ -3,7 +3,7 @@
 // events 'stunt:attempt' {playerId, name, color, attempt, score, landing:[x,z]} and show as colored flags + live leaderboard.
 // CPU opponents get deterministic seeded scores (same on every peer); the peer owning them reports their results.
 //
-// Attempt flow: runup (drive; NITRO IS ALWAYS ON + INFINITE) -> HOLD the eject key (the NITRO key: Ctrl / N / pad A, or
+// Attempt flow: runup (drive; NO NITRO in stunts — only the throttle moves the car, so each car's own speed counts) -> HOLD the eject key (the NITRO key: Ctrl / N / pad A, or
 // E / pad RB) in the eject zone = slow-mo + the angle meter ping-pongs min<->max -> RELEASE = launch at the angle shown
 // (held through the lip = auto-launch at the current angle; never pressed = short automatic aim at the lip, tap to launch)
 // -> flight (steer = body english) -> scored (message, crowd, confetti, flag) -> next attempt / done.
@@ -190,7 +190,7 @@ export class StuntMode extends Mode {
       car.reset(this.startPos, this.startQuat, { repair: true });
       car.position.copy(this.startPos); car.quaternion.copy(this.startQuat); car.velocity.set(0, 0, 0); // visual state lags one frame otherwise
       car.controls.throttle = 0; car.controls.brake = 0; car.controls.nitro = false;
-      car.nitro = 1; // stunts: infinite nitro (topped up every step during the run-up)
+      car.nitro = 0; // stunts: no nitro (owner 2026-11-28: no push without throttle, no extra speed; the nitro key = eject)
       this.ctx.cameraRig.setOverride(null);
       this.ctx.cameraRig.setTarget(car);
       if (!first) { this.flash(`ATTEMPT ${this.attempt}/${ATTEMPTS}`, this.stunt.hint, 'big', 1600); bus.emit('car:respawn', { car }); }
@@ -198,7 +198,7 @@ export class StuntMode extends Mode {
     console.log(`[mode] stunt: attempt ${this.attempt} runup`);
   }
 
-  /** Name of the eject key for prompts (the NITRO key: nitro is automatic in stunts). */
+  /** Name of the eject key for prompts (the NITRO key: there is no nitro in stunts). */
   _keyName() { return this.ctx.input?.usingPad ? 'A' : 'CTRL'; }
 
   /** reason: 'hold' (player holds the eject key) | 'lip' | 'time' | 'fell' (automatic: tap to launch, else auto). */
@@ -663,16 +663,18 @@ export class StuntMode extends Mode {
     if (this.phase === 'runup') {
       if (this.autoplay) this._autopilot(car);
       else super.applyLocalInput(dt);
-      // NITRO IS ALWAYS ON + INFINITE in stunts. The player's nitro key is the eject key (see update()), so whatever the
-      // base input mapping wrote into controls.nitro is overridden here.
-      if (this.started) { car.controls.nitro = true; car.nitro = 1; }
+      // NO NITRO in stunts: the player's nitro key is the eject key (see update()), so whatever the base input mapping
+      // wrote into controls.nitro is cleared here. Only the throttle drives the car -> every car runs at its own speed.
+      car.controls.nitro = false; car.nitro = 0;
       return;
     }
     const inp = this.ctx.input.getDriveInput(dt);
     if (this.phase === 'aim') {
-      car.controls.throttle = 1; car.controls.brake = 0; car.controls.handbrake = false;
-      car.controls.steer = this.inputEnabled && !this.autoplay ? inp.steer * 0.5 : 0;
-      car.controls.nitro = true; car.nitro = 1; // keep boosting (and the flames burning) through the slow-mo aim
+      // the player's own throttle keeps driving through the slow-mo aim (no gas = the car rolls, nothing pushes it)
+      const manual = this.inputEnabled && !this.autoplay;
+      car.controls.throttle = manual ? inp.throttle : 1; car.controls.brake = 0; car.controls.handbrake = false;
+      car.controls.steer = manual ? inp.steer * 0.5 : 0;
+      car.controls.nitro = false; car.nitro = 0;
     } else if (this.phase === 'flight' && this.ragdoll && this.inputEnabled) {
       // body english: steer left/right, lean forward/back
       const st = this.autoplay ? 0 : inp.steer, fb = this.autoplay ? 0 : (inp.throttle - inp.brake);
@@ -876,7 +878,7 @@ export class StuntMode extends Mode {
     const en = this.inputEnabled;
     this._updateIntro();
     if (args().stuntKeyTest) this._keyTest(realDt);
-    // EJECT KEY = the NITRO key (Ctrl / N / pad A; nitro is automatic in stunts) or E / pad RB.
+    // EJECT KEY = the NITRO key (Ctrl / N / pad A; there is no nitro in stunts) or E / pad RB.
     // KEY DOWN (in the eject zone) = slow-mo + ping-pong angle meter; KEY UP = launch at the angle shown.
     const car = this.localCar;
     let held = false;
@@ -1072,7 +1074,8 @@ export class StuntMode extends Mode {
 
   getHudState() {
     const h = super.getHudState();
-    if (this.phase !== 'runup' && this.phase !== 'aim') { h.speedKmh = 0; h.nitroActive = false; } // driverless car tumbling around
+    if (this.phase !== 'runup' && this.phase !== 'aim') h.speedKmh = 0; // driverless car tumbling around
+    h.nitro = undefined; h.nitroActive = false; // no nitro in stunts: hide the nitro bar
     if (!h.stunt) h.stunt = { leaderboard: [] };
     const s = h.stunt;
     const row = this.leader.get(this.localId);
@@ -1091,7 +1094,6 @@ export class StuntMode extends Mode {
     s.aimAutoLeft = s.aimAuto && !this._aimHeld ? Math.max(0, AIM_AUTO_TIME - this._aimRealT) : null;
     s.perfectNow = this._perfectNow();
     s.holdingEarly = this.phase === 'runup' && this._holdPrev && !this._needRelease && !s.canEject;
-    s.nitroInfinite = true;
     this._hudShownAngle = this.aimAngle; // (launch log: the angle the HUD showed vs the angle launched)
     let lab = null;
     if ((this.phase === 'flight' || this.phase === 'scored') && this.event?.liveLabel && this.ragdoll) { try { lab = this.event.liveLabel(this.R); } catch {} }

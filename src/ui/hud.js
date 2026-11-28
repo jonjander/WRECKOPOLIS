@@ -635,7 +635,7 @@ export class Hud {
     let prompt = '', sub = '', hot = false;
     if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = 'SLOW-MO AIM · RELEASE TO LAUNCH'; hot = true; }
     else if (s.phase === 'runup' && s.holdingEarly) { prompt = `KEEP HOLDING ${key}…`; sub = `EJECT ZONE IN ${Math.max(0, Math.round((s.distanceToRamp || 0) - (s.ejectZone || 90)))} M`; }
-    else if (s.phase === 'runup' && hs.started) { prompt = 'NITRO IS ON · FLOOR IT!'; sub = `NEAR THE RAMP: HOLD ${key} = AIM · RELEASE = LAUNCH`; }
+    else if (s.phase === 'runup' && hs.started) { prompt = 'FLOOR IT! BUILD SPEED!'; sub = `NEAR THE RAMP: HOLD ${key} = AIM · RELEASE = LAUNCH`; }
     else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP`; sub = `RELEASE = LAUNCH${s.hint ? ' · ' + String(s.hint) : ''}`; }
     else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : 'AT THE ANGLE ON THE METER'; hot = true; }
     else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = s.aimAutoLeft !== null && s.aimAutoLeft !== undefined ? `AUTO-LAUNCH IN ${s.aimAutoLeft.toFixed(1)}s` : 'AT THE ANGLE ON THE METER'; hot = true; }
