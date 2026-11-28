@@ -469,7 +469,7 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
   cars.delete(local.id); local.dispose();
   const tri = (pts, idx, material = 'concrete', surface) => physics.register(world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(pts), new Uint32Array(idx)).setFriction(0.6).setCollisionGroups(DEFAULT_GROUPS.static), fixed), { kind: 'static', material, surface });
   const box = (x, y, z, hx, hy, hz) => physics.register(world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(x, y, z).setFriction(0.35).setCollisionGroups(DEFAULT_GROUPS.static), fixed), { kind: 'static', material: 'concrete' });
-  const OBST = ['box0.6', 'box1.2', 'triWall', 'flank21', 'barrier', 'landTri'];
+  const OBST = typeof args.tunnelObst === 'string' ? args.tunnelObst.split(',') : ['box0.6', 'box1.2', 'triWall', 'flank21', 'barrier', 'landTri'];
   const SPEEDS = typeof args.tunnelV === 'string' || typeof args.tunnelV === 'number' ? String(args.tunnelV).split(',').map(Number) : [250, 320, 400];
   const spec = getSpec(typeof args.car === 'string' ? args.car : 'vandal');
   const W = 25; // obstacle plane z (cars start at z = 0)
@@ -481,6 +481,7 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
     if (ob === 'box0.6') box(x, 1.5, W + 0.3, 12, 1.5, 0.3);
     else if (ob === 'box1.2') box(x, 1.5, W + 0.6, 12, 1.5, 0.6);
     else if (ob === 'triWall') tri([x - 12, 0, W, x + 12, 0, W, x + 12, 3, W, x - 12, 3, W], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]);
+    else if (ob.startsWith('slope')) { const ang = parseFloat(ob.slice(5)) || 27; const run = 2 / Math.tan(ang * Math.PI / 180); const h = 2; void run; tri([x - 12, 0, W, x + 12, 0, W, x + 12, h, W + run, x - 12, h, W + run], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'wood', 'metal'); box(x, h / 2, W + run + 5, 12, h / 2, 5); L.top = h; L.run = run; }
     else if (ob === 'flank21') { const h = Math.tan(21 * Math.PI / 180) * 12; tri([x - 12, 0, W, x + 12, 0, W, x + 12, h, W + 12, x - 12, h, W + 12], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'wood', 'metal'); L.slope = Math.tan(21 * Math.PI / 180); }
     else if (ob === 'landTri') tri([x - 15, 0.02, -10, x + 15, 0.02, -10, x + 15, 0.02, 120, x - 15, 0.02, 120], [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2], 'concrete', 'dirt');
     else if (ob === 'barrier') {
@@ -490,7 +491,7 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
       physics.register(c, { kind: 'prop', ref: L.prop, material: 'rubber' });
     }
     const y0 = ob === 'landTri' ? 25 : 0.8;
-    L.car = new Car({ ctx, spec, id: 'tn' + k, name: `${ob}@${v}`, color: CAR_COLORS[k % CAR_COLORS.length], position: new THREE.Vector3(x, y0, 0), quaternion: yawQ(0), isLocal: true });
+    L.car = new Car({ ctx, spec, id: 'tn' + k, name: `${ob}@${v}`, color: CAR_COLORS[k % CAR_COLORS.length], position: new THREE.Vector3(x, y0, ob.startsWith('slope') ? W - 6 - v / 10 : 0), quaternion: yawQ(0), isLocal: true });
     cars.set(L.car.id, L.car);
     lanes.push(L);
   }
@@ -500,6 +501,7 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
     for (const L of lanes) {
       const c = L.car, kc = c.controls;
       kc.throttle = 1; kc.brake = 0; kc.steer = 0; kc.handbrake = false; kc.nitro = false;
+      if (!L.started && T > 0.6 && L.ob.startsWith('slope')) { L.started = true; }
       if (!L.started && T > 0.6) {
         L.started = true;
         const vz = L.v / 3.6;
@@ -515,6 +517,7 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
       if (L.ob === 'triWall' && p.z > W + 1.5) L.through = true;
       if (L.ob === 'flank21' && p.z > W + 1 && p.z < W + 11) { const rel = p.y - (p.z - W) * L.slope; L.minRel = Math.min(L.minRel, rel); if (rel < -0.6) L.through = true; }
       if (L.ob === 'barrier') { const bt = L.prop.body.translation(); if (p.z > bt.z + 1.6 && Math.abs(p.x - bt.x) < 1.2) L.through = true; L.bz = bt.z; }
+      if (L.ob.startsWith('slope')) { L.minRel = Math.min(L.minRel, -p.y); if (p.y > L.top + 0.2 && p.z > W + L.run) L.onTop = true; L.through = !L.onTop; }
       if (L.ob === 'landTri') { L.minRel = Math.min(L.minRel, p.y); if (p.y < -0.6) L.through = true; }
     }
     if (!reported && T > 4.5) {

@@ -117,8 +117,127 @@ speedMul = 1 − fastTakes·k  (I was faster)   |   1 + slowTakes·|k|  (I was s
   header).
 - `--dev=vehicle --dyno=derbyturn [--surface=dirt|asphalt] [--derby] [--tests=c20,c35,c50,hb,st,rv] [--car=id]`.
 
+### Chassis CCD (all modes): hybrid soft/full (request from FIX-NORESPAWN)
+- **The problem:** full shape-cast CCD clamped the car's motion against one-way light props every step. A car shoving a cone
+  crawled while its speed still read 60–110 km/h, and props.js had to unpin it (kick + ghosting).
+- **The change** (`Car.js`, `SOFT_CCD`, `CCD_FULL_KMH`): every car always has **soft CCD with 0.5 m look-ahead**
+  (`setSoftCcdPrediction`). **Full CCD is switched on only above 115 km/h** (off again below 103 km/h, hysteresis).
+- Why not soft CCD alone: it let a car tunnel cleanly through a 1400 kg barrier at ≥ 200 km/h.
+- Why not a larger soft look-ahead: 1.5 m made phantom contacts with ramp slopes. A car hitting a 21° flank at 250 km/h
+  stopped dead and lost ~50 % health.
+- `--ccd=full` (old behaviour), `--ccd=soft` (never full), `--ccd=<m>` (another soft distance) are available for A/B tests.
+- Tunnel test: `--dev=vehicle --dyno=tunnel [--tunnelV=120,160,200]`.
+
 ## Before / after numbers
-RESULTS_PLACEHOLDER
+All runs: one Electron instance at a time, `--quality=low --width=960 --height=540`, muted.
+
+### Walls (`--derbyTest=wall`, vandal, damage ramp ≈ 1.0)
+| smack | before | after |
+|---|---|---|
+| head-on into the concrete wall at 60 km/h | 5.6 % | **18.6 %** |
+| 60° at 60 km/h | 9.0 % | **18.5 %** |
+| 35° glance at 60 km/h | 3.4 % | 9.4 % (caught a tire barrier) |
+| head-on at 40 km/h | 2.2 % | 9.1 % |
+| 45° at 77 km/h (before) / 86 km/h (after) | 9.7 % | 35.4 % |
+| ring tire wall at 60 km/h | 0 (flung aside, car unaffected) | **7.8 %** (car thuds, barrier shoved) |
+| scraping along the wall at 60 km/h | ≈ 0.9 %/s | ≈ 2.2 %/s (scrape formula × 2.5) |
+
+A hard 60 km/h wall smack (18.6 %) now costs about the same as a solid 64 km/h T-bone on an equal car (victim 24 %, see
+below).
+
+### Car-car (`--derbyTest=ram`, attacker vandal at 64 km/h into a parked car; before: into a parked wedge at 61 km/h)
+| hit | before: victim / attacker | after: victim / attacker (vandal → vandal) |
+|---|---|---|
+| side (T-bone) | 2.9 % / 1.9 % | **24.3 % / 2.9 %** |
+| rear | 5.4 % / 3.6 % | **29.2 % / 3.8 %** |
+| nose into parked nose | 6.5 % / 4.3 % | 19.0 % / 3.8 % |
+| glancing nose-to-nose | 5.1 % / 3.4 % | 14.5 % / 2.9 % |
+| head-on, both moving: 51 vs 40 km/h (before), 61 vs 47 km/h (after) | 12.1 % / 8.1 % | slower car **30.7 %**, faster car 17.1 % |
+
+**Hits to wreck** (`--derbyTest=hits`: repeated 64 km/h rams, side/rear, on one parked car; damage ramp ≈ 1.0):
+| victim | hits | notes |
+|---|---|---|
+| brute | **6** solid hits | final numbers; attacker ≈ 3.6 % per hit |
+| mule | 5 | at the earlier `carDmgMul` 2.2 |
+| vandal | 4 | at the earlier `carDmgMul` 2.2; ≈ 5 at the final 1.9 |
+| bug | 2–3 | 950 kg, strength 3: 34–43 % per ram |
+
+Before the change, a car needed about 35 T-bones. Later in a derby the damage ramp (up to ×1.6) makes every hit stronger.
+
+**Speed rule evidence** (`[derby] hit` lines, final numbers; format: attacker → victim, pre-impact speed, k, multiplier,
+damage):
+```
+Bjorn Burnout (front 86 km/h k=+1.00 x0.57 -2.1%)  -> Sunny Sixpack (right side 30 km/h k=-1.00 x4.75 dv=7.9 -30.8%)
+Mad Lola      (front 46 km/h k=+0.83 x0.72 -2.4%)  -> Wanda Wreck   (right side 16 km/h k=-0.83 x4.34 dv=6.7 -20.9%)
+Hank Hubcap   (front 62 km/h k=+1.00 x0.57 -0.9%)  -> Ozzy Oilpan   (front 23 km/h k=-1.00 x2.85 dv=10.7 -34.1%)
+Kurt Krankshaft(front 41 km/h k=-0.11 x1.59 -0.8%) -> Big Earl      (left side 45 km/h k=+0.11 x2.21 dv=3.6 -3.8%)   (≈ same speed: zones decide)
+Hank Hubcap   (mule, front 18 km/h k=-0.86 x2.64 -4.2%) <-> Big Earl (wedge, front 49 km/h k=+0.86 x0.69 dv=8.8 -4.9%)  (mass still counts)
+```
+
+### Full derbies (8 cars, 180 s, `--quick=derby --autodrive --ai=7 --derbyTime=180 --stats`)
+| run | cars out | first KO | survivors' health | hits > 3 % (avg victim / attacker) |
+|---|---|---|---|---|
+| before (120 s run) | 1 | 75 s | 59 66 68 70 70 74 75 (mean 69 %) | 14 (6.2 % / 1.1 %) |
+| after #4 | 7 (won by elimination at 173 s) | 33 s | 32 | 47 (11.0 % / 1.4 %) |
+| after #5 | 6 | 72 s | 55 69 | 33 (11.4 % / 2.2 %) |
+| after #6 | 3 | 50 s | 5 29 34 41 59 | 35 (10.8 % / 2.4 %) |
+| **merged** #7 (main + hybrid CCD) | 2 | 103 s | 5 17 27 32 38 45 | 40 (7.6 % / 2.2 %) |
+| **merged** #8 | 6 | 47 s | 9 10 | 50 (9.0 % / 2.7 %) |
+| **merged** #9 | 4 | 31 s | 23 24 37 39 | 40 (8.1 % / 1.9 %) |
+
+Across six final-number derbies: 2–7 cars out (mean 4.7), and every survivor ended at or below 69 % (most below 45 %).
+That meets the target: "usually ends by elimination or has most cars heavily damaged".
+
+Merged-build controlled tests reproduce the pre-merge numbers:
+- wall head-on at 64 km/h: 21.4 %; 60°: 18.6 %; head-on at 40 km/h: 9.1 %;
+- ring tire barrier: 12.6 % head-on, 7.7 % at 60°;
+- 64 km/h side ram on a parked brute: 19.2 % / 2.9–3.6 % (pre-merge, same matchup: 16–21 %);
+- ramps: see below; turning: identical (CCD does not touch handling).
+
+Three earlier runs, with stronger interim numbers (`carDmgMul` 2.2, ramp end 1.8), had 6, 5 and 6 KOs. One of them lost
+4 cars in the first 38 s, which is why the numbers were toned down.
+
+AI: 0–5 "stuck" resets per derby, from pushing against wreck husks and barriers (baseline: 0 in 120 s). Respawns work.
+FPS 59–60, vehicle cost 0.4 ms/step, AI 0.11–0.14 ms/step.
+
+### Turning (`--dyno=derbyturn`, dirt, keyboard full lock through `input.js`, average of all 8 cars)
+| test | before (race physics) | after (derby) |
+|---|---|---|
+| 20 km/h circle: radius / time to 90° | 6.0 m / 1.94 s | 5.1 m / 1.60 s |
+| 35 km/h circle | 15.9 m / 2.62 s | **8.9 m / 1.67 s** |
+| 50 km/h circle | 26.2 m / 3.05 s | **14.8 m / 2.05 s** |
+| 60 km/h step steer (`--dyno=turn --surface=dirt`): R / t20 | 34 m / 0.68 s | 22 m / 0.53 s |
+| 100 km/h step steer | 78 m / 0.61 s | 56 m / 0.51 s |
+| handbrake turn from 40 km/h: t90 / t180 / turn diameter | 2.00 s / 4.04 s / 15.4 m | **1.21 s / 3.12 s / 5.7 m** |
+| standstill, full throttle + lock: t90 / t180 | 2.30 s / 4.15 s | 1.85 s / 3.18 s |
+| reverse + full lock: t90 / radius / top speed | > 5 s (64–96° in 5 s) / 19.4 m / 34 km/h | **2.55 s / 5.8 m / 22 km/h** |
+| spins | 0 / 48 | 0 / 48 |
+
+- Max slide in the circles is 14–17° (vandal up to 29°, the drift king). In handbrake turns it is 51° (deliberate).
+- On dirt with race physics, only the reverse fix changes: t90 2.92 s, R 6.4 m, 21 km/h.
+- On asphalt, race handling is identical to FIX-HANDLING. `--dyno=turn` at 60/100/150 km/h gives t20 0.56/0.55/0.55 s,
+  R 26/56/101 m and 0 spins.
+
+### Ramps (`--derbyTest=ramps`: 5 ramps × left / right / back / front, 35 km/h)
+20/20 approaches end **on top**, with static damage 0–2.1 % (the front approaches are the jumps). Screenshots show wooden
+tops and hazard-striped sloped flanks.
+
+### CCD (`--dyno=tunnel`, vandal, velocity set directly; "held" = did not pass through)
+| obstacle | full CCD | soft 0.5 only | soft 1.5 only | **hybrid (final)** |
+|---|---|---|---|---|
+| 0.6 m / 1.2 m static box wall, zero-thickness trimesh wall, 120–400 km/h | held | held | held | **held** |
+| 21° trimesh ramp flank, 120–400 km/h | rides up, ≤ 5 % | rides up, ≤ 5 % | stops dead, ~50 % at 250+ | **rides up, ≤ 5 %** |
+| 1400 kg barrier, 200–400 km/h | shoved 28–75 m | **clean tunnel** at 200 and 250 (barrier moved < 1.2 m, car undamaged) | clean tunnel at 250 | **shoved 28–75 m** |
+| landing on a trimesh floor (vertical 17–55 m/s) | held | held | held | **held** |
+
+At 120–160 km/h, in every mode, cars shove the barrier 10–20 m and then ride over it. That is not tunneling.
+
+| 60 s, 12-car race | carStalls | ghosted light props | speedClamps |
+|---|---|---|---|
+| downtown, full CCD | 25 | 52 | 3 |
+| downtown, hybrid | **0** | **0** | 0 |
+| suburbs, full CCD | 14 (one crawl of 29 steps) | 20 | 1 |
+| suburbs, hybrid | **0** | 2 | 0 |
 
 ## How to test
 ```
@@ -135,4 +254,38 @@ npx electron . --quick=derby --derbyOld ...                                     
 (Add `--quality=low --width=960 --height=540` for light runs. Every test flag mutes audio and parks the window off-screen.)
 
 ## Known issues / notes
-KNOWN_PLACEHOLDER
+- **Pacing variance.** 3–7 KOs per 180 s AI derby, first KO at 33–76 s (17 s once, at the interim numbers). If derbies end
+  too early, the knobs are `DERBY.carDmgMul` and `DERBY_DAMAGE_END`. If too late, raise them.
+- **Mass still matters.** Each car rates its own Δv, so a light car hitting a heavy one at a slightly higher speed can still
+  take a bit more. The speed rule shifts the split by up to ×5.
+- **Network symmetry is approximate.** Each owner computes its own car's damage, using the remote car's proxy speed
+  (`_spdHist` is recorded for remote cars too). Within one peer, both sides use exactly ±k.
+- **Fragile bug.** The bug (950 kg, strength 3) folds in 2–3 rams in derby. That matches its "folds like paper"
+  description, but it is harsh.
+- **FWD reverse.** The bug still pirouettes in reverse with full lock (radius ≈ 2 m, ~80°/s at 13 km/h). Before the fix it
+  was R 0.8 m with a 60° slide. Other cars reverse in a 5–8 m circle.
+- **Tire barriers.** AIs get shoved into them a lot (44–71 % total damage per derby, about 8 % of all damage). They are
+  movable: a car can push one up the bank.
+- **Hybrid CCD.** Above 115 km/h, full CCD can still clamp a car against a light prop. props.js's unpin stays as the
+  fallback, and it saw 0 stalls in the hybrid runs.
+- **Harness quirks.** In `--derbyTest=ram|hits` the attacker sometimes stalls at about 25 km/h on a scenario (shows as 0 %
+  damage). That is a harness issue, not physics.
+- **Scrape logging.** Scrape damage events below 1 % are not emitted (`silent`, unchanged), so the `[derby] REPORT`
+  scrape totals under-count.
+
+## Merge notes / shared files
+- `Car.js` is the main overlap risk:
+  - `fixedUpdate` gained 2 lines just before the `_remoteStep` call (speed history);
+  - `_damage` has a new signature (`…, silent, kind`), and the `car:damage` payload gained `kind` and `info`;
+  - the constructor has the CCD switch;
+  - the rest is in `_simulate`, `_updateDrivetrain`, `_impact`, `_scrape` and the new `_preSpeed` / `_speedK`.
+- `src/world/arena.js` (WORLD) has the ramps, tire barriers and prop filters. props.js is untouched: barrier props get a
+  per-prop `type` copy from arena.js before `finalize`.
+- main was merged into fix/derby (fix/autoupdate, fix/netvis, fix/hitch, fix/norespawn) with no conflicts. All derby
+  measurements marked "merged" were re-run on that build.
+
+## Requests to other modules
+- **LEAD**: the `src/game/debug.js` header could list `--derbyTest`, `--derbyLog`, `--derbyOld`, `--ccd`, and
+  `--dyno=derbyturn|tunnel`. I didn't edit it; they are documented here and in the DerbyMode / devscene headers.
+- **NORESPAWN / WORLD**: with hybrid CCD the props.js unpin / ghost path should rarely trigger (0 stalls in the test races).
+  It can stay as a safety net.

@@ -89,7 +89,7 @@ export async function buildArena(track, rng) {
   // FIX-DERBY (owner): every ramp can be driven onto from the SIDES (and from behind): the old vertical hazard walls are now
   // sloped flanks (FLANK_DEG) and a sloped back (BACK_DEG, or a mirrored down-ramp for the table-top). The collider is built
   // from exactly the same faces as the visual. Footprints (rampFoot) keep props off the slopes.
-  const FLANK_DEG = 21, BACK_DEG = 27;
+  const FLANK_DEG = 21, BACK_DEG = 22; // (back was 27°: steeper than the car nose chamfer, see Car.js CCD notes)
   const FLANK = 1 / Math.tan(FLANK_DEG * Math.PI / 180), BACKR = 1 / Math.tan(BACK_DEG * Math.PI / 180);
   const rampFoot = [];
   /** Kicker / table-top. Local frame: +z = up the incline; w wide, incline + flat top = l long, h high; backRun = length of

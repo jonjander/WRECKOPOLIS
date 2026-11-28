@@ -120,7 +120,7 @@ class DerbyTest {
     const V = parseFloat(args().testV) || 60;
     if (kind === 'wall') this.sc = [90, 60, 35, 15].map((th) => ({ th, v: V })).concat([{ th: 90, v: 40 }, { th: 90, v: 90 }, { th: 45, v: 90 }, { th: 90, v: V, tire: true }, { th: 60, v: V, tire: true }]);
     else if (kind === 'ram') this.sc = [{ hit: 'side', v: V }, { hit: 'front', v: V }, { hit: 'rear', v: V }, { hit: 'side', v: 40 }, { hit: 'side', v: 90 }, { hit: 'headon', v: V }, { hit: 'glance', v: V }];
-    else if (kind === 'ramps') { this.sc = []; const n = mode.track.ramps?.length || 0; for (let r = 0; r < n; r++) for (const from of ['left', 'right', 'back', 'front']) this.sc.push({ r, from, v: parseFloat(args().testV) || 35 }); }
+    else if (kind === 'ramps') { this.sc = []; const n = mode.track.ramps?.length || 0; const only = args().rampOnly !== undefined ? String(args().rampOnly).split(',').map(Number) : null, froms = typeof args().rampFrom === 'string' ? args().rampFrom.split(',') : ['left', 'right', 'back', 'front']; for (let r = 0; r < n; r++) for (const from of froms) if (!only || only.includes(r)) this.sc.push({ r, from, v: parseFloat(args().testV) || 35 }); }
     else this.sc = ['side', 'side', 'rear', 'side', 'front', 'side', 'rear', 'side', 'side', 'rear', 'side', 'side'].map((hit) => ({ hit, v: V, keep: true }));
     this.ev = [];
     this.res = [];
