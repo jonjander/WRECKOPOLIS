@@ -16,6 +16,11 @@ export const CSS = `
   --ft:'Bungee','Arial Black',Impact,sans-serif; --fn:'Teko','Bahnschrift','Arial Narrow',sans-serif; --fb:'Russo One','Arial Black',sans-serif;
   font-family: var(--fb); color:#fff; -webkit-font-smoothing: antialiased; }
 #ui-root * { box-sizing: border-box; }
+.wk-msg, .wk-pos, .wk-tricks .total, .wk-tricks .pts { --tf: skewX(-10deg); }
+.wk-lap { --tf: skewX(-12deg); }
+.wk-dnf, .wk-stunt-prompt { --tf: translateX(-50%) skewX(-10deg); }
+.wk-nitro .bar { --tf: skewX(-20deg); }
+.wk-tagline { --tf: rotate(-3deg) skewX(-10deg); }
 .wk-layer { position:absolute; inset:0; pointer-events:none; }
 .wk-screen { position:absolute; inset:0; pointer-events:none; }
 .wk-screen.out { animation: wkFadeOut .16s ease-in forwards; }
@@ -28,19 +33,19 @@ export const CSS = `
 @keyframes wkSlideL { from { opacity:0; transform: translateX(-140%) skewX(-20deg); } 70% { opacity:1; transform: translateX(4%) skewX(-4deg);} to { opacity:1; transform:none; } }
 @keyframes wkSlideR { from { opacity:0; transform: translateX(140%) skewX(20deg); } 70% { opacity:1; transform: translateX(-4%) skewX(4deg);} to { opacity:1; transform:none; } }
 @keyframes wkDrop { from { opacity:0; transform: translateY(-60%) scale(1.3) rotate(-4deg); } 60% { opacity:1; transform: translateY(4%) scale(.97) rotate(1deg);} to { opacity:1; transform:none; } }
-@keyframes wkPop { 0% { opacity:0; transform: scale(2.6) rotate(-8deg); } 35% { opacity:1; transform: scale(.9) rotate(2deg);} 55% { transform: scale(1.06) rotate(-1deg);} 100% { opacity:1; transform: scale(1) rotate(0);} }
+@keyframes wkPop { 0% { opacity:0; transform: var(--tf, translate(0)) scale(2.6) rotate(-8deg); } 35% { opacity:1; transform: var(--tf, translate(0)) scale(.9) rotate(2deg);} 55% { transform: var(--tf, translate(0)) scale(1.06) rotate(-1deg);} 100% { opacity:1; transform: var(--tf, translate(0)) scale(1) rotate(0);} }
 @keyframes wkCount { 0% { opacity:.2; transform: scale(3.2) skewX(-10deg); } 14% { opacity:1; transform: scale(.92) skewX(-10deg);} 26% { transform: scale(1.05) skewX(-10deg);} 85% { opacity:1; transform: scale(1) skewX(-10deg);} 100% { opacity:.3; transform: scale(.7) skewX(-10deg) translateY(20%);} }
 @keyframes wkWobble { 0%,100% { transform: skewX(-9deg) rotate(-2deg); } 50% { transform: skewX(-6deg) rotate(-1deg) scale(1.015); } }
 @keyframes wkShine { 0% { background-position: -200% 0; } 60%,100% { background-position: 200% 0; } }
 @keyframes wkBlink { 0%,49% { opacity:1; } 50%,100% { opacity:.25; } }
-@keyframes wkPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+@keyframes wkPulse { 0%,100% { transform: var(--tf, translate(0)) scale(1); } 50% { transform: var(--tf, translate(0)) scale(1.06); } }
 @keyframes wkTicker { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 @keyframes wkStripes { from { background-position: 0 0; } to { background-position: 5.6rem 0; } }
 @keyframes wkSpin { to { transform: rotate(360deg); } }
 @keyframes wkFloat { 0%,100% { transform: translateY(0) rotate(-3deg); } 50% { transform: translateY(-.4rem) rotate(-1deg); } }
 @keyframes wkRowIn { from { opacity:0; transform: translateX(30%) skewX(-25deg); } to { opacity:1; transform: none; } }
 @keyframes wkConfetti { from { transform: translateY(-10vh) rotate(0); } to { transform: translateY(110vh) rotate(720deg); } }
-@keyframes wkShake { 0%,100% { transform: translate(0,0); } 25% { transform: translate(-.2rem,.1rem); } 50% { transform: translate(.2rem,-.15rem); } 75% { transform: translate(-.1rem,.2rem); } }
+@keyframes wkShake { 0%,100% { transform: var(--tf, translate(0)) translate(0,0); } 25% { transform: var(--tf, translate(0)) translate(-.2rem,.1rem); } 50% { transform: var(--tf, translate(0)) translate(.2rem,-.15rem); } 75% { transform: var(--tf, translate(0)) translate(-.1rem,.2rem); } }
 @keyframes wkGlow { 0%,100% { filter: drop-shadow(0 0 .2rem rgba(25,211,255,.7)); } 50% { filter: drop-shadow(0 0 .8rem rgba(25,211,255,1)); } }
 
 /* ---------- generic pieces ---------- */

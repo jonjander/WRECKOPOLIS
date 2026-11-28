@@ -409,7 +409,7 @@ export class Hud {
     this._speedoDisp += (target - this._speedoDisp) * Math.min(1, dt * 14);
     const sp = this._speedoDisp;
     const rpmF = hs.maxRpm ? clamp01((hs.rpm || 0) / hs.maxRpm) : clamp01(sp / SPEEDO_MAX);
-    const gear = hs.gear === undefined ? '' : hs.gear < 0 ? 'R' : hs.gear === 0 ? 'N' : String(hs.gear);
+    const gear = hs.gear === undefined || hs.gear === null ? '' : !hs.started && hs.countdown > 0 ? 'N' : hs.gear < 0 ? 'R' : hs.gear === 0 ? 'N' : String(hs.gear);
     const key = `${sp.toFixed(1)}|${rpmF.toFixed(3)}|${gear}|${hs.nitroActive ? 1 : 0}`;
     if (this.prev.speedoKey === key) return;
     this.prev.speedoKey = key;
