@@ -11,7 +11,7 @@
 | `src/fx/devscene.js` | Effect gallery on a bright test lot (see "How to test"). |
 
 ### Effects
-- **Tires** (per wheel, from `car.wheels[i]`): white tire smoke on asphalt when sliding/burnout, black skidmarks; tan/brown dust + ruts + pebbles on dirt/sand/gravel, dust + grass bits on grass, water spray + mist on water. Slip = `slipLat` (lateral contact-patch m/s, small cornering slip ignored) or `slipLong` (ratio x10 or m/s), plus handbrake-at-speed and launch-burnout heuristics.
+- **Tires** (per wheel, from `car.wheels[i]`): white tire smoke on asphalt when sliding/burnout, black skidmarks; tan/brown dust + ruts + pebbles on dirt/sand/gravel, dust + grass bits on grass, water spray + mist on water. Slip = `slipLat` (lateral contact-patch m/s, small cornering slip ignored) or `slipLong` (wheelspin/lock m/s), plus handbrake-at-speed and launch-burnout (asphalt only) heuristics.
 - **Exhaust** puffs (darker when `engineHealth` drops); **backfire** pops (flame + sparks + smoke) on throttle lift-off above ~62% rpm; emits `car:backfire {car}` for AUDIO.
 - **Nitro** while `car.nitroActive`: crisp mesh cone flames (blue-white core + orange outer, scrolling noise, rim fade) at every `model.exhaustOffsets`, glow sprite, flame licks, streaks, and screen heat shimmer behind the focus car.
 - **Impacts** (`car:impact`): stretched bouncing sparks scaled by relSpeed/impulse, paint chips in the car's color, dust on walls, splinters on wood, glass on hard hits. **Scraping**: continuous sparks at the last impact point (car-local) while `car.scraping > 0`.
@@ -32,14 +32,14 @@ Post: `renderer.post.params.{boost, damageFlash, slowmo, saturation, vignette, e
 ## Integration notes for the LEAD (please do these)
 1. **Call `ctx.fx.setFocusCar(mode.localCar)`** after the mode loads (and on spectator target changes, e.g. `fx.setFocusCar(cameraRig.target)`). FX drives `post.params.boost` (nitro blur/speed lines/heat shimmer) and `post.params.damageFlash` (hit pulse + low-health heartbeat) from that car. Fallback without the call: the camera rig's target car (read via `car.ctx.cameraRig.target`), else the attached car nearest the camera (< 18 m); no screen effects at all while `game.attract` (menu background) is true.
 2. Optional: pass `physics` to `new FX({... physics})` in `Game._makeScene` (ctx.physics exists right before). Without it FX grabs `car.ctx.physics` on the first `attachCar`; ground raycasts (decals, spark floors) fall back to `y - 0.5` until then.
-3. `post.params.slowmo` is for whoever owns slow-mo (crash cams): set 0..1 while `loop.timeScale < 1`.
+3. `post.params.slowmo` is driven automatically from `loop.timeScale` (see Slow-mo grade). If a crash-cam owner wants manual control: `ctx.fx.autoSlowmo = false` and set the param yourself.
 4. Bloom threshold is 2.0 (linear HDR) so a sunny scene never washes out: WORLD/CARS neon, head/tail lights and signs should use `emissiveIntensity` >= 2.5 to glow.
 5. CRT filter for an options menu: `game.renderer.post.params.crt = true` (re-apply after `applyQuality`, which rebuilds the pipeline).
 6. FX quality is chosen at construction from `renderer.quality` (high 5.2k+3.6k particles, medium 2.8k+2k, low 1.4k+1k; emission scaled 1 / 0.65 / 0.38; lights 3/2/1). Post: MSAA 4/2/0, bloom full/0.6-res/off.
 
 ## Requests to other modules
-- **VEHICLE**: please also update `wheels[i]` (contact/worldPos/slip/surface) for REMOTE (network proxy) cars, otherwise remote players get no tire smoke/skids/dust. Keep `wheels[i].slipLat` = lateral sliding speed of the contact patch (m/s); `slipLong` either slip ratio (-1..1) or m/s; `worldPos` = wheel center, `surface` from the ground collider. `scraping` 0..1 drives spark showers — emit `car:impact` with `point` when the scrape starts so sparks come from the right place. Emit `car:explode {car, position}` when a wreck blows up.
-- **CARS**: `exhaustOffsets` should sit at the actual pipe tips (local space, slightly behind the bumper) — nitro cones and backfires spawn exactly there. `windshieldOffset` is used for the ejection glass burst.
+- **VEHICLE** (current vehicle branch already matches all of this — keep it): `wheels[i]` updated for remote proxies too; `slipLat`/`slipLong` in m/s; `worldPos` = wheel center; `surface` from the ground collider; `scraping` 0..1 plus periodic `car:impact {scrape:true, point}` so scrape sparks come from the contact; impact `normal` = the car's velocity-change direction; `car:explode {car, position}`; `car:nitro {car, active}`.
+- **CARS** (current cars branch already matches): `exhaustOffsets` at the pipe tips (nitro cones/backfires spawn there), `windshieldOffset` for the ejection glass burst, `ragdoll:impact {point, impulse N·s}` (FX scales blood from ~170 N·s).
 - **AUDIO**: optional `car:backfire {car}` event to play pops in sync with the flames.
 - **WORLD**: `prop:broken.kind` keywords FX recognizes: hydrant, fruit/melon/veg/market, bush/hedge/tree/plant/palm/flower, trash/paper/news/mail/box/carton/bin/billboard/sign, cone. Explosive barrels: emit `explosion {position, radius}` (radius 6 => scale 1).
 - **MODES**: call `ctx.fx.confetti(pos)` on stunt success / big combos.
@@ -63,10 +63,10 @@ Timeline (loops every 14 s): 0.8 barrel explosion, 1.5 hard impact + scrape on t
 I bundled this branch's `src/fx` together with the current `src/vehicle`, `src/cars`, `src/ragdoll`, `src/world`, `src/modes`, `src/ai`, `src/ui`, `src/camera`, `src/audio` from the other worktrees (scratch copy only) and ran `--quick=race --autodrive`, `--quick=derby --autodrive` and `--dev=vehicle --autodrive --route=2`: no FX errors, solid 60 FPS in downtown (480k tris), FX CPU 0.1–0.4 ms. Verified in the real game: launch burnouts, cornering skids, car-to-car sparks, wreck fires + black smoke columns, windshield ejection (glass, cartoon blood, stars, nuts & gears), and the end-of-route car explosion with debris trails. FX was calibrated to VEHICLE's real semantics (`slipLong` in m/s, impact `normal` = car's velocity-change direction, scrape events) and CARS' ragdoll impulse scale (events from ~170 N·s).
 
 ## Performance
-FX CPU update measured at 0.09–0.15 ms/frame with ~1–2k live particles (dev gallery). 4 draw calls (alpha, additive, decals, skidmarks) + 2 per exhaust while nitro burns. Post: 1 scene pass + bloom + 1 uber pass. Pools recycle when full (never grow). Distance LOD on per-car emission, cars > 260 m skipped.
+FX CPU update measured at 0.1–0.4 ms/frame (1–3k live particles, incl. the alpha sort) in the dev gallery and the integrated race. 4 draw calls (alpha, additive, decals, skidmarks) + 2 per exhaust while nitro burns. Post: 1 scene pass + bloom + 1 uber pass. Pools recycle when full (never grow). Distance LOD on per-car emission, cars > 260 m skipped.
 
 ## Known issues / limits
 - No true soft particles (no depth prepass); a per-particle ground-height fade hides the hard line where puffs meet the floor, but puffs can still clip into walls.
 - Alpha particles are radix-sorted back-to-front each frame (cheap: 2 x 8-bit passes); additive ones are order-independent.
-- The stub `Car` does not produce real slip/scrape/damage values, so tire smoke thresholds were tuned against the stub; re-check once VEHICLE lands (`--quick=race --autodrive`).
+- Tire-smoke/dust thresholds are calibrated against the current VEHICLE branch; if its tire model changes a lot, re-tune the `slip` thresholds at the top of `_updateCar` in FX.js.
 - Screen-space shockwave is a 2D ripple at the projected center (4 slots); explosions behind the camera only shake.
