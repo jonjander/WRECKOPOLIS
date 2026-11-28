@@ -52,7 +52,8 @@
     },
     "portable": {
       "artifactName": "Wreckopolis.exe"
-    }
+    },
+    "electronVersion": "45.5.0"
   },
   "dependencies": {}
 }
