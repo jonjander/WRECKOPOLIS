@@ -24,7 +24,7 @@
 * **Slipstream seeking**: on straights an AI tucks into the wake of a fast car ahead; once it starts closing, the pass logic pulls it out (slingshot). The drag reduction itself is VEHICLE's job.
 * Follow / overtake by lateral lane offset (prefers the inside of the next corner; checks the passing lane for other cars), side-by-side separation, bump-drafting for aggressive drivers.
 * **Aggressive nudges**: when alongside a rival that is near a road edge, aggressive personalities steer *into* them (rate-limited, cooldown); grudges against cars that hit you (`car:impact`) raise the chance. Wreckers/Hotheads T-bone spun cars lying across the road.
-* **Start**: each car holds its grid lane and blends into the racing line over ~9 s; no rams in the first 10 s; following logic prevents rear-end chains.
+* **Start**: each car holds its grid lane and blends into the racing line over ~9 s; no rams in the first 10 s; 8 % first-corner caution for the first 12 s; following logic prevents rear-end chains.
 * **Obstacles**: 3 raycast whiskers every 3rd step (`DEFAULT_GROUPS`-compatible filter STATIC|PROP). Static / heavy props inside the road become "parked cars" for the pass logic; **light props (dynamic mass < max(300 kg, 35 % car mass)) are ignored = driven through**. Ground/ramps (normal.y > 0.6) and the road-edge walls are ignored.
 * Stuck behind something slow/parked > 1 s -> squeeze past on the roomier side; > 2.5 s -> shove it.
 
@@ -60,14 +60,16 @@ node_modules\electron\dist\electron.exe . --quick=race --ai=19 --autodrive --spe
 electron . --dev=ai --n=16 [--aiTrack=twisty] [--cars=hauler,bug] [--pers=Hothead] [--aiMode=race|derby|runup] [--track=scrapbowl] [--follow=3] --exitAfter=120
 ```
 `--aiTrack=twisty` builds a narrow (8-11 m) city-style circuit with 90-degree corners, a hairpin and a chicane inside the dev scene: 10 AIs lap it with ~4 resets in 110 s.
-Measured on the stub car/track: single car laps ~36-37 s (brute), ~44 s (hauler, very tippy stub), 20-car pack laps 35-50 s;
+Measured on the stub car/track: single car laps ~35.5-37 s (brute/wedge, improving lap over lap as it learns), ~44 s (hauler, very tippy stub), 16/20-car pack best laps 34.6-38 s (averages ~45 s incl. stub rollover resets);
 AI cost ~0.3-0.45 ms per physics step for 20 cars (budget 1.5 ms). No per-step allocations except one Rapier `translation()` per car.
 
 ## Known issues / notes
 * **Stub `Car` tips over very easily** (tall cars roll at ~6-8 m/s^2 lateral, contacts flip cars). The AI copes (roll-aware grip learning, curvature cap, anti-roll reflex, flipped -> reset) but most resets in pack tests are stub rollovers. Re-check numbers with VEHICLE's real handling.
 * **Countdown + stub Car**: `Mode` holds `brake = 1` during the countdown and the stub Car turns brake-at-standstill into *reverse*, so the whole grid reverses into each other before GO (stuck/flip events at t < 5 s). VEHICLE/MODES should make held brake + handbrake at standstill not reverse during the countdown.
 * Lap telemetry is the AI's own line-crossing detection (does not depend on mode checkpoints).
-* `performance.now()` is coarse (0.1 ms) in Electron, the cost numbers are averages.
+* `performance.now()` is coarse (0.1 ms) in Electron, the cost numbers are averages; max spikes include console logging.
+* Telemetry (only with `--stats`/`--aiLog`/`--aiTrace`/`--dev=ai`) prints a per-car table every 30 s and resets per loaded event.
+* Ram/nudge frequency is tuned for FlatOut-style chaos on the stub; if real handling makes contacts less (or more) destructive, tune `rate`/`_ramCooldown` in `_scanTraffic()`.
 
 ## Integration notes / requests to other modules
 * **MODES**: set `ai.behavior = 'derby'` / `'stunt-runup'` (+ `ai.setLine(origin, dir)`) / `'autopilot'` (player car after finishing) / `'idle'` explicitly. Pass `{ cars, mode, raceState }` to `fixedUpdate` (`raceState.progress` may be `Map<id, number>` or the RaceMode progress objects). Keep emitting `car:respawn` after resets (the AI clears its state on it). Passing `personality: 'Hothead'` etc. forces a preset; otherwise one is drawn from `rng`. `ai.personality.name`/`.taunt` can be shown in the HUD/results.

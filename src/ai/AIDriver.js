@@ -260,7 +260,8 @@ export class AIDriver {
       const rolling = this._rolling;
       const sat = (Math.abs(st) > 0.9 && Math.abs(this._yawRate) < 0.75 * Math.abs(this._rd) && v > 10) || Math.abs(sinB) > 0.2;
       const demand = v * Math.abs(this._rd);
-      if (rolling && v > 8 && aMeas > 0.6 * this.aLat) this.aLat += (clamp(aMeas * 0.9, 4, 30) - this.aLat) * Math.min(1, dt * 1.5);
+      // rolling only ever lowers the estimate (a roll at a high reading means something else shoved us)
+      if (rolling && v > 8 && aMeas > 0.6 * this.aLat) { const tgt = clamp(aMeas * 0.9, 4, 30); if (tgt < this.aLat) this.aLat += (tgt - this.aLat) * Math.min(1, dt * 1.5); }
       else if (sat && v > 10 && demand > 0.7 * this.aLat && aMeas > 0.5 * this.aLat) this.aLat += (clamp(aMeas * 1.03, 4, 30) - this.aLat) * Math.min(1, dt * 0.6);
       else if (aMeas > this.aLat && Math.abs(sinB) < 0.12 && this._roll < 0.15) this.aLat += (Math.min(30, aMeas) - this.aLat) * Math.min(1, dt * 0.3);
       // braking decel
