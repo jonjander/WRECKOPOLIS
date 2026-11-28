@@ -93,7 +93,7 @@ export class SessionCore {
     return {
       id: rid, v: 0, leaderId: this.localId, phase: 'lobby', online: this.isOnline, roomCode: this.net.roomCode || null,
       players: {}, playlist: [], eventIndex: -1, event: null, results: null, standings: {},
-      options: { aiCount: 7, fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'] },
+      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'] },
       deadline: null, deadlineKind: null, autoStartAt: null, lastFinal: false,
     };
   }

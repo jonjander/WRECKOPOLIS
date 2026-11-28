@@ -31,6 +31,7 @@ import { NetCore } from './mesh.js';
 import { UdpTransport, GAME_PORT } from './udp.js';
 import { RtcTransport } from './rtc.js';
 import { makeRoomCode, normalizeRoomCode, parseAddress } from './proto.js';
+import { SNAP_VERSION } from './snapcodec.js';
 
 const JOIN_TIMEOUT_MS = 12000;
 
@@ -83,6 +84,7 @@ export class Net {
       emit: (t, p) => this._onCoreEvent(t, p),
       log: (...a) => console.warn('[net]', ...a),
     });
+    this.core.caps = { sv: SNAP_VERSION }; // peers send us compact v2 car snapshots only once every peer advertises sv>=2
     this.core.clock.onJump = (d, why) => console.log(`[net] clock ${why}: ${d >= 0 ? '+' : ''}${Math.round(d)} ms (master ${this.core.clock.masterId})`);
     this.peers = this.core.peers;
     this.handlers = this.core.handlers;
@@ -345,10 +347,14 @@ export class Net {
   localTime() { try { return this.core.localNow(); } catch { return performance.timeOrigin + performance.now(); } }
   setTimeMaster(peerId) { try { this.core.setTimeMaster(peerId); } catch {} }
   isConnected(id) { return this.core.isConnected(id); }
+  /** Feature flags a peer advertised (null = none yet / older build). */
+  peerCaps(id) { try { return this.core.peerCaps(id); } catch { return null; } }
   connectedPeerIds() { return this.core.connectedPeerIds(); }
   stats() {
     try { return this.core.stats(); } catch { return { peers: 0, upKbps: 0, downKbps: 0, avgRtt: 0 }; }
   }
+  /** (diagnostics) per-channel payload kbps + wire kbps since the last call. */
+  channelStats() { try { return this.core.channelStats(); } catch { return null; } }
 
   // ------------------------------------------------------------------ status/events
   _onCoreEvent(type, payload) {
