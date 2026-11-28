@@ -567,7 +567,7 @@ function placeStartGrandstand(ctx) {
 }
 
 /** Sample indices of mid-block intersections (crosswalk + traffic lights + closed-off side streets). */
-function crossingIndices(track) {
+export function crossingIndices(track) {
   if (track._crossings) return track._crossings;
   const S = track.path.samples, n = S.length, out = [];
   let last = -999;

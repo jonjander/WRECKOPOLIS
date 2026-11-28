@@ -21,6 +21,8 @@
 //   track.groundHeightAt(x, z)           ground/road height (analytic, matches the meshes)
 //   track.props                          PropSystem (destructibles) ; track.jumps [{t0, t1, tTop}] lap fractions of jump ramps
 //   track.width                          road width (m)
+//   track.crossings                      [{position, dir, width, halfWidth, curb, sidewalkOuter, t, index, kind:'crosswalk'|'jaywalk'}] pedestrian crossing points
+//   track.sidewalks                      [{side:'L'|'R', offset, points: Vector3[] (closed loop), ts}] sidewalk centre polylines
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { createEnvironment } from './environment.js';
@@ -28,7 +30,7 @@ import { makeRng, valueNoise2D } from '../core/rng.js';
 import { getTex } from './textures.js';
 import { MeshBuilder, BuilderSet, col, shade } from './geom.js';
 import { PropSystem } from './props.js';
-import { decorateTrack } from './decor.js';
+import { decorateTrack, crossingIndices } from './decor.js';
 import { LifeSystem } from './life.js';
 import { buildArena } from './arena.js';
 
@@ -203,6 +205,8 @@ class Track {
     this.disposables = [];
     this.animated = [];
     this.jumps = [];
+    this.crossings = [];   // filled for circuits (see _exposeCrossings)
+    this.sidewalks = [];
     this.waterLevel = null;
     this.waterMask = null;
     this.bodies = [];
@@ -381,12 +385,61 @@ class Track {
       this.spawnPoints.push({ position: pos, quaternion: q });
     }
     decorateTrack(this, rng);
+    try { this._exposeCrossings(); } catch (e) { console.error('[track] crossings failed', e); this.crossings = []; this.sidewalks = []; }
     // bounds
     const bb = new THREE.Box3();
     for (const s of S) bb.expandByPoint(s.position);
     // with water: min.y sits just below the surface so the base Mode respawn check also catches cars that sank into the harbor
     const minY = this.waterLevel !== null ? Math.min(bb.min.y - 3, this.waterLevel - 4.5) : bb.min.y - 25;
     this.bounds = { min: new THREE.Vector3(bb.min.x - 260, minY, bb.min.z - 260), max: new THREE.Vector3(bb.max.x + 260, bb.max.y + 300, bb.max.z + 260) };
+  }
+
+  /**
+   * track.crossings: pedestrian crossing points (deterministic from the seed, for walking pedestrians / dogs):
+   *   [{position: Vector3 road centre, dir: unit horizontal Vector3 across the road (points to the track's RIGHT side),
+   *     width: road width (m), halfWidth, curb: distance centre->kerb (= halfWidth), sidewalkOuter: centre->outer sidewalk edge,
+   *     t: lap fraction, index: path sample index, kind: 'crosswalk' (painted, traffic lights) | 'jaywalk' (mid-block)}]
+   * track.sidewalks: [{side: 'L'|'R', offset (m from centre), points: Vector3[] (closed loop, ~4 m apart, sidewalk top), ts: lap fractions}]
+   */
+  _exposeCrossings() {
+    const S = this.path.samples, n = S.length, hw = this.hw, sw = this.sw || 3;
+    const mk = (i, kind) => {
+      const s = S[i], r = this.rights[i];
+      const dir = new THREE.Vector3(r.x, 0, r.z).normalize();
+      return { position: s.position.clone(), dir, width: hw * 2, halfWidth: hw, curb: hw, sidewalkOuter: hw + sw, t: s.t, index: i, kind };
+    };
+    const out = [];
+    const cw = this.def.theme === 'industrial' ? [] : crossingIndices(this);
+    for (const i of cw) out.push(mk(i, 'crosswalk'));
+    // mid-block jaywalking spots: straight-ish road, away from crosswalks, jumps and shortcuts (own rng -> decor untouched)
+    const rng = makeRng((this.def.seed || 1) * 13 + 9);
+    const want = this.def.theme === 'industrial' ? 6 : 4;
+    const taken = [...cw];
+    for (let tries = 0; tries < 1500 && out.length < cw.length + want; tries++) {
+      const i = 20 + Math.floor(rng.next() * (n - 40));
+      if (taken.some((j) => Math.min(Math.abs(i - j), n - Math.abs(i - j)) < 40)) continue;
+      let straight = true;
+      for (let k = -5; k <= 5; k++) if (S[(i + k + n) % n].curvature > 0.012) { straight = false; break; }
+      if (!straight) continue;
+      const t = S[i].t;
+      if (this.jumps.some((j) => t > j.t0 - 0.02 && t < j.t1 + 0.02)) continue;
+      if (this._nearShortcut && this._nearShortcut(S[i].position.x, S[i].position.z, 25)) continue;
+      if (this.isInWater && this.isInWater(S[i].position)) continue;
+      taken.push(i); out.push(mk(i, 'jaywalk'));
+    }
+    out.sort((a, b) => a.t - b.t);
+    this.crossings = out;
+    // sidewalk polylines (closed loops) along both sides
+    const off = hw + sw * 0.5;
+    this.sidewalks = ['L', 'R'].map((side) => {
+      const sg = side === 'R' ? 1 : -1, pts = [], ts = [];
+      for (let i = 0; i < n; i += 4) {
+        const s = S[i], r = this.rights[i];
+        pts.push(new THREE.Vector3(s.position.x + r.x * sg * off, s.position.y + 0.16, s.position.z + r.z * sg * off));
+        ts.push(s.t);
+      }
+      return { side, offset: off, points: pts, ts };
+    });
   }
 
   /** Rasterize nearest-centerline-sample field on a grid (for heights, building placement, distance queries). */

@@ -53,6 +53,7 @@ export async function run(ctx, args) {
     const glr = ctx.renderer.renderer || ctx.renderer;
     for (let k = 0; k < parseInt(args.reload, 10) * ids.length; k++) {
       const tr = await buildTrack(getTrackDef(ids[k % ids.length]), ctx);
+      if (k < ids.length) console.log(`[world-dev] ${ids[k]} crossings=${tr.crossings.length} (${tr.crossings.map((c) => c.kind[0] + c.t.toFixed(2) + '@' + c.position.x.toFixed(0) + ',' + c.position.z.toFixed(0) + ' w' + c.width).join(' ')}) sidewalks=${tr.sidewalks.map((s) => s.side + s.points.length).join(',')}`);
       tr.update(0.016, ctx.camera);
       glr.render(ctx.scene, ctx.camera);
       tr.dispose();
