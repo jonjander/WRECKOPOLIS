@@ -134,7 +134,8 @@ export class Menu {
     const it = this.items[this.index]; const r = this.rows[this.index];
     if (!it || !this._enabled(this.index)) return;
     try {
-      if (it.type === 'select') this._change(1);
+      if (it.type === 'select' && it.confirm) { this.ui.sfx('select'); it.confirm(); }
+      else if (it.type === 'select') this._change(1);
       else if (it.type === 'toggle') this._change(1);
       else if (it.type === 'slider') this._change(1);
       else if (it.type === 'input') { r.input.focus(); r.input.select(); }

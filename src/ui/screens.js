@@ -491,6 +491,17 @@ export class LobbyScreen extends Screen {
       { label: 'LAPS', type: 'select', hidden: () => !isLeader(), options: [1, 2, 3, 4, 5].map((n) => ({ value: n, label: String(n) })), get: () => opts().laps ?? 3, set: (v) => this.setOpt({ laps: v }) },
       { label: 'EVENT MIX', type: 'select', hidden: () => !isLeader(), options: kindsOpts, get: () => { const k = opts().allowedKinds; if (!Array.isArray(k) || k.length >= 3) return 'all'; const j = [...k].sort().join(','); return kindsOpts.some((o) => o.value === j) ? j : 'all'; },
         set: (v) => this.setOpt({ allowedKinds: v === 'all' ? ['race', 'derby', 'stunt'] : v.split(',') }) },
+      // keyboard/gamepad kick: pick a driver with ◀ ▶, ENTER twice (mouse: click their row twice)
+      { label: 'KICK', type: 'select', cls: 'small', hidden: () => !isLeader() || this.fake || !this.kickable().length,
+        labelFn: () => (this._kickArm && this._kickArm === this._kickSel ? 'KICK? ENTER AGAIN' : 'KICK'),
+        options: () => this.kickable().map((p) => ({ value: p.id, label: String(p.name || p.id).toUpperCase() })),
+        get: () => { const k = this.kickable(); return k.some((p) => p.id === this._kickSel) ? this._kickSel : k[0]?.id; },
+        set: (v) => { this._kickSel = v; this._kickArm = null; },
+        confirm: () => {
+          const k = this.kickable(); const id = k.some((p) => p.id === this._kickSel) ? this._kickSel : k[0]?.id; if (!id) return;
+          if (this._kickArm === id) { this._kickArm = null; try { this.game.session.kick?.(id); } catch (err) { console.error(err); } this._dirty = true; return; }
+          this._kickArm = id; this._kickSel = id; clearTimeout(this._kickT); this._kickT = setTimeout(() => { this._kickArm = null; this.menu.refresh(); }, 2500);
+        } },
       { label: 'COPY ROOM CODE', cls: 'small', sub: () => (this._copied ? 'COPIED!' : ''), action: () => this.copyCode() },
       { label: 'GARAGE', cls: 'small', action: () => ui.show('garage', { from: 'lobby' }) },
       { label: 'CHAT', cls: 'small', sub: 'T', action: () => this.chatIn.focus() },
@@ -534,6 +545,10 @@ export class LobbyScreen extends Screen {
     this.foot(['<span class="wk-key">↑↓</span> SELECT', '<span class="wk-key">T</span> CHAT', '<span class="wk-key">ESC</span> LEAVE']);
     this._dirty = true; this._acc = 0;
     this.menu.index = isLeader() ? 1 : 0; this.menu.refresh();
+  }
+  kickable() {
+    const st = this.state(); const me = this.game.session?.localId;
+    return Object.values(st?.players || {}).filter((p) => !p.isAI && p.id !== me);
   }
   copyCode() {
     let ok = false;

@@ -47,10 +47,19 @@ export async function runMpUiTest(ui, role) {
       ui.cur?.sendChat?.('ready from ' + (g.session.localPlayer?.name || '?'));
       log('ready=' + !!g.session.localPlayer?.ready + ' players=' + Object.values(g.session.state?.players || {}).filter((p) => !p.isAI).length);
     };
-    await readyUp();
+    const { args } = await import('../core/env.js');
+    if (!(args().autokick && role === 'host')) await readyUp();
+    if (args().autokick && role === 'host') {
+      await wait(parseFloat(args().autokick) * 1000);
+      const ix = ui.cur?.menu?.items.findIndex((it) => it.label === 'KICK');
+      log('kick item index=' + ix + ' screen=' + ui.screen + ' kickable=' + (ui.cur?.kickable?.() || []).map((p) => p.name).join(','));
+      if (ix >= 0) { ui.cur.menu.index = ix; ui.cur.menu.refresh(); await key('Enter'); await wait(300); await key('Enter'); await wait(1500); }
+      log('after kick humans=' + Object.values(g.session.state?.players || {}).filter((p) => !p.isAI).map((p) => p.name).join(','));
+    }
     // back in the lobby after a tournament -> ready up again (second tournament)
     g.session.bus.on('session:lobby', () => { rounds++; log('back in lobby (round ' + rounds + ')'); setTimeout(readyUp, 1500); });
     g.session.bus.on('net:chat', (m) => log('chat ' + m.name + ': ' + m.text));
+    g.session.bus.on('session:ended', (e) => log('session ended: ' + (e && e.reason) + ' -> screen ' + ui.screen));
   } catch (e) { log('FAIL exception ' + (e && e.stack || e)); }
 }
 
