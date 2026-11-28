@@ -69,6 +69,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - **Gamepad:** the scoreboard moved from VIEW (which also cycled the camera) to holding the right-stick click. HOW TO PLAY shows the new binding.
 - **Loading escape hatch** (after 8 s) is clickable and says LEAVE SESSION when online.
 - **Duplicate leader toasts removed:** the session already announces "X is the host now". The UI only adds a small HUD "YOU ARE THE HOST ♛".
+- **No callouts over results:** gameplay callouts from the event still running behind results, podium, loading or lobby (for example, the stunt "AIM! — UP / DOWN…" over the podium list) are dropped. Session notices are tagged `source:'session'` and always get through.
 - **`ui:message` routing:** "mostly caps" callouts ("SKIP x3!") go to the big HUD text instead of stacking 12 toasts during a stone-skip.
 
 ### HUD
@@ -80,6 +81,7 @@ Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{
 - `--autoflow`: confirms results and podium screens after about 4 s, through the real `screen.confirm()` path.
 - `--uiMp=host|join`: drives the real menus (MAIN → MULTIPLAYER → HOST GAME, or wait for a LAN room → JOIN LAN GAME → lobby → READY + chat). It re-readies every time the lobby comes back, which tests the second tournament.
   - `--autokick=S` (host) kicks the first other driver through the lobby KICK row.
+- `--shotScreen=podium:scratch/p.png,results:scratch/r.png`: takes a screenshot 1.5 s after a UI screen first opens.
 - `--autoloop` (with `--host`): the leader restarts a tournament whenever the lobby comes back.
 - `node src/net/test/mpscenarios.mjs ui|kills|stuntkill|kick|loadsync` is a log-driven multi-instance scenario harness: it spawns instances, kills and restarts them at log-detected moments, then prints per-instance summaries and errors. Logs go to `scratch/mp_<i>.txt`.
 - `--uiTest` was extended. It now covers HOW TO PLAY, cup setup, garage Enter/Esc spam, help from pause, and checks that the garage car and paint reach the next race car. It also runs pause/resume/restart/quit in stunt and derby, and starts a cup then quits it (quit asks twice, and the session is cleared). It also checks that an offline pause freezes the countdown. It also checks that cup RESTART EVENT keeps the playlist, event index and seed. Result: **50 checks, fails=0**.
