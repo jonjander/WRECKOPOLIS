@@ -117,6 +117,8 @@ Measured while other agents' game instances were running (absolute fps is noisy;
 - Prop safety nets (separation + stall detector): 0.06 ms per fixed step (suburbs, 12 cars, ~45 awake props).
 - Placement fix at track build: 1–19 ms.
 - Draws: corpses 1 each (only within 170 m and in view), blood splats +1, rubble +1 (+1 shadow on high).
+- Rubble: `--propScan` logs `[debris] live=.. rubble=../cap settled=.. recycled=..` every 10 s (downtown densest barrel
+  cluster detonated: 48 props broken, 112 pieces settled as rubble ~17 s later, 85 still settling).
 - low quality 12 cars: avgFps 58.3–59.3, p99 26–30 ms (vsync 60).
 
 ## How to test

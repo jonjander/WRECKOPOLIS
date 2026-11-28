@@ -18,6 +18,9 @@
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../physics/physics.js';
 import { bus } from '../core/events.js';
+import { args as cliArgs } from '../core/env.js';
+
+const LOG = (() => { try { const a = cliArgs(); return !!(a.propScan || a.stats); } catch { return false; } })();
 
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -212,6 +215,7 @@ export class DebrisSystem {
 
   fixedUpdate(dt) {
     for (let i = 0; i < this.postStep.length; i++) { try { this.postStep[i](dt); } catch (e) { console.error('[debris] postStep', e); } }
+    if (LOG && (this._n = (this._n || 0) + 1) % 600 === 0) console.log(`[debris] live=${this.live.length} rubble=${this.rubble.length}/${this.maxRubble} settled=${this.stats.toRubble} recycled=${this.stats.rubbleRecycled} kicked=${this.stats.rubbleKicked} objects=${this.items.length}`);
     for (let k = this.live.length - 1; k >= 0; k--) {
       const b = this.boxes[this.live[k]];
       b.age += dt;
