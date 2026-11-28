@@ -95,6 +95,7 @@ export function decorateTrack(track, rng) {
   }
   const ctx = { track, rng, occ, cfg, theme };
   if (L.water) setupWater(ctx);
+  placeStartGrandstand(ctx);
   reserveSideStreets(ctx);
   if (cfg.houses) placeHouses(ctx);
   else if (cfg.rows) for (const row of cfg.rows) placeRow(ctx, row);
@@ -474,6 +475,57 @@ function placeBillboards(ctx) {
     if (!track.occupancy.free(fp)) continue;
     track.occupancy.mark(fp);
     addBillboard(track, V(f.x, track.groundHeightAt(f.x, f.z), f.z), f.yaw, (k++) % count, 13, 5.5);
+  }
+}
+
+/** Grandstand full of fans next to the start/finish line (reserves its footprint before buildings are placed). */
+function placeStartGrandstand(ctx) {
+  const { track, rng, occ } = ctx;
+  const P = track.path, S = P.samples, n = S.length;
+  const len = 44, tiers = 7, depth = tiers * 1.5 + 2;
+  const iC = (n - Math.round(12 / (P.length / n))) % n; // just before the line
+  const s = S[iC], tg = s.tangent;
+  for (const sg of [1, -1]) {
+    const side = sg < 0 ? 'L' : 'R';
+    const off = track.barrierOffset[side][iC] + 1.2;
+    const r = track.rights[iC];
+    const bx = s.position.x + r.x * sg * off, bz = s.position.z + r.z * sg * off;
+    const cx = bx + r.x * sg * depth / 2, cz = bz + r.z * sg * depth / 2;
+    const yaw = Math.atan2(r.x * sg, r.z * sg);
+    const fp = footprint(cx, cz, yaw, len, depth);
+    if (track.waterMask && fp.some((c) => track.waterMask(c.x, c.z))) continue;
+    occ.mark(fp);
+    const gy = groundRange(track, fp).lo;
+    const fl = track.sets.get('flat'), crowd = track.sets.get('crowd'), met = track.sets.get('metal');
+    const P0 = (lat, out, y) => V(bx + tg.x * lat + r.x * sg * out, y, bz + tg.z * lat + r.z * sg * out);
+    for (let k = 0; k < tiers; k++) {
+      const out0 = 1 + k * 1.5, out1 = out0 + 1.5, y = gy + 0.6 + k * 1.1;
+      // riser with crowd (faces the road), then the tier floor
+      const a = P0(-len / 2, out0, y), b = P0(len / 2, out0, y), c = P0(len / 2, out0, y + 1.1), e = P0(-len / 2, out0, y + 1.1);
+      crowd.quad(a, b, c, e, [0, 0, len / 6, 1], [1, 1, 1]);
+      const f0 = P0(-len / 2, out0, y + 1.1), f1 = P0(len / 2, out0, y + 1.1), f2 = P0(len / 2, out1, y + 1.1), f3 = P0(-len / 2, out1, y + 1.1);
+      if (sg > 0) fl.quad(f1, f0, f3, f2, null, col(k % 2 ? 0x2a58c0 : 0xe0281e)); else fl.quad(f0, f1, f2, f3, null, col(k % 2 ? 0x2a58c0 : 0xe0281e));
+    }
+    // back wall, side walls, roof on posts
+    const backOut = 1 + tiers * 1.5, topY = gy + 0.6 + tiers * 1.1 + 1.1;
+    const w0 = P0(-len / 2, backOut, gy - 0.5), w1 = P0(len / 2, backOut, gy - 0.5);
+    fl.quad(w0, w1, V(w1.x, topY + 4, w1.z), V(w0.x, topY + 4, w0.z), null, col(0xe8e4dc));
+    fl.quad(w1, w0, V(w0.x, topY + 4, w0.z), V(w1.x, topY + 4, w1.z), null, col(0xd8d4cc));
+    for (const lat of [-len / 2, len / 2]) {
+      const q0 = P0(lat, 1, gy - 0.5), q1 = P0(lat, backOut, gy - 0.5);
+      fl.quad(q0, q1, V(q1.x, topY, q1.z), V(q0.x, gy + 0.6, q0.z), null, col(0xd0ccc4));
+      fl.quad(q1, q0, V(q0.x, gy + 0.6, q0.z), V(q1.x, topY, q1.z), null, col(0xd0ccc4));
+    }
+    const rf = [P0(-len / 2 - 1, -0.5, topY + 3.2), P0(len / 2 + 1, -0.5, topY + 3.2), P0(len / 2 + 1, backOut + 0.5, topY + 4.2), P0(-len / 2 - 1, backOut + 0.5, topY + 4.2)];
+    if (sg > 0) { fl.quad(rf[1], rf[0], rf[3], rf[2], null, col(0xffd21a)); fl.quad(rf[0], rf[1], rf[2], rf[3], null, col(0xf4f4f4)); }
+    else { fl.quad(rf[0], rf[1], rf[2], rf[3], null, col(0xffd21a)); fl.quad(rf[1], rf[0], rf[3], rf[2], null, col(0xf4f4f4)); }
+    for (let lat = -len / 2; lat <= len / 2 + 0.1; lat += len / 4) {
+      const p = P0(lat, 0.2, 0);
+      met.box(p.x, (gy + topY + 3.2) / 2, p.z, 0.3, topY + 3.2 - gy, 0.3, yaw, { color: col(0xe0e0e0) });
+      fl.box(p.x, topY + 4.4, p.z, 0.06, 1.4, 1.8, yaw + Math.PI / 2, { color: col(rng.pick([0xff2a2a, 0xffd21a, 0x2a8aff, 0x2ad06a, 0xff7a1a])) });
+    }
+    track._staticBox(cx, gy + 4, cz, len / 2, 4.5, depth / 2, yaw, 'concrete');
+    break;
   }
 }
 
