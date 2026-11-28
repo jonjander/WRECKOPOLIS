@@ -71,8 +71,9 @@ node src/net/test/session.test.mjs     # election, leader kill mid-race/countdow
                                        # partitions; CHAOS_SEED=n to vary), room full, 20 players (~160 kbps/peer session+heartbeat), offline path
 node src/net/test/replicator.test.mjs  # snapshot codec/size, interpolation smoothness under loss, ownership hand-over, reliable events
 ```
-Real multi-process (4 local Electron instances, LAN discovery; kills the leader hard at 32 s, kills the last instance at 48 s,
-restarts it at 58 s with the same playerId; prints per-instance summaries and an automated PASS/FAIL verdict):
+Real multi-process (4 local Electron instances; joiners use the host's room code (`-Lan` = `--join=lan` discovery instead);
+kills the leader hard at 32 s, kills the last instance at 48 s, restarts it at 58 s with the same playerId — it rejoins
+the room although its creator is gone; prints per-instance summaries and an automated PASS/FAIL verdict):
 ```
 powershell -ExecutionPolicy Bypass -File src\net\test\multi.ps1      # -Count 4 -KillLeaderAt 32 -KillPeerAt 48 -RestartPeerAt 58 -Duration 70  (0 disables a step)
 ```

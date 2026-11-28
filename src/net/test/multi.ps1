@@ -14,6 +14,7 @@ param(
   [int]$Duration = 70,
   [string]$Event = 'race:downtown',
   [int]$Laps = 3,
+  [switch]$Lan,                # joiners use --join=lan (default: the host's room code, so concurrent tests can't mix)
   [switch]$AnalyzeOnly         # only re-run the log analysis/verdict on the last run
 )
 $ErrorActionPreference = 'Stop'
@@ -29,11 +30,21 @@ for ($i = 1; $i -le $Count; $i++) {
   $x = (($i - 1) % 3) * 650; $y = [math]::Floor(($i - 1) / 3) * 400
   $common = @('.', "--instance=$i", "--name=P$i", '--autodrive', '--width=640', '--height=360', "--x=$x", "--y=$y", "--timeout=$($Duration + 15)", '--noAttract', "--laps=$Laps")
   if ($i -eq 1) { $a = $common + @('--host', "--autostart=$AutoStart", "--autoevent=$Event") }
-  else { $a = $common + @('--join=lan') }
+  else { $a = $common + @("--join=$joinArg") }
   $out = Join-Path $root "scratch\multi_$i.txt"; $err = Join-Path $root "scratch\multi_$i.err.txt"
   $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Normal
   $procs += $p
-  if ($i -eq 1) { Start-Sleep -Seconds 2 }
+  if ($i -eq 1) {
+    $joinArg = 'lan'
+    if (-not $Lan) {
+      for ($w = 0; $w -lt 60; $w++) {
+        Start-Sleep -Milliseconds 500
+        $m = Select-String -Path $out -Pattern '\[net\] ROOM ([A-Z0-9]{5})' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($m) { $joinArg = $m.Matches[0].Groups[1].Value; break }
+      }
+      Write-Host "host room: $joinArg"
+    } else { Start-Sleep -Seconds 2 }
+  }
 }
 Write-Host "launched $Count instances: $($procs.Id -join ', ')"
 $t0 = Get-Date
@@ -51,7 +62,7 @@ while (((Get-Date) - $t0).TotalSeconds -lt $Duration) {
   }
   if ($RestartPeerAt -gt 0 -and $killedPeer -and -not $restarted -and $t -ge $RestartPeerAt) {
     $i = $Count; $x = (($i - 1) % 3) * 650; $y = [math]::Floor(($i - 1) / 3) * 400
-    $a = @('.', "--instance=$i", "--name=P$i", '--autodrive', '--width=640', '--height=360', "--x=$x", "--y=$y", "--timeout=$($Duration - [int]$t + 10)", '--noAttract', '--join=lan')
+    $a = @('.', "--instance=$i", "--name=P$i", '--autodrive', '--width=640', '--height=360', "--x=$x", "--y=$y", "--timeout=$($Duration - [int]$t + 10)", '--noAttract', "--join=$joinArg")
     Write-Host "[$([int]$t)s] restarting instance $i (same playerId)"
     $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru -RedirectStandardOutput (Join-Path $root "scratch\multi_$($i)b.txt") -RedirectStandardError (Join-Path $root "scratch\multi_$($i)b.err.txt")
     $procs += $p; $restarted = $true
