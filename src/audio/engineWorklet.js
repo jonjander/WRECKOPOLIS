@@ -158,7 +158,7 @@ class WreckEngine extends AudioWorkletProcessor {
     const fCl = 2 * Math.sin(Math.PI * 2300 / fs), qCl = 0.22;
     const fRa = 2 * Math.sin(Math.PI * (520 + 300 * this.dmg) / fs), qRa = 0.18;
     // output brightness
-    const lpF = Math.min(0.45 * fs, (900 + 6500 * Math.pow(this.thr, 0.8) + 2200 * rpmN0 + 3500 * this.nit) * c.lp * (full ? 1 : 0.6));
+    const lpF = Math.min(0.45 * fs, (700 + 4200 * Math.pow(this.thr, 0.8) + 1800 * rpmN0 + 2500 * this.nit) * c.lp * (full ? 1 : 0.6));
     const aLp = 1 - Math.exp(-2 * Math.PI * lpF / fs);
     const dcR = 1 - 2 * Math.PI * 22 / fs;
     const drive = c.drive * (0.5 + 0.7 * this.thr) * (1 + 0.6 * this.nit) * (1 + 0.25 * this.dmg);
@@ -276,7 +276,7 @@ class WreckEngine extends AudioWorkletProcessor {
       // brightness + DC block
       this.outLp += (y - this.outLp) * aLp;
       const dc = this.outLp - this.dcX + dcR * this.dcY; this.dcX = this.outLp; this.dcY = dc;
-      out[i] = dc * outNorm * this.g;
+      out[i] = dc * outNorm * this.g * (0.42 + 0.58 * this.thr + 0.3 * this.popEnv) * (0.78 + 0.3 * Math.min(1, this.rpm / this.redline));
     }
     // guard against NaN blowups
     if (!(this.outLp === this.outLp) || !(this.lp1 === this.lp1) || !(this.lp2 === this.lp2) || !(this.dcY === this.dcY)) { this.reset(); out.fill(0); }

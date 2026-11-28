@@ -78,7 +78,13 @@ export async function renderSfx(name, variant, sr, normalize = true) {
   let peak = 0;
   for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > peak) peak = a; }
   if (!(peak > 1e-5)) return null;
-  if (normalize) { const k = 0.9 / peak; for (let i = 0; i < d.length; i++) d[i] *= k; }
+  if (normalize) {
+    // loudness-aware normalization: peak <= 0.9 and RMS <= ~0.14 so dense sounds (screams, horns) don't dominate
+    let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    const rms = Math.sqrt(sum / d.length);
+    const k = Math.min(0.9 / peak, 0.14 / Math.max(1e-6, rms));
+    for (let i = 0; i < d.length; i++) d[i] *= k;
+  }
   return buf;
 }
 
@@ -132,6 +138,7 @@ export class AudioSystem {
       this.bank = new SfxBank(this.ctx);
       setTimeout(() => { this.bank.renderAll().catch((e) => console.warn('[audio] bank', e)); }, 50);
       this.applyVolumes();
+      if (envArgs().audioDebug) this._debugMeters();
       console.log(`[audio] ready: ${this.ctx.sampleRate} Hz, ${this.voices.length} engine voices, state=${this.ctx.state}`);
     } catch (e) {
       console.warn('[audio] disabled:', e && e.message || e);
@@ -630,6 +637,26 @@ export class AudioSystem {
       for (const d of [b.engineDuck, b.sfxDuck, b.musicDuck]) { d.gain.cancelScheduledValues(now); d.gain.setTargetAtTime(this.paused && d === b.musicDuck ? 0.6 : 1, now, 0.1); }
       this.setSlowmo(0);
     } catch (e) { console.error('[audio] clearScene', e); }
+  }
+
+  /** --audioDebug: log live RMS/peak per bus every 2 s (verifies real-time output without listening). */
+  _debugMeters() {
+    const ctx = this.ctx, b = this.buses;
+    const taps = { engine: b.engineDuck, sfx: b.sfxDuck, big: b.big, music: b.musicDuck, ui: b.ui, out: b.out };
+    const meters = {};
+    for (const k of Object.keys(taps)) { const a = ctx.createAnalyser(); a.fftSize = 2048; taps[k].connect(a); meters[k] = { a, buf: new Float32Array(2048), peak: 0, sum: 0, n: 0 }; }
+    setInterval(() => {
+      for (const k in meters) {
+        const m = meters[k]; m.a.getFloatTimeDomainData(m.buf);
+        for (let i = 0; i < m.buf.length; i++) { const v = m.buf[i]; const av = Math.abs(v); if (av > m.peak) m.peak = av; m.sum += v * v; }
+        m.n += m.buf.length;
+      }
+    }, 45);
+    setInterval(() => {
+      const parts = [];
+      for (const k in meters) { const m = meters[k]; parts.push(`${k}=${Math.sqrt(m.sum / Math.max(1, m.n)).toFixed(3)}/${m.peak.toFixed(2)}`); m.peak = 0; m.sum = 0; m.n = 0; }
+      console.log('[audio] meters rms/peak ' + parts.join(' '));
+    }, 2000);
   }
 
   /** Debug info for overlays/tests. */

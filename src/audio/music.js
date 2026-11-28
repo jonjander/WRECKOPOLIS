@@ -101,6 +101,7 @@ export class MusicPlayer {
 
   _announce(title) {
     this.nowPlaying = title;
+    console.log('[audio] now playing: ' + title);
     bus.emit('audio:track', { title });
     for (const fn of this.listeners) { try { fn(title); } catch (e) { console.error(e); } }
   }
@@ -126,7 +127,7 @@ export class MusicPlayer {
       deck.xfading = true;
       setTimeout(() => { if (this.started && deck === this.active) this.next(); }, 300);
     });
-    el.addEventListener('playing', () => { if (deck === this.active) this.errors = 0; });
+    el.addEventListener('playing', () => { if (deck === this.active) { this.errors = 0; if (getEnv().args.audioDebug) console.log('[audio] deck playing', deck.file, 'duration', el.duration); } });
     this.decks.push(deck);
     return deck;
   }
@@ -201,7 +202,8 @@ class Radio {
     // drum bus + light glue compression
     this.comp = ctx.createDynamicsCompressor();
     this.comp.threshold.value = -16; this.comp.ratio.value = 3; this.comp.attack.value = 0.005; this.comp.release.value = 0.15;
-    this.comp.connect(this.out);
+    this.level = ctx.createGain(); this.level.gain.value = 0.42;
+    this.comp.connect(this.level); this.level.connect(this.out);
     this.drums = ctx.createGain(); this.drums.gain.value = 0.9; this.drums.connect(this.comp);
     this.bass = ctx.createGain(); this.bass.gain.value = 0.55;
     const bl = ctx.createBiquadFilter(); bl.type = 'lowpass'; bl.frequency.value = 900; bl.Q.value = 0.9;

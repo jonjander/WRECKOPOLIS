@@ -154,7 +154,7 @@ export const SFX = {
     crumple(ctx, out, t, R, 0.5, 0.15, 60, 1200, 5000);
     thump(ctx, out, t, R, 0.5, rr(R, 80, 110), 0.15);
   } },
-  crunch_heavy: { dur: 1.6, variants: 4, gain: 1.0, fn(ctx, out, t, R) {
+  crunch_heavy: { dur: 1.6, variants: 4, gain: 1.25, fn(ctx, out, t, R) {
     thump(ctx, out, t, R, 1, rr(R, 45, 65), 0.55);
     metalResonators(ctx, out, t, R, 0.7, rr(R, 0.7, 1.1), rr(R, 0.6, 0.9), 7);
     metalResonators(ctx, out, t + rr(R, 0.02, 0.06), R, 0.4, rr(R, 0.4, 0.7), rr(R, 1.3, 1.8), 5);
@@ -209,7 +209,7 @@ export const SFX = {
     crumple(ctx, out, t, R, 0.3, 2.8, 30, 600, 2500);
   } },
   // ---- explosions
-  explosion: { dur: 5.0, variants: 3, gain: 1.0, fn(ctx, out, t, R) {
+  explosion: { dur: 5.0, variants: 3, gain: 1.7, fn(ctx, out, t, R) {
     const mix = ctx.createGain(); mix.gain.value = 1;
     const dl = ctx.createDelay(1.5); dl.delayTime.value = rr(R, 0.28, 0.4);
     const fb = ctx.createGain(); fb.gain.value = 0.32; const dlp = filt(ctx, 'lowpass', 900);

@@ -209,6 +209,56 @@ function harmonicity(mag, sr, N, f) {
   return tot > 0 ? h / tot : 0;
 }
 
+/** Spectrogram (log-frequency 30 Hz..12 kHz, dB colormap) + waveform strip -> PNG, so sounds can be inspected visually. */
+function spectrogramPng(file, d, sr, title = '') {
+  try {
+    const N = 2048, hop = Math.max(256, Math.floor(d.length / 1000));
+    const frames = Math.max(1, Math.floor((d.length - N) / hop));
+    const W = Math.min(1200, frames), H = 260, WH = 60;
+    const cv = document.createElement('canvas'); cv.width = W; cv.height = H + WH + 16;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, cv.width, cv.height);
+    const img = g.createImageData(W, H);
+    const fmin = 30, fmax = 12000, binHz = sr / N;
+    const cols = [];
+    let maxDb = -200;
+    for (let x = 0; x < W; x++) {
+      const fr = Math.floor(x * frames / W);
+      const mag = spectrum(d, fr * hop, N);
+      const col = new Float32Array(H);
+      for (let y = 0; y < H; y++) {
+        const f = fmin * Math.pow(fmax / fmin, 1 - y / H);
+        const b = Math.min(mag.length - 1, Math.round(f / binHz));
+        col[y] = 20 * Math.log10(mag[b] + 1e-9); if (col[y] > maxDb) maxDb = col[y];
+      }
+      cols.push(col);
+    }
+    for (let x = 0; x < W; x++) {
+      for (let y = 0; y < H; y++) {
+        const db = cols[x][y];
+        const v = Math.max(0, Math.min(1, (db - maxDb + 75) / 75));
+        const o = (y * W + x) * 4;
+        img.data[o] = Math.min(255, v * 3 * 255); img.data[o + 1] = Math.max(0, Math.min(255, (v * 3 - 1) * 255)); img.data[o + 2] = Math.max(0, Math.min(255, (v * 3 - 2) * 255)); img.data[o + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // octave grid lines
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.font = '10px monospace';
+    for (const f of [50, 100, 200, 400, 800, 1600, 3200, 6400]) { const y = H * (1 - Math.log(f / fmin) / Math.log(fmax / fmin)); g.fillRect(0, y, W, 1); g.fillText(String(f), 2, y - 2); }
+    // waveform (peak per column)
+    const spp = d.length / W;
+    for (let x = 0; x < W; x++) {
+      let mx = 0; const a = Math.floor(x * spp), b = Math.floor((x + 1) * spp);
+      for (let i = a; i < b; i++) { const v = Math.abs(d[i]); if (v > mx) mx = v; }
+      g.fillStyle = mx > 0.99 ? '#f33' : '#3c6';
+      const h = Math.min(1, mx) * WH / 2; g.fillRect(x, H + WH / 2 - h, 1, Math.max(1, h * 2));
+    }
+    g.fillStyle = '#fff'; g.fillText(title + `  (${(d.length / sr).toFixed(1)} s)`, 4, H + WH + 12);
+    const data = cv.toDataURL('image/png').split(',')[1];
+    nodeRequire('fs').writeFileSync(file, Buffer.from(data, 'base64'));
+  } catch (e) { console.warn('[audiotest] spectrogram failed', e); }
+}
+
 async function engineContext(sr, seconds, character, cyl, redline, idle) {
   const oc = new OfflineAudioContext(1, Math.ceil(sr * seconds), sr);
   const url = URL.createObjectURL(new Blob([ENGINE_WORKLET_SOURCE], { type: 'application/javascript' }));
@@ -245,17 +295,18 @@ async function runOfflineTest(args) {
       const rpms = [e.idleRpm, 2500, 4000, Math.round(e.redline * 0.9)];
       const row = { character: e.character, car: e.id, cyl: e.cylinders, points: [] };
       for (const rpm of rpms) for (const thr of [0, 1]) {
-        const { oc, P } = await engineContext(sr, 0.9, e.character, e.cylinders, e.redline, e.idleRpm);
+        const NN = rpm < 1500 ? 65536 : N;
+        const { oc, P } = await engineContext(sr, rpm < 1500 ? 1.7 : 0.9, e.character, e.cylinders, e.redline, e.idleRpm);
         P('rpm').setValueAtTime(rpm, 0); P('throttle').setValueAtTime(thr, 0);
         const buf = await oc.startRendering();
         const d = buf.getChannelData(0);
         const st = stats(d, Math.floor(sr * 0.15));
-        const mag = spectrum(d, Math.floor(sr * 0.2), N);
+        const mag = spectrum(d, Math.floor(sr * 0.2), NN);
         const fire = rpm / 60 * e.cylinders / 2, cycle = rpm / 120;
-        const f0 = hpsF0(mag, sr, N, Math.max(20, cycle * 0.9), fire * 1.1);
+        const f0 = hpsF0(mag, sr, NN, Math.max(20, cycle * 0.9), fire * 1.1);
         const ratio = f0 / cycle; // engine-cycle orders (fire = cyl/2)
-        const harm = harmonicity(mag, sr, N, cycle);
-        const pt = { rpm, thr, peak: +st.peak.toFixed(3), rms: +st.rms.toFixed(4), nan: st.nan, fire: +fire.toFixed(1), f0: +f0.toFixed(1), order: +ratio.toFixed(2), harm: +harm.toFixed(2), centroid: Math.round(centroid(mag, sr, N)), peaks: peaks(mag, sr, N) };
+        const harm = harmonicity(mag, sr, NN, cycle);
+        const pt = { rpm, thr, peak: +st.peak.toFixed(3), rms: +st.rms.toFixed(4), nan: st.nan, fire: +fire.toFixed(1), f0: +f0.toFixed(1), order: +ratio.toFixed(2), harm: +harm.toFixed(2), centroid: Math.round(centroid(mag, sr, NN)), peaks: peaks(mag, sr, NN) };
         row.points.push(pt);
         if (st.nan) problem(`${e.character} rpm=${rpm} thr=${thr}: ${st.nan} NaN samples`);
         if (st.peak > 0.999) problem(`${e.character} rpm=${rpm} thr=${thr}: clipping peak ${st.peak.toFixed(3)}`);
@@ -298,6 +349,7 @@ async function runOfflineTest(args) {
       if (st.nan) problem(`sweep ${e.character}: NaN`);
       if (st.peak > 0.999) problem(`sweep ${e.character}: clipping ${st.peak.toFixed(3)}`);
       writeWav(path.join(dir, `sweep_${e.character}.wav`), [d], sr);
+      spectrogramPng(path.join(dir, `sweep_${e.character}.png`), d, sr, `sweep ${e.character}`);
     }
     console.log('[audiotest] sweeps: ' + report.sweeps.map((s) => `${s.character} pk=${s.peak} rms=${s.rms}`).join(' | '));
   }
@@ -324,6 +376,7 @@ async function runOfflineTest(args) {
         const k = st.peak > 0 ? 0.9 / st.peak : 1;
         const out = new Float32Array(d.length); for (let i = 0; i < d.length; i++) out[i] = d[i] * k;
         writeWav(path.join(dir, `sfx_${name}_${v}.wav`), [out], sr);
+        if (v === 0 || name === 'scream') spectrogramPng(path.join(dir, `sfx_${name}_${v}.png`), out, sr, `${name} #${v}`);
       }
     }
     console.log('[audiotest] sfx: ' + report.sfx.map((s) => `${s.name}#${s.v} pk=${s.rawPeak} rms=${s.rms}`).join(' | '));
@@ -346,6 +399,7 @@ async function runOfflineTest(args) {
     if (report.radio.peak > 0.999) problem('radio clipping ' + report.radio.peak);
     if (report.radio.rms < 0.02) problem('radio too quiet ' + report.radio.rms);
     writeWav(path.join(dir, 'radio.wav'), [L, R], sr);
+    spectrogramPng(path.join(dir, 'radio.png'), L, sr, 'radio ' + song.title);
     console.log(`[audiotest] radio "${song.title}" bpm=${song.bpm} peak=${report.radio.peak} rms=${report.radio.rms}`);
   }
 
