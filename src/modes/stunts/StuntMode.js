@@ -24,11 +24,16 @@ const ATTEMPT_TIME = 25;        // s of run-up before an automatic launch
 const AIM_REAL_TIME = 1.8;      // s (real time) of slow-mo aiming
 const AIM_SLOWMO = 0.25;
 const FLIGHT_TIMEOUT = 14;
-const SCORED_HOLD = 3.2;
+const SCORED_HOLD = 2.9;
+const PERFECT_EJECT = 14;      // m before the lip: ejecting inside this window = PERFECT TIMING speed bonus
+const CARRY_STEER = 6;         // m/s^2 body-english acceleration
+const PAIN = ['OUCH!', "THAT'S GONNA LEAVE A MARK", 'CHIROPRACTOR ON LINE 2', 'FACE, MEET GRASS', 'WALK IT OFF!', 'INSURANCE DENIED', 'HE FELT THAT ONE', 'TOTAL YARD SALE', 'SPINE? OPTIONAL', 'SOMEBODY CALL HIS MOM'];
+const HEAD = ['HEADBUTT!', 'BRAIN FREEZE', 'HELMET? WHAT HELMET?', 'CONCUSSION COMBO'];
 const EVENT_TIME_LIMIT = 190;
 const CAR_FLIGHT_GROUPS = groups(G.CAR, G.STATIC | G.PROP);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
+const CAM_RAY = groups(G.WHEELRAY, G.STATIC | G.PROP);
 
 export class StuntMode extends Mode {
   constructor(def, ctx) {
@@ -53,6 +58,12 @@ export class StuntMode extends Mode {
     this._lbPool = [];
     this._autoAngle = null;
     this._carGroups = null;
+    this._carry = null;
+    this._steerDir = new THREE.Vector3();
+    this._painT = -9; this._maxImpact = 0; this._headHits = 0;
+    this._popups = [];
+    this._camTarget = new THREE.Vector3();
+    this._perfect = false;
   }
 
   // ------------------------------------------------------------------ frame helpers (landing frame)
@@ -111,6 +122,8 @@ export class StuntMode extends Mode {
     this._planAI(players);
     this._offAttempt = this.ctx.replicator?.onEvent?.('stunt:attempt', (d) => this._safe(() => this._onRemoteAttempt(d))) || null;
     this.autoplay = !!args().autodrive;
+    this.subs.on('ragdoll:impact', (e) => this._safe(() => this._onRagImpact(e)));
+    this.flash(this.stunt.name, this.stunt.desc, 'big', 3200);
     this.attempt = 1;
     this._beginAttempt(true);
     console.log(`[mode] stunt: ${this.stunt.id} (${this.stunt.name}) loaded, players=${this.leader.size}, autoplay=${this.autoplay}`);
@@ -144,6 +157,8 @@ export class StuntMode extends Mode {
     this._ejectReq = false; this._launchReq = false; this._zoneShown = false;
     this._autoAngle = this.stunt.autoAngle[0] + Math.random() * (this.stunt.autoAngle[1] - this.stunt.autoAngle[0]);
     this._disposeRagdoll();
+    this._clearPopups();
+    this._carry = null; this._flightCam = null;
     try { this.event.reset(this.attempt - 1); } catch (e) { console.error('[stunt] reset', e); }
     const car = this.localCar;
     if (car) {
@@ -182,7 +197,9 @@ export class StuntMode extends Mode {
     const hs = _v.length();
     if (hs < 3) _v.copy(this.runDir); else _v.multiplyScalar(1 / hs);
     const carSpeed = Math.max(hs, car.velocity.length());
-    const speed = THREE.MathUtils.clamp(22 + carSpeed * 0.4, 22, 42);
+    const lipD = -this.frameOf(car.position).s;
+    this._perfect = lipD < PERFECT_EJECT && lipD > -12;
+    const speed = THREE.MathUtils.clamp(22 + carSpeed * 0.4, 22, 42) + (this._perfect ? 2.5 : 0);
     if (this.autoplay) {
       // autoplay aims at the event's target (with a little human error) so tests exercise the scoring paths
       let tgt = null; try { tgt = this.event.aimTarget?.() || null; } catch {}
@@ -225,10 +242,22 @@ export class StuntMode extends Mode {
     R.prev.copy(R.pos); R.t = 0; R.touchdown = null; R.touchdownT = 0; R.restT = 0;
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
     this.phase = 'flight'; this.phaseT = 0;
-    const getP = () => this.R.pos, getV = () => this.R.vel;
-    this._flightCam = makeChaseCam(getP, getV, { dist: 10, height: 3.8, side: 3, lerp: 3.2, fov: 66, startFrom: this.ctx.camera.position.clone() });
+    this._maxImpact = 0; this._headHits = 0;
+    // flight carrier: keeps the ragdoll's centre of mass on the exact ballistic arc the preview showed (flailing limbs and
+    // joint solving otherwise bleed ~20% of the distance) until the first real impact / ground approach.
+    this._carry = null;
+    if (typeof rag.comInto === 'function' && typeof rag.carry === 'function') {
+      const C = rag.comInto(new THREE.Vector3());
+      this._carry = { on: true, C, V: vel.clone(), A: new THREE.Vector3(), Av: new THREE.Vector3() };
+    }
+    // camera framing target (event's target, else the leader's mark / 100 m)
+    let ft = null; try { ft = this.event.aimTarget?.() || null; } catch {}
+    if (ft) this.toWorld(ft.s, 0, ft.y, this._camTarget);
+    else { const top = this._ranked()[0]; const d = this.stunt.unit === 'm' && top && top.best ? top.best : 110; this.toWorld(Math.min(170, Math.max(80, d)), 0, 1, this._camTarget); }
+    this._flightCam = this._makeFlightCam();
     this.ctx.cameraRig.setOverride(this._flightCam);
-    try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); } catch {}
+    if (this._perfect) this.flash('PERFECT TIMING!', '+SPEED BONUS', 'good', 1100);
+    try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); this.ctx.audio.play('whoosh', { volume: 0.8 }); } catch {}
     console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) fallbackRagdoll=${this.ragOwned}`);
   }
 
@@ -268,6 +297,7 @@ export class StuntMode extends Mode {
 
   _readRag(pos, vel) {
     const r = this.ragdoll; if (!r) return;
+    if (typeof r.comInto === 'function') { try { r.comInto(pos, vel); return; } catch {} }
     const b = r.pelvis;
     if (b) {
       try { const t = b.translation(), v = b.linvel(); pos.set(t.x, t.y, t.z); vel.set(v.x, v.y, v.z); return; } catch {}
@@ -295,9 +325,15 @@ export class StuntMode extends Mode {
     if (row) { row.scores.push(res.score); row.best = row.best === null ? res.score : Math.max(row.best, res.score); }
     this._rankFrame = -1;
     const pb = prevBest !== null && res.score > prevBest;
-    this.flash(res.text, (pb ? 'NEW PERSONAL BEST!  ' : '') + (res.sub || ''), res.great || pb ? 'good' : 'big', 2800);
+    const title = this._funnyTitle(res);
+    this.flash(res.text, (pb ? 'NEW PERSONAL BEST!  ' : '') + (title ? title + '  ' : '') + (res.sub || ''), res.great || pb ? 'good' : 'big', 2800);
     try { this.ctx.audio.play(res.great ? 'crowd_cheer' : res.score > 0 ? 'score' : 'crowd_groan', { volume: 0.9 }); } catch {}
-    if (res.great) try { this.ctx.fx?.confetti?.(new THREE.Vector3(res.landing.x, (this.stadium.groundY ?? 0) + 1, res.landing.z)); } catch {}
+    if (res.great) {
+      try { const gy = (this.stadium.groundY ?? 0); for (let i = 0; i < 3; i++) this.ctx.fx?.confetti?.(new THREE.Vector3(res.landing.x + (i - 1) * 3, gy + 1 + i, res.landing.z)); } catch {}
+      bus.emit('camera:shake', { intensity: 0.25, duration: 0.4 });
+    }
+    this._popup(res, title, pb);
+    if (this._flightCam) { this._flightCam.state.mode = 'replay'; this._flightCam.state.orbitSpeed = 0.45; }
     const me = this.leader.get(this.localId);
     this._addMarker(me ? me.name : 'YOU', me ? me.color : '#ffffff', res.score, res.landing.x, res.landing.z, true);
     const payload = { playerId: this.localId, name: me ? me.name : 'Player', color: me ? me.color : '#fff', attempt: this.attempt, score: res.score, landing: [res.landing.x, res.landing.z] };
@@ -372,6 +408,144 @@ export class StuntMode extends Mode {
     this._slowUntil = realSeconds > 0 ? performance.now() + realSeconds * 1000 : 0;
   }
 
+  /** Keep the ragdoll's centre of mass on the ideal ballistic arc until something real happens. */
+  _carryStep(dt) {
+    const K = this._carry, rag = this.ragdoll;
+    if (!K || !K.on || !rag) return;
+    try {
+      const g = this.ctx.physics.gravityY || -12.26;
+      K.V.y += g * dt;
+      K.V.addScaledVector(this._steerDir, CARRY_STEER * dt);
+      K.C.addScaledVector(K.V, dt);
+      rag.comInto(K.A, K.Av);
+      const gy = Math.max(this._groundY(K.A), this.stadium.water ? this.stadium.water.level ?? -99 : -99);
+      const err = K.A.distanceTo(K.C);
+      let stop = false;
+      if ((rag.lastImpulse || 0) > 140 || rag.sinceImpact < 0.05) stop = true;          // hit something for real
+      else if (K.A.y - gy < 1.7 && K.V.y < 0) stop = true;                                 // about to land: physics takes over
+      else if (err > 3) stop = true;                                                       // something is pushing us around
+      else { try { if (this.event.carryStop?.(K.A)) stop = true; } catch {} }
+      if (stop) { K.on = false; return; }
+      rag.carry(K.C.x - K.A.x, K.C.y - K.A.y, K.C.z - K.A.z, K.V.x - K.Av.x, K.V.y - K.Av.y, K.V.z - K.Av.z);
+    } catch (e) { K.on = false; console.error('[stunt] carry', e); }
+  }
+
+  _onRagImpact(e) {
+    if (!e || !this.ragdoll || e.ragdoll !== this.ragdoll || (this.phase !== 'flight' && this.phase !== 'scored')) return;
+    const imp = e.impulse || 0;
+    this._maxImpact = Math.max(this._maxImpact, imp);
+    if (e.part === 'head' && imp > 260) this._headHits++;
+    const now = this.time;
+    if (imp > 520 && now - this._painT > 1.4) {
+      this._painT = now;
+      const list = e.part === 'head' ? HEAD : PAIN;
+      this.flashSmall(list[Math.floor(Math.random() * list.length)]);
+      try { this.ctx.audio.play(imp > 1100 ? 'crowd_ooh' : 'oof', { volume: 0.9, position: e.point }); } catch {}
+      bus.emit('camera:shake', { intensity: Math.min(0.6, imp / 2500), duration: 0.3 });
+    }
+  }
+
+  /** Announcer title for an attempt ("FREQUENT FLYER", "HUMAN CANNONBALL"...). */
+  _funnyTitle(res) {
+    const air = this.R.touchdown ? this.R.touchdownT : this.R.t;
+    const pick = (a) => a[Math.floor(Math.random() * a.length)];
+    if (res.score <= 0) return pick(['THE CROWD WANTS A REFUND', 'MOM IS NOT PROUD', 'PHYSICS: 1  YOU: 0', 'WELL... YOU TRIED', 'NICE FORM. NO POINTS.']);
+    if (this._headHits >= 2) return 'HEAD FIRST, ALWAYS';
+    if (this._maxImpact > 1600) return "THAT'S GONNA LEAVE A MARK";
+    if (res.great && this._perfect) return pick(['HUMAN CANNONBALL', 'LIVING LEGEND', 'SEND IT!']);
+    if (air > 4.2) return 'FREQUENT FLYER';
+    if (res.great) return pick(['HUMAN CANNONBALL', 'CROWD GOES WILD', 'HALL OF PAIN']);
+    if (this._perfect) return 'PERFECT EJECT';
+    return '';
+  }
+
+  _popup(res, title, pb) {
+    try {
+      const color = res.great ? '#ffd21a' : res.score > 0 ? '#ffffff' : '#ff5a4a';
+      const lines = [String(res.text).toUpperCase()];
+      if (title) lines.push(title); else if (pb) lines.push('NEW PERSONAL BEST!');
+      const lb = makeLabelSprite(lines, { color, scale: 9, width: 720, height: lines.length > 1 ? 220 : 140, bg: res.great ? 'rgba(200,20,60,0.88)' : 'rgba(16,16,48,0.85)' });
+      const gy = this.stadium.groundY ?? 0;
+      const p = this.R.pos;
+      lb.sprite.position.set(p.x, Math.max(gy, p.y) + 6, p.z);
+      lb.base = lb.sprite.scale.clone();
+      lb.sprite.scale.set(0.01, 0.01, 1);
+      lb.t = 0;
+      this.ctx.scene.add(lb.sprite);
+      this._popups.push(lb);
+    } catch (e) { console.error('[stunt] popup', e); }
+  }
+
+  _updatePopups(dt) {
+    for (const lb of this._popups) {
+      lb.t += Math.min(0.1, dt);
+      const t = lb.t;
+      const k = t < 0.18 ? t / 0.18 * 1.25 : t < 0.32 ? 1.25 - (t - 0.18) / 0.14 * 0.25 : 1 + Math.sin(t * 4) * 0.03;
+      lb.sprite.scale.set(lb.base.x * k, lb.base.y * k, 1);
+      lb.sprite.position.y += dt * 0.6;
+      // follow the ragdoll a little while it's still sliding
+      if (this.ragdoll && t < 1.5) { lb.sprite.position.x += (this.R.pos.x - lb.sprite.position.x) * Math.min(1, dt * 3); lb.sprite.position.z += (this.R.pos.z - lb.sprite.position.z) * Math.min(1, dt * 3); }
+    }
+  }
+
+  _clearPopups() {
+    for (const lb of this._popups) { try { this.ctx.scene.remove(lb.sprite); lb.dispose(); } catch {} }
+    this._popups.length = 0;
+  }
+
+  /** Stunt flight camera: smooths the OFFSET to the ragdoll (never lags behind a 40 m/s flyer), frames the target while
+   *  flying, orbits the impact in slow-mo, then a slow "replay" orbit while the score shows. */
+  _makeFlightCam() {
+    const L = this.L;
+    const side = this.attempt % 2 ? 1 : -1;
+    const st = { off: new THREE.Vector3(), want: new THREE.Vector3(), look: new THREE.Vector3(), focus: new THREE.Vector3(), pos: new THREE.Vector3(), init: false, orbit: 0, orbitSpeed: 0, mode: 'flight' };
+    const fn = (cam, dt) => {
+      try {
+        const p = this.R.pos;
+        if (!p) return false;
+        dt = Math.min(0.1, dt || 0.016);
+        st.orbit += st.orbitSpeed * dt;
+        const flying = st.mode === 'flight';
+        const sp = this.R.vel.length();
+        const back = flying ? 8.5 + Math.min(5, sp * 0.1) : st.mode === 'impact' ? 7.5 : 12;
+        const lat = flying ? 3.5 : 5;
+        const bx = -L.dir.x * back + L.right.x * side * lat, bz = -L.dir.z * back + L.right.z * side * lat;
+        const c = Math.cos(st.orbit), s = Math.sin(st.orbit);
+        st.want.set(bx * c - bz * s, flying ? 2.6 + Math.min(3, Math.max(0, this.R.vel.y) * 0.15) : st.mode === 'impact' ? 2.8 : 5, bx * s + bz * c);
+        if (!st.init) { st.off.copy(cam.position).sub(p); st.look.copy(p); st.init = true; }
+        st.off.lerp(st.want, 1 - Math.exp(-dt * (flying ? 2.2 : 1.6)));
+        st.pos.copy(p).add(st.off);
+        const gy = this.stadium.groundY ?? 0;
+        if (st.pos.y < gy + 1.3) st.pos.y = gy + 1.3;
+        if (!flying) {
+          const dx = st.pos.x - p.x, dy = st.pos.y - p.y, dz = st.pos.z - p.z, len = Math.hypot(dx, dy, dz);
+          if (len > 0.5) {
+            _rayO.x = p.x; _rayO.y = p.y + 0.3; _rayO.z = p.z;
+            const dir = st.rayDir || (st.rayDir = { x: 0, y: 0, z: 0 });
+            dir.x = dx / len; dir.y = dy / len; dir.z = dz / len;
+            const hit = this.ctx.physics.raycast(_rayO, dir, len, CAM_RAY);
+            const want = hit ? Math.max(2.2, hit.toi - 0.6) : len;
+            st.clip = st.clip === undefined ? want : (want < st.clip ? want : st.clip + (want - st.clip) * Math.min(1, dt * 2));
+            if (st.clip < len) st.pos.set(p.x + dir.x * st.clip, p.y + 0.3 + dir.y * st.clip, p.z + dir.z * st.clip);
+          }
+        }
+        st.focus.copy(p);
+        if (flying) {
+          const d = p.distanceTo(this._camTarget);
+          st.focus.lerp(this._camTarget, d > 6 ? 0.28 : 0.1);
+        }
+        st.look.lerp(st.focus, 1 - Math.exp(-dt * 7));
+        cam.position.copy(st.pos);
+        cam.lookAt(st.look);
+        const fov = flying ? 68 : st.mode === 'impact' ? 55 : 60;
+        if (Math.abs(cam.fov - fov) > 0.05) { cam.fov += (fov - cam.fov) * Math.min(1, dt * 3); cam.updateProjectionMatrix(); }
+        return true;
+      } catch (e) { console.error('[stunt] flight cam', e); return false; }
+    };
+    fn.state = st;
+    return fn;
+  }
+
   getRespawnTransform() { return { position: this.startPos, quaternion: this.startQuat }; }
   // the stunt flow owns the car: no automatic wreck/eject respawns (the car is reset + repaired every attempt)
   onCarWrecked(car) { this._cs(car).wrecks++; }
@@ -395,9 +569,11 @@ export class StuntMode extends Mode {
     } else if (this.phase === 'flight' && this.ragdoll && this.inputEnabled) {
       // body english: steer left/right, lean forward/back
       const st = this.autoplay ? 0 : inp.steer, fb = this.autoplay ? 0 : (inp.throttle - inp.brake);
+      this._steerDir.set(0, 0, 0);
       if (st || fb) {
         const L = this.L;
         _v.set(L.right.x * st * 1.4 + L.dir.x * fb * 0.7, 0, L.right.z * st * 1.4 + L.dir.z * fb * 0.7);
+        this._steerDir.copy(_v);
         try { this.ragdoll.steer?.(_v, dt); } catch {}
       }
     }
@@ -440,9 +616,11 @@ export class StuntMode extends Mode {
     if (this.phase !== 'flight' || !this.ragdoll) return;
     const R = this.R;
     if (this.ragOwned) { try { this.ragdoll.fixedUpdate(dt); } catch (e) { console.error(e); } }
+    this._carryStep(dt);
     R.prev.copy(R.pos);
     this._readRag(R.pos, R.vel);
     R.t += dt;
+    if (args().flightLog && Math.floor(R.t * 8) !== Math.floor((R.t - dt) * 8)) this._logFlight(R);
     const sp = R.vel.length();
     R.restT = sp < 0.8 ? R.restT + dt : 0;
     if (!R.touchdown && R.t > 0.25) {
@@ -452,7 +630,9 @@ export class StuntMode extends Mode {
         const tf = this.frameOf(R.pos);
         console.log(`[mode] stunt: touchdown s=${tf.s.toFixed(1)} lat=${tf.lat.toFixed(1)} t=${R.t.toFixed(2)} v=${R.vel.length().toFixed(1)}`);
         this._setSlowmo(0.3, 0.8);
-        if (this._flightCam) { this._flightCam.state.orbitSpeed = 0.7; this._flightCam.state.lerp = 2; }
+        if (this._carry) this._carry.on = false;
+        if (this._flightCam) { this._flightCam.state.mode = 'impact'; this._flightCam.state.orbitSpeed = 0.75; }
+        if (R.vel.length() > 24) { try { this.ctx.audio.play('crowd_ooh', { volume: 0.85 }); } catch {} }
         try { this.ctx.audio.play('ragdoll_thud', { position: R.pos, volume: 1 }); } catch {}
         this.ctx.fx?.dust?.(R.pos.clone(), 1);
         bus.emit('camera:shake', { intensity: 0.35, duration: 0.3 });
@@ -465,6 +645,13 @@ export class StuntMode extends Mode {
     else if (R.touchdown && R.restT > 1.0) this._finishAttempt('rest');
     else if (R.t > FLIGHT_TIMEOUT) this._finishAttempt('timeout');
     else if (R.pos.y < -30) this._finishAttempt('fell');
+  }
+
+  _logFlight(R) {
+    let m = 0, cz = 0, vz = 0;
+    for (const pp of (this.ragdoll.parts || [])) { const t = pp.body.translation(), v = pp.body.linvel(); m += pp.mass; cz += t.z * pp.mass; vz += v.z * pp.mass; }
+    const f = this.frameOf(R.pos);
+    console.log(`[flt] t=${R.t.toFixed(2)} s=${f.s.toFixed(1)} y=${R.pos.y.toFixed(1)} comZ=${(cz / m).toFixed(2)} comVz=${(vz / m).toFixed(1)} pelvVz=${R.vel.z.toFixed(1)} sleep=${(this.ragdoll.parts || []).filter((pp) => pp.body.isSleeping()).length}`);
   }
 
   update(dt, alpha) {
@@ -498,6 +685,7 @@ export class StuntMode extends Mode {
       }
     }
     this._updateArc();
+    this._updatePopups(dt);
     if (this.stunt.recordLine) this._updateRecordLine();
     if (this._slowUntil && performance.now() > this._slowUntil) this._setSlowmo(1);
     if (this.ragdoll && this.ragOwned) { try { this.ragdoll.update(dt); } catch (e) { console.error(e); } }
@@ -704,6 +892,7 @@ export class StuntMode extends Mode {
   }
 
   dispose() {
+    this._clearPopups();
     this._setSlowmo(1);
     this._restoreCarGroups();
     this._disposeRagdoll();

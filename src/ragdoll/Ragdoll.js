@@ -380,6 +380,33 @@ export class Ragdoll {
     this.restTime = 0;
   }
 
+  /** Mass-weighted centre of mass position / velocity (writes into THREE.Vector3s). */
+  comInto(pos, vel = null) {
+    let x = 0, y = 0, z = 0, vx = 0, vy = 0, vz = 0;
+    for (const p of this.parts) {
+      const t = p.body.translation(), m = p.mass;
+      x += t.x * m; y += t.y * m; z += t.z * m;
+      if (vel) { const v = p.body.linvel(); vx += v.x * m; vy += v.y * m; vz += v.z * m; }
+    }
+    const im = 1 / Math.max(1e-6, this.mass);
+    pos.set(x * im, y * im, z * im);
+    if (vel) vel.set(vx * im, vy * im, vz * im);
+    return pos;
+  }
+
+  /** Rigidly shift every body by (dx,dy,dz) and add (dvx,dvy,dvz) to every body's velocity without registering an
+   *  impact (used by the stunt "flight carrier" that keeps the centre of mass on an exact ballistic arc). */
+  carry(dx, dy, dz, dvx, dvy, dvz) {
+    if (this.disposed) return;
+    for (const p of this.parts) {
+      const t = p.body.translation(), v = p.body.linvel();
+      p.body.setTranslation({ x: t.x + dx, y: t.y + dy, z: t.z + dz }, true);
+      p.body.setLinvel({ x: v.x + dvx, y: v.y + dvy, z: v.z + dvz }, true);
+      p.pv[0] += dvx; p.pv[1] += dvy; p.pv[2] += dvz;
+      p.tf[7] += dx; p.tf[8] += dy; p.tf[9] += dz;
+    }
+  }
+
   /** Set the linear velocity of every body (e.g. re-launch). */
   setVelocity(v) {
     for (const p of this.parts) { p.body.setLinvel({ x: v.x, y: v.y, z: v.z }, true); p.pv[0] = v.x; p.pv[1] = v.y; p.pv[2] = v.z; }

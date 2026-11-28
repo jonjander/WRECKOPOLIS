@@ -48,7 +48,7 @@ function createLongJump(mode) {
   const B = baseEvent(mode);
   return {
     reset() {}, onLaunch() {}, step() {},
-    done(R) { return !!R.touchdown && R.t - R.touchdownT > 3.0; },
+    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.4; },
     result(R) {
       const p = R.touchdown || R.pos;
       const d = Math.max(0, mode.frameOf(p).s);
@@ -155,7 +155,7 @@ function createHighJump(mode) {
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
-    aimTarget() { return { s: S_BAR, y: st.barH + 2.5 }; },
+    aimTarget() { return { s: S_BAR, y: st.barH + 3.4 }; },
     update() {
       const t = barBody.translation(), r = barBody.rotation();
       barMesh.position.set(t.x, t.y, t.z); barMesh.quaternion.set(r.x, r.y, r.z, r.w);
@@ -324,9 +324,23 @@ function createDarts(mode) {
   B.place(board, S_C, 0, 0.05, Math.PI);
   const sign = mode.makeLabel(['BULLSEYE BLAST'], '#1f9e3c', 16);
   B.place(sign.sprite, S_C + DART_R.board + 6, 0, 7);
+  const st = { stuck: false, stickT: 0 };
   return {
-    reset() {}, onLaunch() {}, step() {},
-    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.2; },
+    reset() { st.stuck = false; st.stickT = 0; }, onLaunch() {},
+    step(dt, R) {
+      if (!R.touchdown) return;
+      if (!st.stuck) {
+        const f = mode.frameOf(R.touchdown);
+        if (Math.hypot(f.s - S_C, f.lat) > DART_R.doubleOut + 1) return;
+        st.stuck = true; st.stickT = 0;
+        mode.flashSmall('THUNK!');
+        try { mode.ctx.audio.play('thump', { position: R.touchdown, volume: 1 }); mode.ctx.audio.play('wood', { position: R.touchdown, volume: 0.8 }); } catch {}
+        mode.ctx.fx?.dust?.(R.touchdown.clone(), 1.4, '#f4e6c4');
+      }
+      st.stickT += dt;
+      if (st.stickT < 1.2) for (const b of mode.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x * 0.55, y: Math.min(v.y, 0.5) * 0.55, z: v.z * 0.55 }, true); } catch {} }
+    },
+    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.0; },
     result(R) {
       const p = R.touchdown || R.pos;
       const f = mode.frameOf(p);
@@ -444,6 +458,8 @@ function createSkipping(mode) {
   };
   return {
     reset() { st.skips = 0; st.sunk = false; st.sunkAt = 0; st.lastSkipT = -9; st.landedDry = false; },
+    carryStop(p) { return p.y < level + 2; },
+    aimTarget() { return null; },
     onLaunch() {},
     step(dt, R) {
       if (st.sunk) {
