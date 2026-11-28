@@ -14,10 +14,16 @@
 //                          car into explosive-barrel clusters, walls, a head-on car crash and wrecks an AI car in front
 //                          of the camera (it explodes after the wreck fuse). Use with --quick=race --autodrive.
 //   --crashOnly=barrels,wall,car,wreck    restrict the action cycle
+//   --spikeFinish          gl.finish() after every render, timed as R.gpu (distorts pipelining; diagnosis only)
+//   --traceSound=<name>    print the call stack (source modules) of the first plays of one sound
+//   --audioBench           time the Web Audio calls one one-shot needs (logged 3 s after load)
 //
 // Labels: F.* = fixed-step (physics) stages summed over all steps of the frame, U.* = per-frame update, R.* = render,
-// ev:<name> = time spent in bus handlers for that event (inclusive, attributed wherever it was emitted). Labels nest
-// (F.mode contains F.cars, F.ai ...), so the breakdown is inclusive, not a partition.
+// ev:<name> = time spent in bus handlers for that event (inclusive, attributed wherever it was emitted),
+// h:<event>@<module> = one subscriber's handler (module resolved from the dist/game.js "// src/..." markers),
+// play:<sound> = audio.play() per sound. Labels nest (F.mode contains F.cars, F.ai ...), so a breakdown is inclusive,
+// not a partition. The summary also prints per-label averages, handler totals (ms/calls/worst frame) and the Rapier
+// cost per step binned by the number of live debris pieces (a robust A/B metric on a busy machine).
 import * as THREE from 'three';
 import { args, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
@@ -110,13 +116,22 @@ export class SpikeProfiler {
     bus.on('game:event-loaded', ({ mode }) => {
       this.loadedAt = this.t; this.mode = mode;
       this.gaps.length = 0; this.works.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0);
-      this.newProgFrames = 0;
+      this.newProgFrames = 0; this.cal.length = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
       if (args().audioBench) setTimeout(() => this.audioBench(), 3000);
     });
     this._observeLoAF();
     this._snapPrograms(true);
+    // CPU contention probe: a fixed JS workload timed twice a second (other processes on the PC inflate it). The summary
+    // prints its median so runs on a busy machine can be told apart from real regressions.
+    this.cal = [];
+    setInterval(() => {
+      if (this.loadedAt === null) return;
+      const t0 = now(); let x = 0;
+      for (let i = 0; i < 200000; i++) x += Math.sqrt(i * 1.0001);
+      this.cal.push(now() - t0 + (x < 0 ? 1 : 0));
+    }, 500);
     for (const ev of ['explosion', 'car:explode', 'car:wrecked', 'driver:ejected', 'mode:go']) {
       bus.on(ev, (e) => { if (this.loadedAt !== null) console.log(`[ev] t=${this.rel().toFixed(2)} ${ev}${e?.source ? ' src=' + (typeof e.source === 'string' ? e.source : e.source.name || 'car') : ''}${e?.car?.name ? ' car=' + e.car.name : ''}`); });
     }
@@ -347,7 +362,8 @@ export class SpikeProfiler {
     const pct = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * p))]; };
     const g = this.gaps, w = this.works;
     const over = (arr, x) => arr.reduce((n, v) => n + (v > x ? 1 : 0), 0);
-    console.log(`[prof] SUMMARY frames=${g.length} gap p50=${pct(g, 0.5).toFixed(1)} p95=${pct(g, 0.95).toFixed(1)} p99=${pct(g, 0.99).toFixed(1)} max=${pct(g, 1).toFixed(1)} | >25ms:${over(g, 25)} >33ms:${over(g, 33)} >50ms:${over(g, 50)} | work p50=${pct(w, 0.5).toFixed(1)} p99=${pct(w, 0.99).toFixed(1)} max=${pct(w, 1).toFixed(1)} | newProgFrames=${this.newProgFrames} programs=${this._programs().length}`);
+    const calMed = pct(this.cal, 0.5);
+    console.log(`[prof] SUMMARY cpuCal=${calMed.toFixed(2)}ms frames=${g.length} gap p50=${pct(g, 0.5).toFixed(1)} p95=${pct(g, 0.95).toFixed(1)} p99=${pct(g, 0.99).toFixed(1)} max=${pct(g, 1).toFixed(1)} | >25ms:${over(g, 25)} >33ms:${over(g, 33)} >50ms:${over(g, 50)} | work p50=${pct(w, 0.5).toFixed(1)} p99=${pct(w, 0.99).toFixed(1)} max=${pct(w, 1).toFixed(1)} | newProgFrames=${this.newProgFrames} programs=${this._programs().length}`);
     const rb = this.rapBins;
     console.log('[prof] rapier ms/step by live debris: ' + [0, 1, 2, 3, 4].map((b) => `${b * 100}${b === 4 ? '+' : '-' + (b * 100 + 99)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
     const tops = [];

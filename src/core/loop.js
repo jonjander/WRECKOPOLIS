@@ -1,6 +1,13 @@
 // Fixed-timestep game loop with render interpolation.
+import { args } from './env.js';
+
 export const FIXED_DT = 1 / 60;
 const MAX_STEPS_PER_FRAME = 5;
+// FIX-HITCH experiment (--maxSteps=N, default 5 = unchanged behaviour): cap the physics steps run in ONE frame and carry
+// the rest of the backlog (up to MAX_STEPS_PER_FRAME steps) into the next frames instead of running it all at once.
+// A slow crash frame then no longer triggers a 3-5 step catch-up frame that is slow itself (the spiral that turned one
+// 30 ms frame into a 0.3 s stutter); the simulation briefly runs a little fast-forward instead.
+const STEP_CAP = (() => { try { const v = parseInt(args().maxSteps, 10); return v > 0 && v < MAX_STEPS_PER_FRAME ? v : MAX_STEPS_PER_FRAME; } catch { return MAX_STEPS_PER_FRAME; } })();
 
 export class GameLoop {
   /**
@@ -52,12 +59,13 @@ export class GameLoop {
     this.accumulator += scaled;
     let steps = 0;
     try {
-      while (this.accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
+      while (this.accumulator >= FIXED_DT && steps < STEP_CAP) {
         this.handlers.fixedUpdate(FIXED_DT);
         this.accumulator -= FIXED_DT;
         steps++;
       }
       if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0; // spiral-of-death guard
+      else if (steps === STEP_CAP) this.accumulator = Math.min(this.accumulator, (MAX_STEPS_PER_FRAME - STEP_CAP) * FIXED_DT);
       this.handlers.update(frameDt, scaled);
       this.handlers.render(this.accumulator / FIXED_DT, frameDt);
     } catch (e) {

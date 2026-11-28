@@ -359,7 +359,7 @@ export class Game {
   _updateMode(dt, scaledDt) {
     {
       const m = this.mode;
-      m.update(scaledDt, this.loop.accumulator / (1 / 60));
+      m.update(scaledDt, Math.min(1, this.loop.accumulator / (1 / 60))); // <= 1 also with a carried step backlog (--maxSteps)
       this.ctx.debris.update(scaledDt);
       if (this.input.pressed('camera') && this.ui.wantsGameInput) this.cameraRig.cycleMode();
       if (m.localCar) this.cameraRig.fovKick += ((m.localCar.nitroActive ? 1 : 0) - this.cameraRig.fovKick) * Math.min(1, dt * 4);

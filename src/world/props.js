@@ -454,7 +454,7 @@ export class PropSystem {
       if (this.pendingBreaks.length) {
         const jobs = this.pendingBreaks; this.pendingBreaks = [];
         let k = 0;
-        for (; k < jobs.length && budget > 0; k++) { const j = jobs[k]; budget -= j.p.type.explosive ? 3 : 1; this._break(j); }
+        for (; k < jobs.length && budget > 0; k++) { const j = jobs[k]; if (!j.p.broken && j.p.body) budget -= j.p.type.explosive ? 3 : 1; this._break(j); }
         if (k < jobs.length) this.pendingBreaks = jobs.slice(k).concat(this.pendingBreaks);
       }
       if (this.pendingBlasts.length) {
