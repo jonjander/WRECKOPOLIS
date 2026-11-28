@@ -55,8 +55,8 @@ const R = {
   NITRO_OUTER: defineRamp([[0, '#d8ecff', 3, 0.8, 0.5], [0.3, '#ffb040', 3.5, 0.95, 1], [0.7, '#ff5010', 2, 0.6, 1.2], [1, '#ff2000', 0.8, 0, 1.3]]),
   NITRO_GLOW: defineRamp([[0, '#9fd0ff', 2.2, 0.8, 1], [1, '#5080ff', 1.2, 0, 1.1]]),
   BACKFIRE: defineRamp([[0, '#ffffff', 9, 1, 0.5], [0.3, '#ffb040', 7, 1, 1], [1, '#ff3000', 1, 0, 1.2]]),
-  WATER: defineRamp([[0, '#ffffff', 1.4, 0.95, 0.7], [0.6, '#ffffff', 1.3, 0.8, 1], [1, '#ffffff', 1.2, 0, 1.1]]),
-  MIST: defineRamp([[0, '#ffffff', 1.3, 0, 0.4], [0.2, '#ffffff', 1.3, 0.45, 0.9], [1, '#ffffff', 1.2, 0, 2.2]]),
+  WATER: defineRamp([[0, '#ffffff', 1.0, 0.95, 0.7], [0.6, '#ffffff', 0.95, 0.8, 1], [1, '#ffffff', 0.9, 0, 1.1]]),
+  MIST: defineRamp([[0, '#ffffff', 0.95, 0, 0.4], [0.2, '#ffffff', 0.95, 0.3, 0.9], [1, '#ffffff', 0.9, 0, 2.2]]),
   BLOOD: defineRamp([[0, '#ffffff', 1, 1, 0.6], [0.1, '#ffffff', 1, 1, 1], [0.85, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 0.9]]),
   STAR: defineRamp([[0, '#ffffff', 1.6, 1, 0.2], [0.15, '#ffffff', 1.6, 1, 1.15], [0.75, '#ffffff', 1.4, 1, 1], [1, '#ffffff', 1.2, 0, 0.5]]),
   DECAL: defineRamp([[0, '#ffffff', 1, 0, 0.7], [0.01, '#ffffff', 1, 1, 1], [0.8, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 1]]),
@@ -86,12 +86,13 @@ const P = {
   PAPER: { pool: 'a', frame: F.PAPER, life: [2.6, 4.2], size: [0.28, 0.42], ramp: R.SOLID, grav: 0.35, drag: 1.5, spin: 3.5, flutter: true },
   GLASS: { pool: 'a', frame: F.GLASS, life: [0.9, 1.6], size: [0.07, 0.17], ramp: R.GLASS, grav: 1, drag: 0.3, spin: 16, bounce: 0.35, addMix: 0.35 },
   GLINT: { pool: 'b', frame: F.FLASH, life: [0.18, 0.35], size: [0.3, 0.6], ramp: R.GLINT, grav: 0.6, drag: 0.5, rot: false },
-  DROP: { pool: 'a', frame: F.DROP, mode: 1, life: [0.6, 1.2], size: [0.07, 0.13], ramp: R.WATER, grav: 1, drag: 0.3, stretch: 0.035, addMix: 0.2, rot: false },
+  DROP: { pool: 'a', frame: F.DROP, mode: 1, life: [0.6, 1.2], size: [0.08, 0.15], ramp: R.WATER, grav: 1, drag: 0.3, stretch: 0.055, addMix: 0.25, rot: false },
   MIST: { pool: 'a', frame: F.DUST, life: [0.8, 1.6], size: [0.6, 1.2], ramp: R.MIST, grav: 0.06, drag: 2.2, spin: 0.5, addMix: 0.15 },
   BLOOD: { pool: 'a', frame: F.BLOOD0, frames: 3, life: [0.6, 1.1], size: [0.14, 0.3], ramp: R.BLOOD, grav: 1, drag: 0.5, spin: 6 },
   SPLAT: { pool: 'a', frame: F.SPLAT, life: [0.7, 1.2], size: [0.16, 0.32], ramp: R.BLOOD, grav: 1, drag: 0.5, spin: 6 },
   CONFETTI: { pool: 'a', frame: F.CONFETTI, life: [3.0, 5.0], size: [0.22, 0.32], ramp: R.CONFETTI, grav: 0.3, drag: 1.6, spin: 11, flutter: true },
   STAR: { pool: 'a', frame: F.STAR, life: [0.8, 1.2], size: [0.4, 0.6], ramp: R.STAR, grav: -0.05, drag: 2.6, spin: 5 },
+  PAINT: { pool: 'a', frame: F.CHUNK0, frames: 2, life: [1.0, 1.8], size: [0.06, 0.13], ramp: R.SOLID, grav: 1, drag: 0.4, spin: 18, bounce: 0.3 },
   PLASTIC: { pool: 'a', frame: F.PLASTIC, life: [1.4, 2.4], size: [0.14, 0.3], ramp: R.SOLID, grav: 1, drag: 0.3, spin: 14, bounce: 0.35 },
   NITRO_OUTER: { pool: 'b', frame: F.FLAME, mode: 1, life: [0.08, 0.14], size: [0.36, 0.5], ramp: R.NITRO_OUTER, rot: false },
   NITRO_GLOW: { pool: 'b', frame: F.GLOW, life: [0.035, 0.05], size: [0.9, 1.2], ramp: R.NITRO_GLOW, rot: false },
@@ -107,8 +108,10 @@ const QUALITY = {
 };
 
 const SURF = { // linear-ish sRGB hex tints per surface
-  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#9a9a5c', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
+  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#8a9050', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
 };
+const SURF_LIN = {}; // cached linear colors (Color.set(string) parses + allocates: keep it out of per-frame code)
+for (const k in SURF) SURF_LIN[k] = new THREE.Color(SURF[k]);
 const CONFETTI_COLORS = ['#ff2a6d', '#ffd400', '#22d3ee', '#7cfc00', '#ff7f11', '#b14aed', '#ffffff', '#1e90ff'];
 const GROUND_FILTER = groups(G.WHEELRAY, G.STATIC);
 
@@ -364,10 +367,10 @@ export class FX {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, out = rnd(1, 5) * (0.6 + intensity * 0.5);
       this._emit(P.DROP, position.x + sym(0.5), position.y, position.z + sym(0.5),
-        Math.cos(a) * out, rnd(4, 10) * (0.6 + intensity * 0.5), Math.sin(a) * out, rnd(0.8, 1.6), 1, position.y - 0.2, 0, 0.75, 0.9, 1.0);
+        Math.cos(a) * out, rnd(4, 10) * (0.6 + intensity * 0.5), Math.sin(a) * out, rnd(0.8, 1.6), 1, position.y - 0.2, 0, 0.5, 0.75, 1.0);
     }
     for (let i = 0; i < Math.round((5 + intensity * 8) * k) + 1; i++) {
-      this._emit(P.MIST, position.x + sym(1), position.y + rnd(0, 0.8), position.z + sym(1), sym(2), rnd(1, 3), sym(2), 1 + intensity, 1, position.y, 0, 0.85, 0.95, 1.0);
+      this._emit(P.MIST, position.x + sym(1), position.y + rnd(0, 0.8), position.z + sym(1), sym(2), rnd(1, 3), sym(2), 1 + intensity, 1, position.y, 0, 0.7, 0.85, 1.0);
     }
     this._emit(P.RING, position.x, position.y + 0.05, position.z, 0, 0, 0, 3 + intensity * 4, 1.4, -1e9, 0, 0.6, 0.8, 1.0);
   }
@@ -594,8 +597,8 @@ export class FX {
           st.dustAcc[i] += dt * k * 40 * lod;
           while (st.dustAcc[i] >= 1) {
             st.dustAcc[i] -= 1;
-            this._emit(P.DROP, gx, gy + 0.1, gz, vx * 0.4 + sym(2.5), rnd(2, 5) * (0.5 + k), vz * 0.4 + sym(2.5), rnd(0.8, 1.5), 1, gy - 0.2, 0, 0.75, 0.9, 1);
-            if (Math.random() < 0.3) this._emit(P.MIST, gx, gy + 0.3, gz, vx * 0.3, rnd(0.5, 1.5), vz * 0.3, 0.8 + k * 0.6, 1, gy, 0, 0.85, 0.95, 1);
+            this._emit(P.DROP, gx, gy + 0.1, gz, vx * 0.4 + sym(2.5), rnd(2, 5) * (0.5 + k), vz * 0.4 + sym(2.5), rnd(0.8, 1.5), 1, gy - 0.2, 0, 0.5, 0.75, 1);
+            if (Math.random() < 0.3) this._emit(P.MIST, gx, gy + 0.3, gz, vx * 0.3, rnd(0.5, 1.5), vz * 0.3, 0.8 + k * 0.6, 1, gy, 0, 0.7, 0.85, 1);
           }
         }
         this.skids.lift(tr);
@@ -603,8 +606,8 @@ export class FX {
         // dirt/sand/gravel/grass: dust from speed and slip, ruts
         const k = clamp((speed - 4) / 22, 0, 1) * 0.55 + clamp((slip - 2) / 7, 0, 1);
         if (k > 0.03) {
-          const tint = toLinear(SURF[surface] || SURF.dirt, _c);
-          const r = 0.5 + 0.5 * tint.r, g = 0.5 + 0.5 * tint.g, b = 0.5 + 0.5 * tint.b;
+          const tint = SURF_LIN[surface] || SURF_LIN.dirt;
+          const r = 0.15 + 0.8 * tint.r, g = 0.15 + 0.8 * tint.g, b = 0.15 + 0.8 * tint.b;
           st.dustAcc[i] += dt * k * 26 * lod;
           while (st.dustAcc[i] >= 1) {
             st.dustAcc[i] -= 1;
@@ -619,7 +622,7 @@ export class FX {
         }
         const rut = clamp((slip - 1.5) / 6, 0, 1) * 0.55 + (speed > 3 ? 0.12 : 0);
         if (rut > 0.05) {
-          const tint = toLinear(SURF[surface] || SURF.dirt, _c);
+          const tint = SURF_LIN[surface] || SURF_LIN.dirt;
           this.skids.mark(tr, gx, gy + 0.025, gz, rut, tint.r * 0.25, tint.g * 0.2, tint.b * 0.15);
         } else this.skids.lift(tr);
       }
@@ -835,8 +838,9 @@ export class FX {
         e.acc += dt * 90 * Math.max(0.4, k) * (f > 0.15 ? 1 : f / 0.15);
         while (e.acc >= 1) {
           e.acc -= 1;
-          this._emit(P.DROP, e.x + sym(0.08), e.y + 0.6, e.z + sym(0.08), sym(1.6), rnd(10, 15) * (0.6 + 0.4 * f), sym(1.6), rnd(1, 1.8), 1.3, e.floor, 0, 0.75, 0.9, 1.0);
-          if (Math.random() < 0.18) this._emit(P.MIST, e.x + sym(0.5), e.y + rnd(1, 6), e.z + sym(0.5), sym(1.5), rnd(0.5, 2), sym(1.5), rnd(1, 1.8), 1, e.floor, 0, 0.85, 0.95, 1.0);
+          this._emit(P.DROP, e.x + sym(0.08), e.y + 0.6, e.z + sym(0.08), sym(1.2), rnd(11, 16) * (0.6 + 0.4 * f), sym(1.2), rnd(1.2, 2.0), 1.3, e.floor, 0, 0.5, 0.75, 1.0);
+          if (Math.random() < 0.25) this._emit(P.MIST, e.x, e.y + 0.8, e.z, sym(0.4), rnd(8, 12) * f, sym(0.4), rnd(0.5, 0.8), 0.7, e.floor, 0, 0.6, 0.8, 1.0);
+          if (Math.random() < 0.18) this._emit(P.MIST, e.x + sym(0.5), e.y + rnd(1, 6), e.z + sym(0.5), sym(1.5), rnd(0.5, 2), sym(1.5), rnd(1, 1.8), 1, e.floor, 0, 0.7, 0.85, 1.0);
         }
       }
     }
@@ -923,7 +927,7 @@ export class FX {
       o.getWorldPosition?.(_v);
       if (!_v.lengthSq()) _v.copy(e.car.position);
       this.sparks(_v, null, 0.6);
-      this.debrisBurst(_v, e.car.color || '#888888', 6, P.PLASTIC);
+      this.debrisBurst(_v, e.car.color || '#888888', 8, P.PAINT);
     });
     s.on('race:finish', (e) => {
       const focus = this._currentFocus || this.focusCar;
@@ -951,7 +955,7 @@ export class FX {
     const p = e.point;
     if (mat !== 'flesh' && mat !== 'water') this.sparks(p, e.normal, k);
     if (k > 0.35) {
-      this.debrisBurst(p, car.color || '#999999', Math.round(3 + k * 6), P.PLASTIC); // paint chips
+      this.debrisBurst(p, car.color || '#999999', Math.round(4 + k * 8), P.PAINT); // paint chips
       if (mat === 'concrete' || e.otherKind === 'static') this.dust(p, k * 0.8, '#c8c0b0');
     }
     if (mat === 'wood') this.debrisBurst(p, '#c89a5a', Math.round(4 + k * 10), P.SPLINTER);

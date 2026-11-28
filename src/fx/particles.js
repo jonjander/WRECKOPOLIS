@@ -184,7 +184,7 @@ export class ParticlePool {
       uFogNear: { value: 1e5 }, uFogFar: { value: 2e5 },
       uLight: { value: new THREE.Color(1.6, 1.58, 1.52) },
       uAdditive: { value: additive ? 1 : 0 },
-      uNearFade: { value: decal ? 0 : 1.6 },
+      uNearFade: { value: decal ? 0 : 3.2 },
     };
     this.material = new THREE.ShaderMaterial({
       vertexShader: VERT, fragmentShader: FRAG, uniforms: this.uniforms,

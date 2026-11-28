@@ -20,6 +20,8 @@ const CAMS = {
   wreck: { pos: [-2, 3.5, -1], look: [-2, 1, -11] },
   props: { pos: [-8, 5, 22], look: [-8, 1, 8] },
   nitro: { pos: [-26.5, 1.4, 25.5], look: [-25.5, 0.4, 20] },
+  blood: { pos: [5, 2.8, 11], look: [4, 0.4, 5] },
+  hydrant: { pos: [-22, 3.5, 20], look: [-24, 2.5, 10] },
 };
 
 export async function run(ctx, args) {
@@ -138,7 +140,16 @@ export async function run(ctx, args) {
     { at: 8.6, fn: () => bus.emit('prop:broken', { prop: null, car: null, position: V(-2, 0.8, 14), material: 'plastic', kind: 'trash', value: 5 }) },
     { at: 9.4, fn: () => { bus.emit('car:explode', { car: wreck, position: V(-2, 0.8, -11) }); } },
     { at: 11.0, fn: () => { bus.emit('explosion', { position: V(8, 0.6, -15), radius: 12, force: 1, source: 'fxdev' }); barrels[3].visible = false; } },
+    // exercise the remaining bus paths on the donut car (impact + scrape, landing, ejection, part loss, damage, finish)
+    { at: 1.5, fn: () => { const p = donut.position.clone(); p.y += 0.3; p.addScaledVector(donut.forward, 2.2); bus.emit('car:impact', { car: donut, other: null, otherKind: 'static', point: p, normal: donut.forward.clone().negate(), impulse: 30000, relSpeed: 18, material: 'concrete' }); scrapeT = 1.2; } },
+    { at: 6.0, fn: () => bus.emit('car:land', { car: dirt, airTime: 1.2, impactSpeed: 11 }) },
+    { at: 7.0, fn: () => bus.emit('driver:ejected', { car: smoker, ragdoll: null, velocity: V(0, 6, 12) }) },
+    { at: 7.2, fn: () => { const o = new THREE.Object3D(); o.position.copy(smoker.position); bus.emit('car:part', { car: smoker, part: 'hood', object: o }); } },
+    { at: 8.8, fn: () => bus.emit('car:damage', { car: donut, amount: 0.08, zone: 'front', health: 0.9 }) },
+    { at: 12.0, fn: () => bus.emit('race:finish', { car: donut, time: 60 }) },
   ];
+  events.sort((a, b) => a.at - b.at);
+  let scrapeT = 0;
   let cycleT = 0, nextIdx = 0;
   let sparkAcc = 0;
 
@@ -164,6 +175,8 @@ export async function run(ctx, args) {
     postPhysics(dt) { for (const c of cars.values()) c.postPhysics(dt); },
     update(dt, alpha) {
       t += dt;
+      scrapeT = Math.max(0, scrapeT - dt);
+      donut.scraping = scrapeT > 0 ? 0.8 : 0;
       for (const c of cars.values()) c.update(dt, alpha);
       wreck.health = 0.02; wreck.wrecked = true; // keep burning
       env.update(dt, camera);
