@@ -9,13 +9,15 @@ Scope: `src/modes/stunts/*`, `src/ragdoll/*`, `src/world/stadium.js`. No files o
 - **Fix: a flight carrier** (`StuntMode._carryStep`, plus new `Ragdoll.comInto(pos, vel)` and `Ragdoll.carry(dx,dy,dz, dvx,dvy,dvz)`).
   - From launch until the first real impact, the carrier keeps the ragdoll's COM on the exact ballistic arc, including body-english steering at 6 m/s².
   - It shifts all 11 bodies rigidly, so limbs still flail with no stretching. The ragdoll's impact detector and interpolation buffers are compensated, so there are no false impacts or visual pops.
-  - It hands over to physics at the first impact (bar, rim, pins), when the body is 1.7 m above ground or water, or when the error exceeds 3 m.
+  - It hands over to physics at the first impact (bar, rim, pins), when the body is 1.15 m above ground (2 m above the water for skips, via `event.carryStop`), or when the error exceeds 3 m.
+  - The only `Ragdoll.js` change is two additive methods (`comInto`, `carry`). Nothing else in the file was refactored.
 - **Scoring tracks the COM**, not the jittery pelvis. The touchdown mark is projected to where the body actually meets the ground.
 - **Launch-point calibration:** after the first launch, the aim preview and the autoplay solver start from the measured COM spawn offset, not a guessed one. The yellow arc now shows the real path (first 45% only, as a hint).
 
 ### Camera and feedback
 - **New stunt flight cam** (`_makeFlightCam`).
-  - It smooths the *offset* to the flyer, so it never trails 30 m behind a 40 m/s body, and it frames the event's target while flying.
+  - It smooths the *offset* to the flyer, so it never trails 30 m behind a 40 m/s body.
+  - While flying it frames the event's target. Long jump and skipping have no target, so it frames the predicted ballistic landing point instead. It only leans toward a point that is still ahead, so it never looks back down.
   - On touchdown it switches to a slow-mo (0.3x, 0.8 s) orbit of the impact. While the score shows it runs a slower, wider "replay" orbit.
   - A ray test against statics and props keeps it out of walls and pins; bowling uses a high, wide framing so you see the pins scatter.
 - **3D score popup** at the landing: pops in, bobs, renders above dust (depthTest off). Shows e.g. "STRIKE!" / "NOTHING BUT NET!" / "147.0 M" plus an announcer title.
@@ -28,6 +30,13 @@ Scope: `src/modes/stunts/*`, `src/ragdoll/*`, `src/world/stadium.js`. No files o
   - The automatic eject at the lip gets no bonus ("AUTO-EJECT! Press E earlier...").
 - Long-jump post-landing wait cut from 3.0 to 2.4 s and the score hold from 3.2 to 2.9 s, so attempts are snappier.
 - Remote and CPU flag labels are staggered in height, so clusters stay readable.
+- **Live HUD label during flight** (`event.liveLabel(R)` → `getHudState().stunt.label`):
+  - long jump: a running distance counter ("80.8 M", then "LANDED 147.2 M")
+  - skipping: "SKIPS x5"
+  - bowling: "PINS DOWN: 7"
+  - darts: the segment hit
+  - hoops: "SWOOSH!"
+  - high jump: "CLEARED 29.3 M!" or "BONK!"
 
 ### Events
 | Event | Status |
@@ -58,9 +67,27 @@ node_modules\electron\dist\electron.exe . --quick=stunt --stunt=<longjump|highju
 #   --flightLog prints COM s/y/velocity every 1/8 s of flight (carrier check)
 # 2-instance parallel:
 electron.exe . --instance=1 --host --autostart=8 --autoevent=stunt:longjump --autodrive --exitAfter=120 --timeout=140
-electron.exe . --instance=2 --join=lan --autodrive --exitAfter=120 --timeout=140
+electron.exe . --instance=2 --join=<ROOM from the host's "[net] ROOM xxxx" log line> --autodrive --exitAfter=120 --timeout=140
 ```
-Verified on the final build: all 6 stunts ran end to end with `--autodrive` (3 attempts → done → over) with no console errors. In the 2-instance test, both peers saw each other's flags and leaderboard rows; the host accepted both humans' and 7 CPUs' results, and Session ranked by score (winner = higher distance).
+
+### Verified on the final build (08:45–08:50)
+All 6 stunts ran end to end with `--autodrive` (3 attempts → done → over), with no console errors and 60 FPS average:
+
+| Event | Attempt scores |
+|---|---|
+| Long jump | 141.3 / 139.3 / 141.1 m |
+| High jump | 20.5 / 32.6 / 50.2 m |
+| Bowling | 8 / 5 / 3 pins |
+| Darts | 3 / BULLSEYE / OUTER BULL |
+| Hoops | AIR BALL / SLAM DUNK / AIR BALL |
+| Skipping | 958 / 917 / 1020 pts |
+
+2-instance test (host + join by room code):
+- Both peers played in parallel and saw each other's flags and leaderboard rows.
+- The host accepted both humans' and the CPUs' results.
+- Session ranked by score: P2 147.6 m beat P1 146.0 m on the results screen.
+
+Use `--join=<ROOM>` rather than `--join=lan` when other agents are testing on the same LAN. `lan` joins the first room it finds; once it joined another agent's 13-player tournament, where the stunt event also loaded and merged correctly.
 
 ## Open issues / requests
 - **UI (FLOW):**
