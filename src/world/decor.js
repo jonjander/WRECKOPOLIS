@@ -90,13 +90,14 @@ export function decorateTrack(track, rng) {
   for (const sc of track.shortcuts || []) {
     for (let k = 0; k < sc.pts.length - 1; k += 2) {
       const a = sc.pts[k], b = sc.pts[k + 1];
-      occ.mark(footprint(a.x, a.z, Math.atan2(b.x - a.x, b.z - a.z), sc.width + 8, 5));
+      occ.mark(footprint(a.x, a.z, Math.atan2(b.x - a.x, b.z - a.z), sc.width + (sc.style === 'alley' ? 0.8 : 8), 5));
     }
   }
   const ctx = { track, rng, occ, cfg, theme };
   if (L.water) setupWater(ctx);
   if (cfg.houses) placeHouses(ctx);
   else if (cfg.rows) for (const row of cfg.rows) placeRow(ctx, row);
+  placeAlleyBuildings(ctx);
   if (cfg.filler) placeFiller(ctx);
   if (L.landmarks) for (const lm of L.landmarks) placeLandmark(ctx, lm);
   placeSidewalkFurniture(ctx);
@@ -198,11 +199,12 @@ function placeFiller(ctx) {
   for (let x = x0 + step; x < x1 - step; x += step) for (let z = z0 + step; z < z1 - step; z += step) {
     const px = x + rng.range(-5, 5), pz = z + rng.range(-5, 5);
     const rc = track.roadCoords(px, pz);
-    if (!rc || rc.d < 50) continue;
+    if (!rc || rc.d < Math.max(track.barrierOffset.L[rc.i], track.barrierOffset.R[rc.i]) + 6) continue;
     const s = track.path.samples[rc.i];
     const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rng.chance(0.5) ? 0 : Math.PI / 2);
     const w = Math.round(rng.range(16, 28) / 4) * 4, d = rng.range(16, 28);
     const fp = footprint(px, pz, yaw, w, d);
+    if (!validFootprint(track, fp, track.hw + track.sw + 2)) continue;
     if (track.waterMask && fp.some((c) => track.waterMask(c.x, c.z))) continue;
     if (!occ.free(fp)) continue;
     occ.mark(fp);
@@ -243,11 +245,11 @@ function placeHouses(ctx) {
   }
   // second ring of houses (scenery) + trees
   const f = track.field;
-  for (let k = 0; k < 260; k++) {
+  for (let k = 0; k < 900; k++) {
     const x = f.x0 + rng.next() * f.nx * f.cell, z = f.z0 + rng.next() * f.nz * f.cell;
     const rc = track.roadCoords(x, z);
-    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 30 || rc.d > 200) continue;
-    if (rng.chance(0.45)) {
+    if (!rc || rc.d < track.barrierOffset.L[rc.i] + 18 || rc.d > 230) continue;
+    if (rng.chance(0.5)) {
       const s = track.path.samples[rc.i];
       const yaw = Math.atan2(s.tangent.x, s.tangent.z) + (rc.lat > 0 ? -Math.PI / 2 : Math.PI / 2);
       const w = rng.range(10, 14), d = rng.range(9, 12);
@@ -298,6 +300,34 @@ function placeSidewalkFurniture(ctx) {
       else yaw = f.yaw + rng.range(-0.3, 0.3);
       propAt(track, kind, f.x, f.z, yaw);
       if (kind === 'trash' && rng.chance(0.4)) { const g = sideFrame(track, (i + 1) % n, sg, off); propAt(track, 'trash', g.x, g.z, yaw); }
+    }
+  }
+}
+
+function placeAlleyBuildings(ctx) {
+  const { track, rng, occ } = ctx;
+  for (const sc of track.shortcuts || []) {
+    if (sc.style !== 'alley') continue;
+    const pts = sc.pts, m = pts.length;
+    for (const sg of [-1, 1]) {
+      for (let k = 4; k < m - 4;) {
+        const w = Math.round(rng.range(12, 20) / 4) * 4, dd = rng.range(12, 18);
+        const kk = Math.min(m - 2, k + Math.round(w / 4));
+        const a = pts[kk], b = pts[Math.min(m - 1, kk + 1)];
+        const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
+        const rx = -tz / tl * sg, rz = tx / tl * sg;
+        const off = sc.width / 2 + 0.6 + dd / 2;
+        const x = a.x + rx * off, z = a.z + rz * off;
+        const yaw = Math.atan2(-rx, -rz);
+        const fp = footprint(x, z, yaw, w, dd);
+        if (validFootprint(track, fp, track.hw + track.sw + 2) && occ.free(fp)) {
+          occ.mark(fp);
+          const gr = groundRange(track, fp);
+          const style = rng.pick(['brick', 'brick', 'stucco', 'panel']);
+          addBuilding(track, { x, z, y: gr.lo, yBase: gr.lo, yaw, w, d: dd, h: Math.round(rng.range(10, 30) / 3.5) * 3.5, style, tint: tintFor(rng, style), rng, shop: false, signIndex: null, setback: false, billboard: null, graffiti: rng.chance(0.5) ? rng.int(0, atlasCount('graffiti') - 1) : null });
+        }
+        k += Math.max(2, Math.round(w / 2));
+      }
     }
   }
 }
