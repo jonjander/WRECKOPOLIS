@@ -19,7 +19,8 @@ export const TIMING = {
   countdownMs: 4000,        // online countdown (offline 3500)
   resultsMs: 12000,         // results screen auto-advance
   podiumMs: 15000,          // final podium -> lobby
-  raceLimitMs: 8 * 60000, derbyLimitMs: 4 * 60000, stuntLimitMs: 4 * 60000, otherLimitMs: 6 * 60000,
+  raceBaseMs: 90000, raceLapMs: 130000, // race limit = 1.5 min + 2:10 per lap (3 laps = 8 min)
+  derbyLimitMs: 4 * 60000, stuntLimitMs: 4 * 60000, otherLimitMs: 6 * 60000,
   humansDoneGraceMs: 30000, // all humans finished a race -> AI stragglers get 30 s more
   stuntDoneGraceMs: 1500,   // stunt events: everyone reported -> results
   lobbyGhostMs: 30000,      // disconnected players are removed from the lobby after this
@@ -555,7 +556,7 @@ export class SessionCore {
   _limitFor(def) {
     if (def && def.timeLimit > 0) return Math.min(30 * 60000, def.timeLimit * 1000);
     switch (def?.kind) {
-      case 'race': return TIMING.raceLimitMs * Math.max(1, (def.laps || 3) / 3);
+      case 'race': return Math.min(20 * 60000, TIMING.raceBaseMs + TIMING.raceLapMs * Math.max(1, def.laps || 3));
       case 'derby': return TIMING.derbyLimitMs;
       case 'stunt': return TIMING.stuntLimitMs;
       default: return TIMING.otherLimitMs;
@@ -625,6 +626,7 @@ export class SessionCore {
     s.results = (s.results || []).filter((x) => x.playerId !== r.playerId);
     s.results.push(r);
     p.finished = true;
+    this._log(`result accepted for ${p.name}: ${r.dnf ? 'DNF' : (r.time !== undefined ? 'time ' + r.time.toFixed?.(2) : 'score ' + r.score)}`);
     return true;
   }
 
@@ -672,6 +674,7 @@ export class SessionCore {
       // ask the new leader for its state if it doesn't arrive soon
       this._lastStateAt = this.now();
     }
+    this._log(`leader ${old} -> ${lid}${lid === this.localId ? ' (me)' : ''}`);
     this.bus.emit('session:leader-changed', { leaderId: lid, previous: old });
   }
 
@@ -1012,23 +1015,28 @@ export class SessionCore {
     const inEvent = s.event && ['loading', 'countdown', 'running'].includes(s.phase);
     if (inEvent && this._keys.load !== ek) {
       this._keys.load = ek; this._keys.start = null;
+      this._log(`load-event #${s.eventIndex} ${s.event.def.kind}:${s.event.def.trackId || s.event.def.stuntId} seed=${s.event.def.seed}`);
       this.bus.emit('session:load-event', { event: s.event });
     }
     if (inEvent && (s.phase === 'countdown' || s.phase === 'running') && s.event.startAt && this._keys.start !== ek) {
       this._keys.start = ek;
+      this._log(`start-event in ${((s.event.startAt - this.now()) / 1000).toFixed(1)}s`);
       this.bus.emit('session:start-event', { event: s.event });
     }
     if (s.phase === 'results' && s.results && this._keys.results !== ek + ':' + s.eventIndex) {
       this._keys.results = ek + ':' + s.eventIndex;
+      this._log(`results (${s.finishReason || '?'}) final=${!!s.lastFinal} winner=${s.results[0]?.name}`);
       this.bus.emit('session:results', { results: s.results, standings: s.standings, final: !!s.lastFinal, deadline: s.deadline });
     }
     if (s.phase === 'podium' && this._keys.podium !== s.id + ':' + s.eventIndex) {
       this._keys.podium = s.id + ':' + s.eventIndex;
+      this._log('podium');
       this.bus.emit('session:podium', { standings: s.standings, players: s.players, deadline: s.deadline });
     }
     if (s.phase === 'lobby' && this._lastPhase && this._lastPhase !== 'lobby') {
       this._keys.load = null; this._keys.start = null;
       if (this.isOnline && this._self) this._self.ready = false; // everyone re-readies in the lobby
+      this._log('lobby');
       this.bus.emit('session:lobby', {});
     }
     this._lastPhase = s.phase;
@@ -1066,6 +1074,8 @@ export class SessionCore {
     const name = this.state?.players[from]?.name || str(m.name, 24, 'Player');
     this.bus.emit('net:chat', { from, name, text });
   }
+
+  _log(msg) { if (this.deps.log !== false) { try { console.log('[session] ' + msg); } catch {} } }
 
   _err(where, e) { try { console.error(`[session] ${where} failed:`, e && e.stack || e); } catch {} }
 }

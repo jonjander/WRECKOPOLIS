@@ -35,7 +35,7 @@ class Peer {
     this.session = new SessionCore(this.netApi, {
       bus: this.bus, settings: { playerName: name, carId: 'brute', carColor: '#ff0000' }, makeRng,
       carSpecs: [{ id: 'brute' }, { id: 'vandal' }], carColors: ['#ff0000', '#00ff00'], aiNames: ['Bot A', 'Bot B', 'Bot C', 'Bot D'],
-      catalog: CATALOG, protocol: 1, version: 'test', randomId: () => 'sess' + (++sidCounter),
+      catalog: CATALOG, protocol: 1, version: 'test', log: false, randomId: () => 'sess' + (++sidCounter),
     });
     this.pending = [];
     this.loadMs = loadMs; this.noLoad = noLoad;
