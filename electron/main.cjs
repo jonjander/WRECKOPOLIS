@@ -36,6 +36,21 @@ function parseArgs(argv) {
 }
 const args = parseArgs(process.argv.slice(1));
 
+// Separate userData + Chromium caches per local instance (multi-instance tests on one PC). Must happen before
+// 'ready', otherwise Chromium has already locked the shared GPU/disk cache ("Unable to move the cache: Access is denied").
+if (args.instance) {
+  try {
+    const inst = String(args.instance).replace(/[^\w-]/g, '').slice(0, 16) || '1';
+    const ud = path.join(app.getPath('appData'), 'Wreckopolis', 'instance-' + inst);
+    fs.mkdirSync(ud, { recursive: true });
+    app.setPath('userData', ud);
+    try { app.setPath('sessionData', path.join(ud, 'session')); } catch {}
+    app.commandLine.appendSwitch('disk-cache-dir', path.join(ud, 'cache'));
+  } catch (e) { console.error('instance dir error', e); }
+}
+// The game has no use for Chromium's shader/GPU disk caches being shared or locked by a second copy of the game.
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
+
 function baseDir() {
   if (process.env.PORTABLE_EXECUTABLE_DIR) return process.env.PORTABLE_EXECUTABLE_DIR;
   if (app.isPackaged) return path.dirname(process.execPath);
@@ -69,8 +84,6 @@ const env = {
 };
 
 function createWindow() {
-  // Separate userData per instance when testing multiple local clients.
-  if (args.instance) app.setPath('userData', path.join(app.getPath('appData'), 'Wreckopolis', 'instance-' + args.instance));
   env.userDataDir = app.getPath('userData');
   env.musicDir = ensureMusicDir();
   env.baseDir = baseDir();
@@ -139,6 +152,12 @@ ipcMain.on('capture', async (e, outPath) => {
     e.returnValue = true;
   } catch (err) { e.returnValue = String(err); }
 });
+
+// never let a stray main-process exception show a crash dialog / kill the game window
+process.on('uncaughtException', (e) => { try { process.stderr.write('[main] uncaught: ' + (e && e.stack || e) + '
+'); } catch {} });
+process.on('unhandledRejection', (e) => { try { process.stderr.write('[main] unhandled rejection: ' + (e && e.stack || e) + '
+'); } catch {} });
 
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => app.quit());

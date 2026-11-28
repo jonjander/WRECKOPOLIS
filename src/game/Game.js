@@ -47,7 +47,11 @@ export class Game {
     bus.on('session:load-event', ({ event }) => this.loadEvent(event));
     bus.on('session:start-event', ({ event }) => { if (this.mode && this.mode.def.seed === event.def.seed) this.mode.start(event.startAt); else this._pendingStart = event; });
     bus.on('session:results', (r) => this.onResults(r));
-    bus.on('session:lobby', () => { this.unloadEvent(); this.ui.show('lobby'); this.startAttract(); });
+    bus.on('session:lobby', () => {
+      // offline there is no lobby: a finished single event / cup goes straight back to the main menu
+      if (!this.session.isOnline) { this.returnToMenu(); return; }
+      this.unloadEvent(); this.ui.show('lobby'); this.startAttract();
+    });
     bus.on('session:ended', ({ reason } = {}) => { this.returnToMenu(); if (reason && reason !== 'left') this.ui.toast(reason, { type: 'warn' }); });
 
     this.loop = new GameLoop({
@@ -57,7 +61,10 @@ export class Game {
     });
     this.loop.start();
 
-    window.addEventListener('keydown', (e) => { if (e.code === 'F11') ipcSend('toggle-fullscreen'); });
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'F11') { e.preventDefault(); settings.fullscreen = !settings.fullscreen; this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
+    });
+    this._fs = !!settings.fullscreen;
     if (settings.fullscreen) ipcSend('set-fullscreen', true);
 
     if (!this.debug.handleStartupArgs()) {
@@ -69,9 +76,19 @@ export class Game {
 
   // ---------------------------------------------------------------- UI actions
   quickRace(opts = {}) {
+    this.cup = null;
     this.session.startOffline({ aiCount: opts.aiCount ?? 7 });
     this.session.startEvent({ kind: opts.kind || 'race', trackId: opts.trackId || 'downtown', laps: opts.laps || 3, stuntId: opts.stuntId, name: opts.name || 'Quick Race' });
   }
+  /** Single-player WRECK CUP: an offline tournament (mixed playlist) vs CPU drivers, same Session machinery as online. */
+  startCup(opts = {}) {
+    const events = Math.max(3, Math.min(8, opts.events || 5));
+    const aiCount = Math.max(1, Math.min(19, opts.aiCount ?? 7));
+    this.cup = { name: opts.name || 'WRECK CUP', events, aiCount, laps: opts.laps || 3 };
+    this.session.startOffline({ aiCount });
+    this.session.startTournament({ aiCount, laps: opts.laps || 3, tournamentLength: events, allowedKinds: opts.allowedKinds || ['race', 'derby', 'stunt'] });
+  }
+  get inCup() { return !this.session.isOnline && (this.session.state?.playlist?.length || 0) > 1; }
   startStunt(stuntId) { this.quickRace({ kind: 'stunt', stuntId, aiCount: 0, name: 'Stunt' }); }
   async hostGame() { return this.session.host(); }
   async joinGame(code) { return this.session.join(code); }
@@ -79,20 +96,47 @@ export class Game {
   leaveSession() { this.session.leave(); }
   returnToMenu() {
     this.unloadEvent();
+    this.paused = false; this._pausedAt = null;
+    try { this.audio.setPaused(false); } catch {}
     if (this.session.state && !this.session.isOnline) this.session.state = null;
+    this.cup = null;
+    this._pendingStart = null;
     this.ui.show('main');
     this.startAttract();
   }
   setPaused(p) {
     // In multiplayer the simulation never pauses; only local input/menus do.
-    this.paused = p && !this.session.isOnline;
-    this.audio.setPaused(p);
+    const was = this.paused;
+    this.paused = !!p && !this.session.isOnline;
+    try { this.audio.setPaused(!!p); } catch {}
+    if (this.paused && !was) this._pausedAt = performance.now();
+    else if (!this.paused && was && this._pausedAt) {
+      // offline: session deadlines are wall-clock (net.time) -> push them back by the time spent paused, so a long
+      // pause never times the event out or skips the countdown
+      const ms = performance.now() - this._pausedAt; this._pausedAt = null;
+      try { this._shiftDeadlines(ms); } catch (e) { console.error('[game] pause shift failed', e); }
+    }
+  }
+  _shiftDeadlines(ms) {
+    const s = this.session.state;
+    if (!s || this.session.isOnline || !(ms > 0)) return;
+    if (s.deadline) s.deadline += ms;
+    if (s.autoStartAt) s.autoStartAt += ms;
+    const ev = s.event;
+    if (ev) {
+      if (ev.endBy) ev.endBy += ms;
+      if (ev.loadBy) ev.loadBy += ms;
+      if (ev.startAt && s.phase !== 'running') {
+        ev.startAt += ms;
+        if (this.mode && !this.mode.started && this.mode.startAt !== null && this.mode.startAt !== undefined) this.mode.startAt += ms;
+      }
+    }
   }
   quit() { quitApp(0); }
   applySettings() {
     this.audio.setVolumes({ master: settings.masterVolume, sfx: settings.sfxVolume, music: settings.musicVolume, engine: settings.engineVolume });
-    if (this.renderer.quality !== settings.quality) this.renderer.applyQuality(settings.quality);
-    ipcSend('set-fullscreen', !!settings.fullscreen);
+    try { if (this.renderer.quality !== settings.quality) this.renderer.applyQuality(settings.quality); } catch (e) { console.error('[game] quality', e); }
+    if (this._fs !== !!settings.fullscreen) { this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
   }
 
   // ---------------------------------------------------------------- event lifecycle
@@ -198,18 +242,32 @@ export class Game {
   // ---------------------------------------------------------------- loop
   fixedUpdate(dt) {
     if (this.paused || !this.mode || !this.ctx) return;
-    this.mode.fixedUpdate(dt);
-    this.ctx.physics.step(dt);
-    this.mode.postPhysics(dt);
-    this.ctx.debris.fixedUpdate(dt);
+    // each stage isolated: one broken subsystem must never freeze the menus/UI or the session
+    try { this.mode.fixedUpdate(dt); } catch (e) { this._loopErr('mode.fixedUpdate', e); }
+    try { this.ctx.physics.step(dt); } catch (e) { this._loopErr('physics.step', e); }
+    try { this.mode.postPhysics(dt); } catch (e) { this._loopErr('mode.postPhysics', e); }
+    try { this.ctx.debris.fixedUpdate(dt); } catch (e) { this._loopErr('debris.fixedUpdate', e); }
+  }
+
+  _loopErr(where, e) {
+    this._errCounts = this._errCounts || {};
+    const n = (this._errCounts[where] = (this._errCounts[where] || 0) + 1);
+    if (n <= 3 || n % 600 === 0) console.error(`[game] ${where} threw (x${n}):`, e && e.stack || e);
   }
 
   update(dt, scaledDt) {
-    this.input.update();
+    try { this.input.update(); } catch (e) { this._loopErr('input', e); }
     this.input.driveEnabled = !!this.ui.wantsGameInput;
     if (this.input.pressed('debug')) this.debug.toggleOverlay();
-    this.session.update(dt);
-    if (this.mode && this.ctx) {
+    try { this.session.update(dt); } catch (e) { this._loopErr('session.update', e); }
+    if (this.mode && this.ctx) { try { this._updateMode(dt, scaledDt); } catch (e) { this._loopErr('mode.update', e); } }
+    try { this.audio.update(dt); } catch (e) { this._loopErr('audio.update', e); }
+    try { this.ui.update(dt); } catch (e) { this._loopErr('ui.update', e); }
+    try { this.debug.update(dt); } catch (e) { this._loopErr('debug.update', e); }
+  }
+
+  _updateMode(dt, scaledDt) {
+    {
       const m = this.mode;
       m.update(scaledDt, this.loop.accumulator / (1 / 60));
       this.ctx.debris.update(scaledDt);
@@ -235,13 +293,10 @@ export class Game {
         }
       }
     }
-    this.audio.update(dt);
-    this.ui.update(dt);
-    this.debug.update(dt);
   }
 
   render(alpha, dt) {
-    this.renderer.render(dt);
-    this.debug.afterRender();
+    try { this.renderer.render(dt); } catch (e) { this._loopErr('render', e); }
+    try { this.debug.afterRender(); } catch (e) { this._loopErr('debug.afterRender', e); }
   }
 }
