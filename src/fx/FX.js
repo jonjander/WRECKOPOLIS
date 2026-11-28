@@ -46,6 +46,7 @@ const R = {
   FLASH: defineRamp([[0, '#ffffff', 5, 1, 0.55], [0.25, '#fff2c8', 3, 0.7, 1], [1, '#ffa040', 1, 0, 1.25]]),
   GLOWR: defineRamp([[0, '#fff0c0', 1.6, 0.7, 0.6], [0.3, '#ffc070', 1.0, 0.4, 1], [1, '#ff8030', 0.4, 0, 1.2]]),
   RING: defineRamp([[0, '#fff8e0', 4, 1, 0.08], [0.25, '#fff0c8', 3, 0.7, 0.55], [0.7, '#ffe0b0', 1.5, 0.25, 0.9], [1, '#ffd090', 1, 0, 1.0]]),
+  DUST_RING: defineRamp([[0, '#ffffff', 1, 0.75, 0.1], [0.35, '#ffffff', 1, 0.45, 0.65], [1, '#ffffff', 1, 0, 1.0]]),
   AIR_RING: defineRamp([[0, '#ffffff', 1.0, 0.3, 0.1], [0.5, '#fff4e0', 0.7, 0.1, 0.75], [1, '#ffffff', 0.5, 0, 1.0]]),
   DUST_BURST: defineRamp([[0, '#ffffff', 1, 0.0, 0.45], [0.08, '#ffffff', 1, 0.6, 0.75], [0.5, '#ffffff', 1, 0.32, 1.5], [1, '#ffffff', 1, 0, 2.2]]),
   SOLID: defineRamp([[0, '#ffffff', 1, 1, 1], [0.85, '#ffffff', 1, 1, 1], [1, '#ffffff', 1, 0, 0.8]]),
@@ -77,6 +78,7 @@ const P = {
   FLASH: { pool: 'b', frame: F.FLASH, life: [0.12, 0.17], size: [7, 8.5], ramp: R.FLASH, rot: false },
   GLOW: { pool: 'b', frame: F.GLOW, life: [0.25, 0.35], size: [5, 6], ramp: R.GLOWR, rot: false },
   RING: { pool: 'b', frame: F.RING, mode: 2, life: [0.55, 0.6], size: [1, 1], ramp: R.RING },
+  DUST_RING: { pool: 'a', frame: F.RING, mode: 2, life: [0.6, 0.7], size: [1, 1], ramp: R.DUST_RING },
   AIR_RING: { pool: 'b', frame: F.RING, life: [0.32, 0.36], size: [1, 1], ramp: R.AIR_RING },
   DUST_BURST: { pool: 'a', frame: F.SMOKE0, frames: 5, life: [1.4, 2.4], size: [1.5, 2.3], ramp: R.DUST_BURST, grav: 0.04, drag: 2.6, spin: 0.6, shade: 0.6 },
   CHUNK: { pool: 'a', frame: F.CHUNK0, frames: 2, life: [1.4, 2.4], size: [0.16, 0.36], ramp: R.SOLID, grav: 1, drag: 0.2, spin: 14, bounce: 0.3 },
@@ -108,7 +110,7 @@ const QUALITY = {
 };
 
 const SURF = { // linear-ish sRGB hex tints per surface
-  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#8a9050', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
+  dirt: '#b48a5c', sand: '#e8d29e', gravel: '#b0a898', grass: '#a08c62', asphalt: '#ffffff', metal: '#ffffff', water: '#ffffff',
 };
 const SURF_LIN = {}; // cached linear colors (Color.set(string) parses + allocates: keep it out of per-frame code)
 for (const k in SURF) SURF_LIN[k] = new THREE.Color(SURF[k]);
@@ -372,7 +374,7 @@ export class FX {
     for (let i = 0; i < Math.round((5 + intensity * 8) * k) + 1; i++) {
       this._emit(P.MIST, position.x + sym(1), position.y + rnd(0, 0.8), position.z + sym(1), sym(2), rnd(1, 3), sym(2), 1 + intensity, 1, position.y, 0, 0.7, 0.85, 1.0);
     }
-    this._emit(P.RING, position.x, position.y + 0.05, position.z, 0, 0, 0, 3 + intensity * 4, 1.4, -1e9, 0, 0.6, 0.8, 1.0);
+    this._emit(P.DUST_RING, position.x, position.y + 0.05, position.z, 0, 0, 0, 3 + intensity * 4, 1.4, -1e9, 0, 0.75, 0.9, 1.0);
   }
 
   glass(position, velocity = null) {
@@ -611,7 +613,7 @@ export class FX {
         if (k > 0.03) {
           const tint = SURF_LIN[surface] || SURF_LIN.dirt;
           const r = 0.15 + 0.8 * tint.r, g = 0.15 + 0.8 * tint.g, b = 0.15 + 0.8 * tint.b;
-          st.dustAcc[i] += dt * k * 26 * lod;
+          st.dustAcc[i] += dt * k * (surface === 'grass' ? 13 : 26) * lod;
           while (st.dustAcc[i] >= 1) {
             st.dustAcc[i] -= 1;
             this._emit(P.DUST, gx + sym(0.25), gy + 0.3, gz + sym(0.25),
@@ -623,7 +625,7 @@ export class FX {
             }
           }
         }
-        const rut = clamp((slip - 1.5) / 6, 0, 1) * 0.55 + (speed > 3 ? 0.12 : 0);
+        const rut = clamp((slip - 1.5) / 6, 0, 1) * 0.55 + (speed > 3 && surface !== 'grass' ? 0.1 : 0);
         if (rut > 0.05) {
           const tint = SURF_LIN[surface] || SURF_LIN.dirt;
           this.skids.mark(tr, gx, gy + 0.025, gz, rut, tint.r * 0.25, tint.g * 0.2, tint.b * 0.15);
@@ -1043,12 +1045,23 @@ export class FX {
       if (!w?.worldPos) continue;
       const surf = w.surface || 'asphalt';
       _v.copy(w.worldPos); _v.y -= wr;
+      // push the puff out from under the body so it doesn't clip through the car
+      _v2.set(_v.x - car.position.x, 0, _v.z - car.position.z);
+      const l2 = _v2.length();
+      if (l2 > 0.01) _v.addScaledVector(_v2, 0.7 / l2);
       if (surf === 'water') this.splash(_v, k);
       else this.dust(_v, k * 0.9, surf === 'asphalt' || surf === 'metal' ? '#d8d4cc' : SURF[surf] || SURF.dirt);
     }
     if (k > 0.75) {
       _v.copy(car.position); _v.y -= wr * 0.8;
       this.sparks(_v, null, k * 0.8);
+      // big landings slam a dust shock ring into the ground
+      const gy = car.position.y - wr - 0.05;
+      this._emit(P.DUST_RING, car.position.x, gy + 0.1, car.position.z, 0, 0, 0, 7 + k * 5, 1, -1e9, 0, 0.62, 0.5, 0.36);
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        this._emit(P.DUST_BURST, car.position.x + Math.cos(a) * 1.5, gy + 0.3, car.position.z + Math.sin(a) * 1.5, Math.cos(a) * 9 * k, 0.6, Math.sin(a) * 9 * k, 0.5 + k * 0.3, 0.8, gy + 0.3, 0, 0.62, 0.5, 0.36);
+      }
     }
   }
 }
