@@ -2,7 +2,7 @@
 // 3:00 limit. Wrecked (or ejected) = out -> spectate. Last car standing wins, otherwise most points:
 //   points = damage dealt x1000 + takedowns x500 + survival seconds x5 + trick score / 10
 import * as THREE from 'three';
-import { Mode } from './Mode.js';
+import { Mode, quip } from './Mode.js';
 import { buildTrack } from '../world/Track.js';
 import { getTrackDef } from '../world/tracks.js';
 import { bus } from '../core/events.js';
@@ -63,7 +63,7 @@ export class DerbyMode extends Mode {
     const left = this.aliveCount();
     console.log(`[mode] derby: ${car.name} out (${why}), ${left} left`);
     if (car === this.localCar) {
-      this.flash(why === 'ejected' ? 'EJECTED!' : 'WRECKED!', `You're out! ${left} still smashing`, 'warn', 2600);
+      this.flash(why === 'ejected' ? 'EJECTED!' : 'WRECKED!', `You're out! ${left} still smashing. ${quip(why === 'ejected' ? 'ejected' : 'wrecked')}`, 'warn', 2600);
       this.setMessage('OUT! Spectating...', 9999);
       try { this.ctx.audio.play('crowd_groan', { volume: 0.7 }); } catch {}
       setTimeout(() => { if (!this._disposed) this._spectate(); }, 2500);
@@ -104,6 +104,7 @@ export class DerbyMode extends Mode {
       this.endAt = this.elapsed + 3;
       const winner = this.ranking()[0];
       if (left <= 1 && winner) {
+        this.slowmo(0.35, 1.6);
         this.flash(winner === this.localCar ? 'LAST CAR STANDING!' : `${winner.name.toUpperCase()} WINS!`, 'Demolition complete', 'good', 3000);
         if (winner === this.localCar) try { this.ctx.audio.play('crowd_cheer'); } catch {}
       } else this.flash('TIME!', winner ? `${winner.name} takes it on points` : '', 'big', 3000);

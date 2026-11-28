@@ -41,6 +41,14 @@ const EJECT_RESPAWN_DELAY = 3.6;
 
 function upY(q) { return 1 - 2 * (q.x * q.x + q.z * q.z); }
 
+// a little humor for the crash screens (picked with Math.random: cosmetic only)
+export const QUIPS = {
+  wrecked: ['Insurance premiums: UP', 'That one is going to leave a mark', 'Have you tried the brake pedal?', 'Scrap value: $12.50', 'Dad is NOT going to be happy',
+    'Bodywork by Picasso', 'Some assembly required', "It's not a bug, it's a crumple zone"],
+  ejected: ['Through the windshield!', 'Seatbelts are for quitters', 'Frequent flyer miles earned', 'Look ma, no car!', 'Unscheduled exit', 'Air bag? What air bag?'],
+};
+export const quip = (k) => { const a = QUIPS[k] || ['']; return a[Math.floor(Math.random() * a.length)]; };
+
 export class Mode {
   constructor(def, ctx) {
     this.def = def; this.ctx = ctx;
@@ -326,7 +334,7 @@ export class Mode {
     cs.wrecks++;
     if (car.isLocal) cs.wreckRespawnAt = this.time + WRECK_RESPAWN_DELAY;
     if (car === this.localCar && !this.isAttract) {
-      this.flash('WRECKED!', 'Fresh car incoming...', 'warn', 2400);
+      this.flash('WRECKED!', quip('wrecked'), 'warn', 2400);
       this.setMessage('WRECKED!', WRECK_RESPAWN_DELAY);
       try { this.ctx.audio.play('crowd_groan', { volume: 0.6 }); } catch {}
     }
@@ -343,7 +351,7 @@ export class Mode {
     const cs = this._cs(car);
     if (car.isLocal) { cs.ejectRespawnAt = Math.max(cs.wreckRespawnAt, this.time + EJECT_RESPAWN_DELAY); cs.wreckRespawnAt = 0; }
     if (car === this.localCar && !this.isAttract) {
-      this.flash('EJECTED!', 'Through the windshield!', 'warn', 2200);
+      this.flash('EJECTED!', quip('ejected'), 'warn', 2200);
       if (ragdoll) this._followRagdoll(ragdoll);
     }
   }
@@ -360,6 +368,21 @@ export class Mode {
     // don't rely on the rig exposing its current override: if we installed one, we remove it
     if (this._followOverride && this.ctx.cameraRig) this.ctx.cameraRig.setOverride(null);
     this._followOverride = null;
+  }
+
+  /** Cinematic slow motion for `realSeconds` (always restored in update/dispose). */
+  slowmo(scale, realSeconds) {
+    const loop = this.ctx.game?.loop; if (!loop) return;
+    loop.timeScale = scale;
+    try { this.ctx.audio.setSlowmo?.(1 - scale); } catch {}
+    this._slowmoUntil = performance.now() + realSeconds * 1000;
+  }
+  _updateSlowmo() {
+    if (this._slowmoUntil && performance.now() > this._slowmoUntil) {
+      this._slowmoUntil = 0;
+      if (this.ctx.game?.loop) this.ctx.game.loop.timeScale = 1;
+      try { this.ctx.audio.setSlowmo?.(0); } catch {}
+    }
   }
 
   // ------------------------------------------------------------------ messages
@@ -454,6 +477,7 @@ export class Mode {
       }
     }
     try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
+    this._updateSlowmo();
     this._debugHooks(dt);
   }
 
