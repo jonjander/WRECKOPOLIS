@@ -14,6 +14,7 @@
 //   'car:wrecked', 'audio:track', 'camera:mode'
 // Files: styles.js (CSS), menu.js (Menu component + DOM helpers), screens.js (menu screens), hud.js (HUD),
 //   garagePreview.js (3D turntable), fakeData.js (screenshot data), devscene.js (--dev=ui rich HUD test), data.js (copy/format)
+//   nametags.js (floating name tags over other humans / stunt ghosts), playerColors.js (distinct default paints; FIX-GHOSTS.md)
 import { bus, Subscriptions } from '../core/events.js';
 import { injectStyles } from './styles.js';
 import { h } from './menu.js';
