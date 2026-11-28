@@ -83,6 +83,16 @@ export async function run(ctx, args) {
     physics.register(c, { kind: 'static', ref: null, material: 'metal' });
     entries.push({ spec, model, x, body: b, bounce: 0, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() } });
   });
+  // --many=N : extra parked cars behind the row (perf test: 20 cars on screen)
+  const many = args.many ? parseInt(args.many, 10) : 0;
+  for (let i = 0; i < many; i++) {
+    const spec = CAR_SPECS[i % n];
+    const model = createCarModel(spec, { color: CAR_COLORS[(i * 5 + 2) % CAR_COLORS.length], number: 10 + i });
+    model.root.position.set(((i % 6) - 2.5) * 3.6, spec.dims.wheelRadius, 7 + Math.floor(i / 6) * 6.5);
+    model.root.rotation.y = Math.PI;
+    scene.add(model.root);
+    entries.push({ spec, model, x: model.root.position.x, body: null, bounce: i, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() }, extra: true });
+  }
   const focus = entries.find((e) => e.spec.id === focusId) || entries[Math.floor(n / 2)];
   if (args.dumpTex) {
     try { const img = focus.model.paintMap.image; const url = img.toDataURL('image/png'); nodeRequire('fs').writeFileSync('scratch/livery_' + focus.spec.id + '.png', Buffer.from(url.split(',')[1], 'base64')); } catch (e) { console.error('dumpTex failed', e); }
@@ -122,6 +132,7 @@ export async function run(ctx, args) {
   const tmpQ = new THREE.Quaternion();
   const doEvent = () => {
     const e = entries[step % n];
+    if (!e || e.extra) { step++; return; }
     const m = e.model, d = e.spec.dims;
     const kind = step % 4;
     step++;
@@ -181,7 +192,7 @@ export async function run(ctx, args) {
       ctx.cameraRig?.setOverride?.(null);
       camera.fov = fov0; camera.updateProjectionMatrix();
       for (const r of ragdolls) r.rd.dispose();
-      for (const e of entries) { e.model.dispose(); physics.removeBody(e.body); }
+      for (const e of entries) { e.model.dispose(); if (e.body) physics.removeBody(e.body); }
       physics.removeBody(gb);
       if (scene.environment === envTex) scene.environment = null;
       envTex?.dispose();

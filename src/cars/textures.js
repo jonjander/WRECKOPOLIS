@@ -108,7 +108,8 @@ function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
   const rnd = seededRand(sponsorSeed + '|' + color);
   const dark = lum(color) < 0.35;
   const contrast = accent || (dark ? '#e4e2da' : (lum(color) > 0.7 ? '#1a1a1a' : '#ebe9e2'));
-  g.fillStyle = color; g.fillRect(0, 0, ATLAS.W, ATLAS.H);
+  // very bright paints are toned down a touch so they don't bloom into a glow in full sun
+  g.fillStyle = lum(color) > 0.68 ? shade(color, 0.84) : color; g.fillRect(0, 0, ATLAS.W, ATLAS.H);
 
   // frames: side L/R: x = reading dir (m), y = down (m) ; origin at given (z, y)
   const side = (s, z, y) => {
