@@ -464,6 +464,7 @@ export class Car {
 
     // ---------------- tires ----------------
     const nitroOn = this.nitroActive;
+    const tcs = speedAbs > 12 && this.gear > 0 && Math.abs(steerIn) < 0.35 && !hand && Math.abs(beta) < 0.15;
     const brakeForce = m * T.brakeAccel * brakeIn;
     const tqBrakeF = brakeForce * T.brakeFront * 0.5 * R, tqBrakeR = brakeForce * (1 - T.brakeFront) * 0.5 * R;
     const tqHand = hand ? m * g * 0.5 * R * 1.6 : 0;
@@ -525,6 +526,12 @@ export class Car {
           const minOm = (vLong / R) * 0.86;
           if (vLong > 0 ? om < minOm : om > minOm) om = minOm;
         }
+      }
+      // straight-line traction control at speed: no smoky wheelspin cruising down a straight at 90 km/h (burnouts on launch
+      // and powerslides with steering/handbrake are untouched)
+      if (tcs && wh.driven && vLong > 0) {
+        const maxOm = (vLong + Math.max(1.5, vLong * 0.07)) / R;
+        if (om > maxOm) om = maxOm;
       }
       om = clamp(om, -250, 250);
       wh.omega = om;
