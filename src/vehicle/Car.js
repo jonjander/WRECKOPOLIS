@@ -453,7 +453,7 @@ export class Car {
       if (nitroOn) { if (wh.front) { Fz *= 0.85; latMul *= 0.9; } else latMul *= 0.72; }
       if (hand && rear) latMul *= 0.85;
       // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides)
-      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1);
+      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
       // lift-off oversteer on FWD: off throttle while turning lightens the rear
       if (rear && T.drive === 'FWD') latMul *= 1 - 0.15 * (1 - driveIn) * Math.abs(steerIn) * clamp((speedAbs - 10) / 15, 0, 1);
       // ---- wheel spin (implicit in the grip regime, explicit when sliding) ----
@@ -538,11 +538,13 @@ export class Car {
       const yawRate = w.dot(up);
       let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1);
       const ba = Math.abs(beta);
-      if (!hand && ba > 0.42 && yawRate * beta > 0) damp += (ba - 0.42) * 7;
+      if (!hand && ba > 0.3 && yawRate * beta > 0) damp += (ba - 0.3) * 14;
       tq.addScaledVector(up, -I.y * damp * yawRate * dt);
       // rotation assist: steering at speed adds a yaw torque so the car rotates into slides (FlatOut-style)
       if (speedAbs > 5 && this.gear > 0) {
-        const rot = T.rotAssist * steerIn * clamp((speedAbs - 5) / 15, 0, 1) * (hand ? 1.8 : 1) * (0.6 + 0.4 * driveIn);
+        // fades out as the slide grows (and reverses into a catch when the car is already rotating past ~30°)
+        const fade = hand ? 1 : clamp(1 - Math.abs(beta) / 0.45, -0.3, 1);
+        const rot = T.rotAssist * steerIn * clamp((speedAbs - 5) / 15, 0, 1) * (hand ? 1.8 : 1) * (0.6 + 0.4 * driveIn) * fade;
         tq.addScaledVector(up, -I.y * rot * dt);
       }
       // roll & pitch rate damping (keeps curbs and landings from flicking the car)
@@ -862,6 +864,7 @@ export class Car {
       this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18));
       // signature move: brutal frontal stop -> driver through the windshield
       const fwdPre = pre.dot(this.forward);
+      if (Car.debug && dmg > 0.03) console.log(`[veh] hit ${this.name} dv=${dvMag.toFixed(1)} zone=${zone} fwdPre=${fwdPre.toFixed(1)} dmg=${dmg.toFixed(3)} kind=${kind}`);
       if (!this.driverEjected && this.ctx.allowEjection !== false && zone === 'front' && dvMag > 17 && fwdPre > 19.4) this.ejectDriver();
     } else if (dvMag > 2.5) {
       try { this.model.applyDeformation?.(lp, dvLocal, Math.min(0.3, dvMag / 30)); } catch {}
@@ -1153,7 +1156,9 @@ export class Car {
     if (launchVelocity) vel.set(launchVelocity.x || 0, launchVelocity.y || 0, launchVelocity.z || 0);
     else {
       const pre = this._preImpactVel.lengthSq() > this.velocity.lengthSq() ? this._preImpactVel : this.velocity;
-      vel.copy(pre).multiplyScalar(0.9).addScaledVector(_worldUp, 4 + Math.random() * 2);
+      // big upward component so the driver arcs over whatever stopped the car (walls, other cars)
+      const sp = pre.length();
+      vel.copy(pre).multiplyScalar(0.82).addScaledVector(_worldUp, 5 + sp * 0.24 + Math.random() * 2);
     }
     let rd = null;
     try {
@@ -1253,7 +1258,11 @@ export class Car {
         bus.emit('car:explode', { car: this, position: pos, remote: true });
         bus.emit('explosion', { position: pos.clone(), radius: EXPLOSION_RADIUS, force: EXPLOSION_FORCE, source: this, remote: true });
       }
-      if (s.de && !this.driverEjected) this.ejectDriver(_v3.set(sv[0], sv[1], sv[2]).multiplyScalar(0.9).addScaledVector(_worldUp, 4));
+      if (s.de && !this.driverEjected) {
+        let best = this._velHist[0];
+        for (const h of this._velHist) if (h.lengthSq() > best.lengthSq()) best = h;
+        this.ejectDriver(_v3.copy(best).multiplyScalar(0.82).addScaledVector(_worldUp, 5 + best.length() * 0.24));
+      }
       else if (!s.de && this.driverEjected) this.restoreDriver();
     }
     // visuals: wheels follow the ground, spin from ground speed
@@ -1261,6 +1270,7 @@ export class Car {
     this.velocity.set(lv.x, lv.y, lv.z);
     this.speed = this.velocity.dot(this._fwd); this.speedKmh = Math.abs(this.speed) * 3.6;
     this.forward.copy(this._fwd);
+    this._velHist[this._velHistI].copy(this.velocity); this._velHistI = (this._velHistI + 1) % this._velHist.length;
     const n = this._castWheels(false);
     this.airborne = n === 0;
     this.airTime = this.airborne ? this.airTime + dt : 0;

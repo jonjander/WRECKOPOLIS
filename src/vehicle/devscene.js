@@ -2,7 +2,9 @@
 //   node_modules\electron\dist\electron.exe . --dev=vehicle [--car=vandal] [--autodrive] [--stats] [--shots=4,7,12 --shotPrefix=scratch/veh] --exitAfter=20 --timeout=60
 // A bright handling test ground: asphalt pad with painted oval + grid, slalom cones, jump ramps, a concrete wall, crate stacks and
 // parked target cars. Keyboard drives the car (W/S/A/D, Space handbrake, Shift nitro, R respawn, X explosion next to the car).
-// --autodrive runs a scripted autopilot lap (launch -> nitro -> ramp jump -> handbrake drift -> slalom -> wall crash -> explosion).
+// --autodrive runs scripted autopilot routes (--route=N picks the first): 0 ramp jump + drift, 1 slalom + drift + wall, 2 straight
+// nitro wall crash (ejection), 3 T-bone a parked van, 4 skidpad (full lock at speed). Each ends with an explosion + respawn.
+// --netghost adds a REMOTE proxy of your car fed by getNetState() 120 ms late (tests net smoothing + remote parts/ejection).
 // --stats logs vehicle telemetry every 0.5 s.  --dev-car-all spawns one of every car in a row (handling comparison).
 import * as THREE from 'three';
 import { createEnvironment } from '../world/environment.js';
@@ -166,14 +168,24 @@ export async function run(ctx, args) {
   parkedDefs.forEach((p, i) => {
     const c = new Car({ ctx, spec: getSpec(p.id), id: 'parked' + i, name: p.id, color: CAR_COLORS[(i + 1) % CAR_COLORS.length], position: new THREE.Vector3(p.x, 0.8, p.z), quaternion: yawQ(p.yaw), isLocal: true });
     c.controls.handbrake = true;
+    c._home = { pos: new THREE.Vector3(p.x, 0.8, p.z), quat: yawQ(p.yaw) };
     cars.set(c.id, c); parked.push(c);
   });
+  // --netghost: a REMOTE proxy of the local car fed with its own getNetState() snapshots, 25 Hz, ~120 ms late, offset 6 m
+  // to the side — exercises getNetState/applyNetTarget smoothing, remote part detachment and ejection visuals.
+  let ghost = null;
+  const ghostBuf = [];
+  if (args.netghost) {
+    ghost = new Car({ ctx, spec: local.spec, id: 'ghost', name: 'ghost', color: '#3fd1ff', position: startPos.clone().add(new THREE.Vector3(6, 0, 0)), quaternion: startQ, isLocal: false });
+    cars.set(ghost.id, ghost);
+  }
   for (const c of cars.values()) { try { ctx.audio.attachCar?.(c); } catch {} try { ctx.fx.attachCar?.(c); } catch {} }
   ctx.cameraRig.setTarget(local);
 
   // ---------------------------------------------------------------- telemetry + event log
   const subs = [];
   const log = (...a) => console.log('[veh]', ...a);
+  Car.debug = !!args.stats;
   if (args.stats) {
     subs.push(bus.on('car:impact', (e) => { if (e.car === local && !e.scrape) log(`impact ${e.otherKind}/${e.material} relSpeed=${e.relSpeed.toFixed(1)} imp=${e.impulse.toFixed(0)}`); }));
     subs.push(bus.on('car:damage', (e) => { if (e.amount > 0.01) log(`damage ${e.car.name} ${e.zone} -${(e.amount * 100).toFixed(1)}% -> ${(e.health * 100).toFixed(0)}%`); }));
@@ -193,20 +205,38 @@ export async function run(ctx, args) {
   };
 
   // ---------------------------------------------------------------- autopilot
-  const WP = [
-    { x: 0, z: -75, v: 30, nitro: true },
-    { x: 0, z: 0, v: 36, nitro: true },
-    { x: 0, z: 45, v: 32 },
-    { x: 30, z: 95, v: 24, hb: 0.5 },
-    { x: 75, z: 70, v: 24 },
-    { x: 60, z: -20, v: 26 },
-    { x: 40, z: -150, v: 24 },
-    { x: -10, z: -170, v: 16 },
-    { x: -40, z: -100, v: 28 },
-    { x: -30, z: 60, v: 34, nitro: true },
-    { x: -30, z: 200, v: 40, crash: true },
+  // route A: launch + nitro -> ramp jump -> handbrake drift -> T-bone the parked van
+  // route B: slalom through the cones -> drift -> full-nitro run into the concrete wall (driver ejection)
+  const ROUTES = [
+    { start: new THREE.Vector3(0, 0.8, -150), yaw: 0, wp: [
+      { x: 0, z: -75, v: 30, nitro: true },
+      { x: 0, z: 0, v: 36, nitro: true },
+      { x: 0, z: 45, v: 32 },
+      { x: 30, z: 95, v: 24, hb: 0.5 },
+      { x: 14, z: 128, v: 26 },
+      { x: 12, z: 166, v: 30, crash: true },
+    ] },
+    { start: new THREE.Vector3(40, 0.8, -175), yaw: 0, wp: [
+      { x: 42, z: -140, v: 18 }, { x: 38, z: -124, v: 18 }, { x: 42, z: -108, v: 18 }, { x: 38, z: -92, v: 18 }, { x: 42, z: -76, v: 20 },
+      { x: 20, z: -20, v: 26, hb: 0.45 },
+      { x: -30, z: 20, v: 30, hb: 0.45 },
+      { x: -30, z: 60, v: 40, nitro: true },
+      { x: -30, z: 200, v: 45, nitro: true, crash: true },
+    ] },
+    // route 2: straight nitro run into the concrete wall (ejection / heavy damage test)
+    { start: new THREE.Vector3(-30, 0.8, -160), yaw: 0, wp: [{ x: -30, z: 220, v: 60, nitro: true, crash: true }] },
+    // route 3: T-bone the parked van at ~110 km/h (car-vs-car mass-ratio damage test)
+    { start: new THREE.Vector3(12, 0.8, 10), yaw: 0, wp: [{ x: 12, z: 160, v: 34, nitro: true, crash: true }] },
+    // route 4: skidpad script — keyboard-style full lock at speed, then flick the other way (spin-out resistance test)
+    { start: new THREE.Vector3(-150, 0.8, -200), yaw: 0, script: [
+      { t: 6, steer: 0, thr: 1 }, { t: 9.5, steer: 1, thr: 1 }, { t: 11.5, steer: -1, thr: 1 }, { t: 13, steer: 0, thr: 1 },
+      { t: 15, steer: 1, thr: 1, hb: true }, { t: 15.6, steer: 1, thr: 1 }, { t: 18, steer: 0, thr: 0.5 }, { t: 99, steer: 0, thr: 0, brk: 1 },
+    ] },
   ];
+  let route = args.route ? (parseInt(args.route, 10) || 0) % ROUTES.length : 0;
+  let WP = ROUTES[route].wp;
   const auto = { on: !!args.autodrive, i: 0, t: 0, phase: 'drive', wait: 0, boomT: 0 };
+  if (auto.on) local.reset(ROUTES[route].start, yawQ(ROUTES[route].yaw), { repair: true });
   const _to = new THREE.Vector3();
   const autopilot = (dt) => {
     const c = local.controls, car = local;
@@ -215,7 +245,19 @@ export async function run(ctx, args) {
       c.throttle = 0; c.brake = 1; c.steer = 0; c.nitro = false; c.handbrake = false;
       auto.wait += dt;
       if (auto.wait > 1.2 && !auto.boomed) { auto.boomed = true; boom(car.position.clone().addScaledVector(car.forward, -2).add(new THREE.Vector3(3, 0, 0))); }
-      if (auto.wait > 5) { car.reset(startPos, startQ, { repair: true }); auto.i = 0; auto.phase = 'drive'; auto.wait = 0; auto.boomed = false; }
+      if (auto.wait > 5) {
+        route = (route + 1) % ROUTES.length; WP = ROUTES[route].wp;
+        car.reset(ROUTES[route].start, yawQ(ROUTES[route].yaw), { repair: true });
+        for (const p of parked) if (p.wrecked || p.health < 0.5) p.reset(p._home.pos, p._home.quat, { repair: true });
+        auto.i = 0; auto.phase = 'drive'; auto.wait = 0; auto.boomed = false; auto.t = 0;
+      }
+      return;
+    }
+    const sc = ROUTES[route].script;
+    if (sc) {
+      const s = sc.find((x) => auto.t < x.t) || sc[sc.length - 1];
+      c.steer = s.steer; c.throttle = s.thr; c.brake = s.brk || 0; c.handbrake = !!s.hb; c.nitro = false;
+      if (auto.t > 22) { auto.phase = 'crashed'; auto.wait = 0; }
       return;
     }
     const wp = WP[auto.i];
@@ -231,13 +273,13 @@ export async function run(ctx, args) {
     c.brake = v > vt + 6 ? 0.8 : 0;
     c.nitro = !!wp.nitro && dot > 0.95;
     c.handbrake = !!wp.hb && Math.abs(cross) > (wp.hb || 0.5) && v > 12;
-    if (dist < (wp.crash ? 4 : 12)) { auto.i++; }
-    if (wp.crash && (car.speed < 3 && auto.t > 2 && dist < 40 || car.wrecked)) { auto.phase = 'crashed'; auto.wait = 0; }
+    if (!wp.crash && dist < 12) auto.i++;
+    if (wp.crash) { if (dist < 70) auto.crashT = (auto.crashT || 0) + dt; if ((car.speed < 3 && auto.crashT > 1.5) || car.wrecked || auto.crashT > 9) { auto.phase = 'crashed'; auto.wait = 0; auto.crashT = 0; } }
     if (auto.i >= WP.length) { auto.phase = 'crashed'; auto.wait = 0; }
-    if (car.needsRespawn) { car.reset(startPos, startQ, { repair: true }); auto.i = 0; }
+    if (car.needsRespawn) { car.reset(ROUTES[route].start, yawQ(ROUTES[route].yaw), { repair: true }); auto.i = 0; auto.t = 0; }
   };
 
-  let statT = 0, keyX = false;
+  let statT = 0, keyX = false, netT = 0, simT = 0;
   return {
     def: { kind: 'dev' }, cars, ais: new Map(), localCar: local, localFinished: false, track: null,
     fixedUpdate(dt) {
@@ -253,6 +295,13 @@ export async function run(ctx, args) {
         if (ctx.input.keys?.has?.('KeyE') && !local.driverEjected) local.ejectDriver(local.velocity.clone().addScaledVector(local.forward, 6).add(new THREE.Vector3(0, 8, 0)));
       }
       for (const p of parked) { p.controls.handbrake = true; p.controls.brake = 0; if (p.needsRespawn && !p.wrecked) p.reset(p.position.clone().setY(1.5), yawQ(0)); }
+      if (ghost) {
+        netT += dt;
+        if (netT >= 0.04) { netT = 0; const s = JSON.parse(JSON.stringify(local.getNetState())); s.p[0] += 6; ghostBuf.push({ at: simT, s }); }
+        simT += dt;
+        while (ghostBuf.length > 1 && ghostBuf[1].at <= simT - 0.12) ghostBuf.shift();
+        if (ghostBuf.length) ghost.applyNetTarget(ghostBuf[0].s);
+      }
       for (const car of cars.values()) car.fixedUpdate(dt);
     },
     postPhysics(dt) { for (const car of cars.values()) car.postPhysics(dt); },
