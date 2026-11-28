@@ -335,7 +335,7 @@ function createDarts(mode) {
         st.stuck = true; st.stickT = 0;
         mode.flashSmall('THUNK!');
         try { mode.ctx.audio.play('thump', { position: R.touchdown, volume: 1 }); mode.ctx.audio.play('wood', { position: R.touchdown, volume: 0.8 }); } catch {}
-        mode.ctx.fx?.dust?.(R.touchdown.clone(), 1.4, '#f4e6c4');
+        mode.ctx.fx?.dust?.(R.touchdown.clone(), 0.5, '#f4e6c4');
       }
       st.stickT += dt;
       if (st.stickT < 1.2) for (const b of mode.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x * 0.55, y: Math.min(v.y, 0.5) * 0.55, z: v.z * 0.55 }, true); } catch {} }
@@ -352,7 +352,7 @@ function createDarts(mode) {
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
-    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.6 }; },
+    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 6, y: 0.3 }; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
   };

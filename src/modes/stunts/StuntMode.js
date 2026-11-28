@@ -186,7 +186,8 @@ export class StuntMode extends Mode {
     this._setSlowmo(AIM_SLOWMO);
     if (reason === 'time') this.flash('TIME!', 'Launching anyway!', 'warn', 1000);
     else if (reason === 'lip') this.flash('AUTO-EJECT!', 'Press E earlier for PERFECT TIMING', 'small', 1200);
-    else this.flash(this._ejectLipD < PERFECT_EJECT ? 'PERFECT! AIM!' : 'AIM!', 'UP / DOWN = angle   EJECT = launch', 'small', 1400);
+    else if (this._ejectLipD < PERFECT_EJECT && this._ejectLipD > -3) this.flash('PERFECT TIMING!', '+SPEED   UP / DOWN = angle   EJECT = launch', 'good', 1400);
+    else this.flash('AIM!', 'UP / DOWN = angle   EJECT = launch', 'small', 1400);
     const car = this.localCar;
     this._aimCam = makeChaseCam(() => car.position, () => car.velocity, { dist: 9, height: 4.5, side: 3.5, lerp: 6, fov: 60, startFrom: this.ctx.camera.position.clone() });
     this.ctx.cameraRig.setOverride(this._aimCam);
@@ -209,7 +210,7 @@ export class StuntMode extends Mode {
       let tgt = null; try { tgt = this.event.aimTarget?.() || null; } catch {}
       if (tgt) {
         const f = this.frameOf(car.position);
-        const ang = this._solveAngle(f.s + 0.6, car.position.y + 2.1, speed, tgt.s, tgt.y);
+        const ang = this._solveAngle(f.s + (this._lOffS ?? 0.6), car.position.y + (this._lOffY ?? 1.3), speed, tgt.s, tgt.y);
         const sloppy = Math.random() < 0.3 ? 5 : 2.5;
         if (ang !== null) this.aimAngle = THREE.MathUtils.clamp(ang + (Math.random() - 0.5) * sloppy, this.stunt.aim.min, this.stunt.aim.max);
       }
@@ -243,6 +244,7 @@ export class StuntMode extends Mode {
     this._setSlowmo(1);
     const R = this.R;
     this._readRag(R.pos, R.vel);
+    { const oy = R.pos.y - car.position.y, os = this.frameOf(R.pos).s - this.frameOf(car.position).s; if (Math.abs(oy) < 4 && Math.abs(os) < 4) { this._lOffY = oy; this._lOffS = os; } }
     { const lf = this.frameOf(R.pos); console.log(`[mode] stunt: launch at s=${lf.s.toFixed(1)} y=${R.pos.y.toFixed(1)} vel=${R.vel.x.toFixed(1)},${R.vel.y.toFixed(1)},${R.vel.z.toFixed(1)}`); }
     R.prev.copy(R.pos); R.t = 0; R.touchdown = null; R.touchdownT = 0; R.restT = 0;
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
@@ -478,10 +480,11 @@ export class StuntMode extends Mode {
       const color = res.great ? '#ffd21a' : res.score > 0 ? '#ffffff' : '#ff5a4a';
       const lines = [String(res.text).toUpperCase()];
       if (title) lines.push(title); else if (pb) lines.push('NEW PERSONAL BEST!');
-      const lb = makeLabelSprite(lines, { color, scale: 9, width: 720, height: lines.length > 1 ? 220 : 140, bg: res.great ? 'rgba(200,20,60,0.88)' : 'rgba(16,16,48,0.85)' });
+      const lb = makeLabelSprite(lines, { color, scale: 7.5, width: 720, height: lines.length > 1 ? 220 : 140, bg: res.great ? 'rgba(200,20,60,0.88)' : 'rgba(16,16,48,0.85)' });
       const gy = this.stadium.groundY ?? 0;
       const p = this.R.pos;
-      lb.sprite.position.set(p.x, Math.max(gy, p.y) + 6, p.z);
+      lb.sprite.position.set(p.x, Math.max(gy, p.y) + 3.2, p.z);
+      lb.material.depthTest = false;
       lb.base = lb.sprite.scale.clone();
       lb.sprite.scale.set(0.01, 0.01, 1);
       lb.t = 0;
@@ -496,7 +499,7 @@ export class StuntMode extends Mode {
       const t = lb.t;
       const k = t < 0.18 ? t / 0.18 * 1.25 : t < 0.32 ? 1.25 - (t - 0.18) / 0.14 * 0.25 : 1 + Math.sin(t * 4) * 0.03;
       lb.sprite.scale.set(lb.base.x * k, lb.base.y * k, 1);
-      lb.sprite.position.y += dt * 0.6;
+      lb.sprite.position.y += dt * 0.35;
       // follow the ragdoll a little while it's still sliding
       if (this.ragdoll && t < 1.5) { lb.sprite.position.x += (this.R.pos.x - lb.sprite.position.x) * Math.min(1, dt * 3); lb.sprite.position.z += (this.R.pos.z - lb.sprite.position.z) * Math.min(1, dt * 3); }
     }
@@ -743,7 +746,7 @@ export class StuntMode extends Mode {
     const a = THREE.MathUtils.degToRad(this.aimAngle);
     const vx = _v.x * Math.cos(a) * speed, vz = _v.z * Math.cos(a) * speed, vy = Math.sin(a) * speed;
     const g = -(this.ctx.physics.gravityY || -12.26);
-    const x0 = car.position.x + car.forward.x * 0.6, y0 = car.position.y + 2.1, z0 = car.position.z + car.forward.z * 0.6;
+    const so = this._lOffS ?? 0.6, x0 = car.position.x + _v.x * so, y0 = car.position.y + (this._lOffY ?? 1.3), z0 = car.position.z + _v.z * so;
     const gy = this.stadium.groundY ?? 0;
     const tLand = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * g * (y0 - gy)))) / g;
     const T = tLand * 0.45;
