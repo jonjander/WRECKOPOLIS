@@ -578,7 +578,7 @@ export class AIDriver {
     const rl = this.rl, car = this.car, n = rl.n, time = this.time;
     this._follow = Infinity; this._sidePush = 0;
     if (this._passUntil < time) { this._passSide = 0; this.laneTarget = 0; }
-    if (this._ramCar && (this._ramUntil < time)) { this._ramCar = null; this._ramCooldown = (3 + 7 * (1 - this.aggression)) * (0.7 + this.rng.next() * 0.6); }
+    if (this._ramCar && (this._ramUntil < time)) { this._ramCar = null; this._ramCooldown = (4 + 8 * (1 - this.aggression)) * (0.7 + this.rng.next() * 0.6); }
     this._ramCooldown -= dtScan;
     if (!cars) return;
     const stamp = car.ctx?.physics?.time ?? this._steps;
@@ -605,7 +605,7 @@ export class AIDriver {
         if (!autopilot && !this._ramCar && this._ramCooldown <= 0 && elapsed > 10) {
           const edge = this._limAt(e.i) + 1.2 - sgn(dLat) * e.lat;
           const grudge = this._grudgeCar === o && this._grudgeUntil > time ? 3 * this.personality.grudge : 0;
-          const rate = this.aggression > 0.45 ? this.aggression * this.aggression * (edge < 3 ? 0.45 : 0.12) * (1 + grudge) : 0; // rams per second alongside
+          const rate = this.aggression > 0.45 ? this.aggression * this.aggression * (edge < 3 ? 0.3 : 0.08) * (1 + grudge) : 0; // rams per second alongside
           if (this.rng.next() < rate * dtScan) this._startRam(o);
         }
         continue;
