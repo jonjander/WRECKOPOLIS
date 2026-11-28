@@ -939,7 +939,7 @@ export class OptionsScreen extends Screen {
       { label: 'QUALITY', type: 'select', options: [{ value: 'low', label: 'LOW' }, { value: 'medium', label: 'MEDIUM' }, { value: 'high', label: 'HIGH' }], get: () => settings.quality, set: (v) => { settings.quality = v; apply(); } },
       tog('FULLSCREEN', 'fullscreen'),
       { label: 'CAMERA', type: 'select', options: camNames.map((n, i) => ({ value: i, label: n })), get: () => settings.cameraMode | 0, set: (v) => { settings.cameraMode = v; } },
-      tog('GORE', 'gore', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
+      tog('BLOOD MODE', 'bloodMode', () => {}), tog('GORE', 'gore', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
       { label: 'BACK', cls: 'small', action: () => this.back() },
     ], { onBack: () => this.back() });
     col.appendChild(this.menu.el); this.el.appendChild(col);
