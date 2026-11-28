@@ -15,11 +15,13 @@
 * **Self-tuning (no stub constants)**: lateral grip `aLat` (prior from the spec's static stability factor `track / 2h_cg`, then measured from the true lateral acceleration at the limit: understeer, big slip angle, body roll / two wheels lifted), braking decel `aBrake` (measured under full braking), steering gain (curvature per unit steer, 28 speed bins, measured from yaw rate), per-corner speed factors (12 m segments: running wide / wall hit / body roll in a corner -> slower next lap; clean corner -> +3.5 %), global `gripScale`.
 * **Steering**: pure pursuit (speed-scaled look-ahead, reference heading blended with velocity direction for slides) -> desired curvature, **capped to what the measured grip can deliver** (rejoin the line gradually instead of snapping into a roll) -> steer via learned gain + yaw-rate damping (counter-steers slides, no oscillation at speed) -> skill-dependent steering rate limit. Anti-roll reflex unwinds the wheel when the body starts tipping.
 * **Handbrake** pulses for hairpins (R < 22 m, big heading error; skilled/aggressive drivers only). **Nitro** on straights when the next ~2 s are clear (no corner needs braking), held in bursts, comeback-biased; never in the air.
-* **Airborne**: wheel centred, no brake/handbrake/nitro, no learning while in the air.
+* **Airborne**: wheel centred, no brake/handbrake/nitro, no learning while in the air. Straight crests/jumps are taken flat out; a crest *inside a corner* lowers that corner's speed (vertical curvature reduces grip).
+* **Anti-roll reflex**: body leaning hard / rolling fast / two wheels lifted -> unwind the wheel proportionally to the severity, lift, cancel nitro/handbrake; the event also lowers the learned grip and that corner's speed.
 * **Mistakes** (skill/personality): late braking into a corner, wide lines, low-skill steering wobble.
 
 ### Traffic
 * Shared per-step track-space state of every car (projection computed once per car per physics step for all AIs).
+* **Slipstream seeking**: on straights an AI tucks into the wake of a fast car ahead; once it starts closing, the pass logic pulls it out (slingshot). The drag reduction itself is VEHICLE's job.
 * Follow / overtake by lateral lane offset (prefers the inside of the next corner; checks the passing lane for other cars), side-by-side separation, bump-drafting for aggressive drivers.
 * **Aggressive nudges**: when alongside a rival that is near a road edge, aggressive personalities steer *into* them (rate-limited, cooldown); grudges against cars that hit you (`car:impact`) raise the chance. Wreckers/Hotheads T-bone spun cars lying across the road.
 * **Start**: each car holds its grid lane and blends into the racing line over ~9 s; no rams in the first 10 s; following logic prevents rear-end chains.
@@ -55,8 +57,9 @@ node_modules\electron\dist\electron.exe . --quick=race --ai=19 --autodrive --spe
 #   --aiLog            verbose events (stuck / reset reason / ram)
 #   --aiTrace=<instance#|car name|spec id|personality> [--aiTraceEvery=steps]   per-step controller trace of one AI
 # AI test bench (no countdown, pick cars/behaviour):
-electron . --dev=ai --n=16 [--cars=hauler,bug] [--pers=Hothead] [--aiMode=race|derby|runup] [--track=scrapbowl] [--follow=3] --exitAfter=120
+electron . --dev=ai --n=16 [--aiTrack=twisty] [--cars=hauler,bug] [--pers=Hothead] [--aiMode=race|derby|runup] [--track=scrapbowl] [--follow=3] --exitAfter=120
 ```
+`--aiTrack=twisty` builds a narrow (8-11 m) city-style circuit with 90-degree corners, a hairpin and a chicane inside the dev scene: 10 AIs lap it with ~4 resets in 110 s.
 Measured on the stub car/track: single car laps ~36-37 s (brute), ~44 s (hauler, very tippy stub), 20-car pack laps 35-50 s;
 AI cost ~0.3-0.45 ms per physics step for 20 cars (budget 1.5 ms). No per-step allocations except one Rapier `translation()` per car.
 
