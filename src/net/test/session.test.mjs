@@ -24,7 +24,7 @@ class Peer {
     const self = this;
     this.netApi = {
       localId: id, inRoom: false, roomCode: null,
-      time: () => core.time(),
+      time: () => core.time(), localTime: () => core.localNow(),
       broadcast: (c, d, o) => core.broadcast(c, d, o), send: (p, c, d, o) => core.send(p, c, d, o), on: (c, f) => core.on(c, f),
       isConnected: (x) => core.isConnected(x), connectedPeerIds: () => core.connectedPeerIds(),
       setTimeMaster: (x) => core.setTimeMaster(x), setAdvert() {}, setName() {},

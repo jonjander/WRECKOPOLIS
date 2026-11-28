@@ -251,6 +251,8 @@ export class NetCore {
         case '~p': // ping
           this._queue(peer, '~q', { t: m.t, r: this.time() }, false);
           if (m.n) peer.name = String(m.n).slice(0, 32);
+          // route confirmation: the transports on which this peer hears US ('' = none). Older builds don't send it.
+          if (typeof m.hv === 'string') { peer.hearsUs = m.hv; peer.hearsUsAt = now; }
           // busy hint: the peer is about to block its main thread (loading a level) -> don't time it out meanwhile
           if (typeof m.b === 'number') peer.graceUntil = m.b > 0 ? now + Math.min(m.b, 30000) : 0;
           return;
@@ -314,10 +316,27 @@ export class NetCore {
     return best;
   }
 
+  /** Transport names (comma list) on which we heard peer p within routeLiveMs: sent to p in pings (route confirmation). */
+  _heardOn(p, now) {
+    let s = '';
+    for (const r of p.routes.values()) if (now - r.lastHeard <= this.routeLiveMs && !s.split(',').includes(r.t.name)) s = s ? s + ',' + r.t.name : r.t.name;
+    return s;
+  }
+
   _route(p, now) {
     const direct = this._bestDirect(p, now);
+    // Route confirmation (per transport): the peer tells us in its pings on which transports it hears us. Hearing THEM
+    // on a route doesn't mean they hear US on it (Windows firewall blocking inbound UDP on one PC, LAN + WebRTC both up):
+    // keep using a transport they confirm, even if our own receive side prefers another one.
+    const conf = p.hearsUsAt && now - p.hearsUsAt < 3500 ? p.hearsUs : null; // null = unknown (older build / no report yet)
+    if (conf) {
+      if (direct && conf.split(',').includes(direct.t.name)) return { r: direct, via: direct.via };
+      let best = null;
+      for (const r of p.routes.values()) if (conf.split(',').includes(r.t.name) && (!best || r.lastHeard > best.lastHeard)) best = r;
+      if (best) return { r: best, via: best.via };
+    }
     // asymmetric link check: if they recently told us whom they hear and we're not in it, our direct packets don't arrive
-    const theyMissUs = p.neighborsAt && now - p.neighborsAt < 3000 && !p.neighbors.has(this.localId) && now - p.created > 3000;
+    const theyMissUs = conf === '' || (p.neighborsAt && now - p.neighborsAt < 3000 && !p.neighbors.has(this.localId) && now - p.created > 3000);
     if (direct && !theyMissUs) return { r: direct, via: direct.via };
     // relay through the best connected neighbour that hears the target directly
     let relay = null, relayRtt = Infinity;
@@ -329,11 +348,23 @@ export class NetCore {
       if (score < relayRtt) { relayRtt = score; relay = br; }
     }
     if (relay) return { r: relay, via: 'relay' };
-    if (direct) return { r: direct, via: direct.via };
+    // they don't hear us and nobody can relay: also try every other route we know (other transport / address) until
+    // their pings confirm one (costs extra bandwidth only while the link is broken one way)
+    if (direct) return { r: direct, via: direct.via, spray: theyMissUs ? this._sprayRoutes(p, direct, now) : null };
     // last resort: most recently heard route, even if stale
     let last = null;
     for (const r of p.routes.values()) if (!last || r.lastHeard > last.lastHeard) last = r;
-    return last ? { r: last, via: last.via } : null;
+    return last ? { r: last, via: last.via, spray: theyMissUs ? this._sprayRoutes(p, last, now) : null } : null;
+  }
+
+  _sprayRoutes(p, except, now) {
+    let out = null;
+    for (const r of p.routes.values()) {
+      if (r === except || now - r.lastHeard > 60000) continue;
+      (out || (out = [])).push(r);
+      if (out.length >= 3) break;
+    }
+    return out;
   }
 
   _pruneRoutes(p, now) {
@@ -349,6 +380,10 @@ export class NetCore {
     }, this.protocol);
     try { route.r.t.send(route.r.addr, bytes); } catch (e) { this.log('transport send failed', e && e.message); }
     this.counters.up += bytes.length; this.counters.pktUp++;
+    if (route.spray) for (const r of route.spray) {
+      try { r.t.send(r.addr, bytes); } catch {}
+      this.counters.up += bytes.length; this.counters.pktUp++;
+    }
   }
 
   /** Send everything queued (called on a microtask after sends, and from tick()). */
@@ -400,8 +435,7 @@ export class NetCore {
       const now = this.localNow();
       this._busyUntil = ms > 0 ? now + ms : 0;
       if (!this.room) return;
-      const msg = { t: now, n: this.name, b: ms > 0 ? ms : 0 };
-      for (const p of this._peers.values()) if (p.connected) { p.lastPingAt = now; this._queue(p, '~p', msg, false); }
+      for (const p of this._peers.values()) if (p.connected) { p.lastPingAt = now; this._queue(p, '~p', { t: now, n: this.name, b: ms > 0 ? ms : 0, hv: this._heardOn(p, now) }, false); }
       this.flush();
     } catch (e) { this.log('setBusy failed', e); }
   }
@@ -427,7 +461,9 @@ export class NetCore {
       const busy = p.connected && now - p.lastHeard < 100 && now - (p.lastJoinAt || 0) > 5000;
       if (now - p.lastPingAt >= (!p.connected ? 1000 : busy ? 1000 : this.heartbeatMs)) {
         p.lastPingAt = now;
-        this._queue(p, '~p', this._busyUntil > now ? { t: now, n: this.name, b: this._busyUntil - now } : { t: now, n: this.name }, false);
+        // hv: transports we hear this peer on (route confirmation for its side, see _route)
+        const hv = this._heardOn(p, now);
+        this._queue(p, '~p', this._busyUntil > now ? { t: now, n: this.name, b: this._busyUntil - now, hv } : { t: now, n: this.name, hv }, false);
       }
       if (gossip && p.connected) this._queue(p, '~g', gossip, false);
       // while relaying, keep knocking on known direct routes so we switch back as soon as the path recovers

@@ -1,6 +1,7 @@
 // Transport/reliability/relay/clock tests. Run: node src/net/test/mesh.test.mjs
 import { SimNet, assert, runTests } from './sim.mjs';
 import { normalizeRoomCode, makeRoomCode, parseAddress, encodePacket, decodePacket } from '../proto.js';
+import { runOneWay } from './oneway.mjs';
 
 function connect(net, nodes, room = 'ABCDE') {
   for (const n of nodes) n.core.setRoom(room);
@@ -203,6 +204,16 @@ const tests = [
         assert(p.routes.size <= 4 && p.candidates.size <= 6, 'routes bounded');
       }
       assert(n.core.probes.size === 0 && n.core._peers.size === 2, 'no leftovers');
+    }
+  }],
+
+  ['LAN + WebRTC, LAN blocked one way (firewall): route confirmation finds the working transport both ways', () => {
+    // FIX-NETVIS: a peer hearing us on LAN kept sending over LAN although its LAN packets never arrived (no relay with 2
+    // peers) -> ~12 s one-way outage. Pings now carry 'hv' (transports the sender hears us on); unconfirmed -> spray.
+    for (const [from, to] of [['B', 'A'], ['A', 'B']]) {
+      const r = runOneWay({ blockLanFrom: from, blockLanTo: to });
+      assert(r.AfromB > 0.95 && r.BfromA > 0.95, `LAN ${from}->${to} blocked: delivery A<-B ${(r.AfromB * 100).toFixed(0)}% B<-A ${(r.BfromA * 100).toFixed(0)}%`);
+      assert(r.aSeesB && r.bSeesA && r.reliableDelivered === 1, 'both connected, reliable delivered');
     }
   }],
 
