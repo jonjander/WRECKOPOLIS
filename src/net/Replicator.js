@@ -85,6 +85,23 @@ export class Replicator {
 
   isLocal(carId) { return this.cars.get(carId)?.ownerId === this.localId; }
 
+  /**
+   * Fallback for modes that don't handle ownership themselves: when we simulate a car that nobody drives on this
+   * machine (orphaned human car after a disconnect / late loader), give it an AI driver of the same class the mode
+   * uses for its AI cars. Modes that implement createAI() (MODES' Mode base) are left alone.
+   */
+  _fallbackAI() {
+    for (const e of this.cars.values()) {
+      if (e.ownerId !== this.localId || e.car.id === this.localId || e.car.playerId === this.localId) continue;
+      const mode = e.car.ctx?.game?.mode;
+      if (!mode || !mode.ais || typeof mode.createAI === 'function' || mode.ais.has(e.car.id) || !mode.cars?.get || mode.cars.get(e.car.id) !== e.car) continue;
+      let Cls = null;
+      for (const ai of mode.ais.values()) { Cls = ai && ai.constructor; if (Cls) break; }
+      if (!Cls) continue;
+      try { mode.ais.set(e.car.id, new Cls(e.car, { track: mode.track, mode, skill: 0.75, aggression: 0.5 })); console.log('[rep] AI took over ' + e.car.id); } catch (err) { console.error('[rep] fallback AI failed', err); }
+    }
+  }
+
   onOwnerChange(fn) { this.ownerFns.add(fn); return () => this.ownerFns.delete(fn); }
 
   _syncOwners(state) {
@@ -114,6 +131,7 @@ export class Replicator {
         if (t) e.car.applyNetTarget(t);
       }
       if (this._log && now - this._logAt > 3000) { this._logAt = now; this._debugLog(now); }
+      if (now - (this._aiCheckAt || 0) > 1000) { this._aiCheckAt = now; this._fallbackAI(); }
     } catch (e) { console.error('[rep] fixedUpdate failed', e); }
   }
 
