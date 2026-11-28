@@ -383,7 +383,7 @@ class Track {
     const bb = new THREE.Box3();
     for (const s of S) bb.expandByPoint(s.position);
     // with water: min.y sits just below the surface so the base Mode respawn check also catches cars that sank into the harbor
-    const minY = this.waterLevel !== null ? Math.min(bb.min.y - 3, this.waterLevel - 1.6) : bb.min.y - 25;
+    const minY = this.waterLevel !== null ? Math.min(bb.min.y - 3, this.waterLevel - 4.5) : bb.min.y - 25;
     this.bounds = { min: new THREE.Vector3(bb.min.x - 260, minY, bb.min.z - 260), max: new THREE.Vector3(bb.max.x + 260, bb.max.y + 300, bb.max.z + 260) };
   }
 
@@ -565,7 +565,7 @@ class Track {
       let c = (tm.paved === 'all' || (d < edge + 30 && tm.paved !== false)) ? (tm.paved === 'all' && d > edge + 30 ? shade(paved, 0.9 + nz0 * 0.12) : paved) : (nz1 > 0.55 ? grass2 : grass);
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
       if (rc && d > edge + 0.5) { const bo2 = rc.lat < 0 ? this.barrierOffset.L[rc.i] : this.barrierOffset.R[rc.i]; if (bo2 > edge + 4 && d < bo2 + 1 && this.def.theme !== 'suburb') c = this.def.theme === 'beach' ? dirt : lotC; }
-      if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 4; c = sand; }
+      if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 7; c = sand; }
       if (tm.sandy) c = d < edge + 22 ? paved : nz0 > 0.74 ? (nz1 > 0.5 ? grass2 : grass) : shade(sand, 0.94 + nz1 * 0.1);
       h[k] = y;
       const j = 0.92 + nz1 * 0.16;

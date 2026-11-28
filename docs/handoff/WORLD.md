@@ -58,7 +58,7 @@ Results of my test runs:
 - Track build time is 300–550 ms.
 
 ## Contract additions (all optional for consumers)
-- `track.isInWater(pos)` and `track.waterLevel` cover the docks harbor and the boardwalk sea. **Modes should respawn cars where `track.isInWater(car.position)` is true** (instant, as soon as the car touches the water). As a fallback, on water tracks `bounds.min.y` sits 1.6 m below the surface (the bed is about 4 m down), so the base `Mode` `position.y < bounds.min.y` check also respawns sunken cars.
+- `track.isInWater(pos)` and `track.waterLevel` cover the docks harbor and the boardwalk sea. **Modes should respawn cars where `track.isInWater(car.position)` is true** (instant, as soon as the car touches the water). As a fallback, on water tracks `bounds.min.y` sits 4.5 m below the surface (the bed is 7 m down), so the `position.y < bounds.min.y` check also respawns sunken cars, about 1 s after they hit the water (just after the MODES 0.9 s SPLASHDOWN check).
 - `track.getMinimap()` returns `{points: [[x,z],...], shortcuts: [[[x,z],...]], bounds: {minX, maxX, minZ, maxZ}}`.
 - Curvature: `track.path.samples[i].curvature` (|1/m|), `.curvatureSigned` (+ = turning right) and `track.path.curvatureAt(t)`.
 - `track.jumps` is `[{t0, tTop, t1}]`, the lap fractions of each kicker. `getRespawn` never puts a car on a ramp.
@@ -85,7 +85,7 @@ Layout:
 
 `variant: 'water'` adds a sunken lake: the bed is 2.5 m deep and the surface is at y=-0.25. It has a **sensor** collider `{kind: 'trigger', water: true, surface: 'water'}` covering it (COLLISION_EVENTS enabled), plus `st.isInWater(pos)`.
 
-Call `st.fixedUpdate(dt)` (props bookkeeping) and `st.update(dt, camera)` every frame.
+Call `st.update(dt, camera)` every frame (`st.fixedUpdate(dt)` is optional; the stadium has no props by default). MODES-compatible extras: `st.groundY` (0) and `st.water` `{level, s0, s1, halfWidth}` (s0/s1 measured along `landing.direction` from `landing.origin`). **LEAD:** switch `src/modes/stunts/stadiumBridge.js` to `import { buildStuntStadium } from '../../world/stadium.js'`, as its header describes.
 
 ## Requests to other modules
 - **MODES**:

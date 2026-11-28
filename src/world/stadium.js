@@ -3,7 +3,8 @@
 //   const st = await buildStuntStadium(ctx, { seed, timeOfDay = 'day', variant })   // variant: undefined | 'water'
 //   st.group, st.environment, st.start {position, quaternion}, st.runwayLength,
 //   st.rampTop {position, direction}, st.landing {origin: Vector3, direction: Vector3, width, length},
-//   st.isInWater(pos) (variant 'water'), st.waterLevel, st.lake {center, radiusX, radiusZ}|null,
+//   st.isInWater(pos) (variant 'water'), st.waterLevel, st.lake {center, radiusX, radiusZ}|null, st.groundY (0),
+//   st.water {level, s0, s1, halfWidth}|null (s0/s1 along landing.direction from landing.origin),
 //   st.groundHeightAt(x, z), st.props (PropSystem — empty, MODES may add props before calling st.props.finalize? no: already finalized),
 //   st.update(dt, camera), st.fixedUpdate(dt), st.dispose()
 // Layout (world space): runway along +Z starting on an elevated start tower at z≈0 (y=22), descends to ground, kicker ramp lip at
@@ -299,7 +300,9 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     runwayLength: Z_LIP - 8,
     rampTop: { position: V(0, RAMP_H, Z_LIP), direction: rampDir },
     landing: { origin: V(0, 0, Z_LIP), direction: V(0, 0, 1), width: FIELD_W, length: FIELD_L },
-    lake, waterLevel,
+    lake, waterLevel, groundY: 0,
+    // MODES-compatible lake description: s0/s1 = distance range along landing.direction from landing.origin, halfWidth = lateral half extent
+    water: lake ? { level: waterLevel, s0: lake.center.z - lake.radiusZ - Z_LIP, s1: lake.center.z + lake.radiusZ - Z_LIP, halfWidth: lake.radiusX } : null,
     isInWater(pos) { return !!(lake && pos && pos.y < waterLevel + 0.2 && inLake(pos.x, pos.z)); },
     groundHeightAt(x, z) { if (Math.abs(x) <= hw && z >= -6 && z <= Z_LIP) return profile(z); if (inLake(x, z)) return -2.5; return 0; },
     bounds: { min: V(-400, -30, -200), max: V(400, 300, 900) },
