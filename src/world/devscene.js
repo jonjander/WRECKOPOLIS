@@ -53,6 +53,7 @@ export async function run(ctx, args) {
     const glr = ctx.renderer.renderer || ctx.renderer;
     for (let k = 0; k < parseInt(args.reload, 10) * ids.length; k++) {
       const tr = await buildTrack(getTrackDef(ids[k % ids.length]), ctx);
+      if (k < ids.length) console.log(`[world-dev] ${ids[k]} crossings=${tr.crossings.length} (${tr.crossings.map((c) => c.kind[0] + c.t.toFixed(2) + '@' + c.position.x.toFixed(0) + ',' + c.position.z.toFixed(0) + ' w' + c.width).join(' ')}) sidewalks=${tr.sidewalks.map((s) => s.side + s.points.length).join(',')}`);
       tr.update(0.016, ctx.camera);
       glr.render(ctx.scene, ctx.camera);
       tr.dispose();
@@ -83,7 +84,7 @@ export async function run(ctx, args) {
     const def = args.tod ? { ...def0, timeOfDay: String(args.tod) } : def0;
     const t1 = performance.now();
     track = await buildTrack(def, ctx);
-    console.log(`[world-dev] track ${def.id} built in ${(performance.now() - t1).toFixed(0)} ms: length=${track.path.length.toFixed(0)}m props=${track.props.props.length} propTypes=${track.props.drawCalls} spawns=${track.spawnPoints.length} cps=${track.checkpoints.length}`);
+    console.log(`[world-dev] track ${def.id} built in ${(performance.now() - t1).toFixed(0)} ms: length=${track.path.length.toFixed(0)}m jumps=${track.jumps.map((j) => j.t0.toFixed(3) + "-" + j.tTop.toFixed(3) + "-" + j.t1.toFixed(3)).join(" ")} props=${track.props.props.length} propTypes=${track.props.drawCalls} spawns=${track.spawnPoints.length} cps=${track.checkpoints.length}`);
   }
 
   // find an explosive prop to detonate
@@ -91,7 +92,12 @@ export async function run(ctx, args) {
   if (track) {
     const S = track.path;
     const booms = track.props.props.filter((p) => p.type.explosive);
-    if (booms.length && args.t0 === undefined) {
+    if (booms.length && args.boomTarget === 'densest') {
+      // the explosive with the most explosive neighbours within 4 m (barrel walls / pyramids)
+      let best = -1;
+      for (const b of booms) { let c = 0; for (const o of booms) if ((o.x - b.x) ** 2 + (o.z - b.z) ** 2 < 16) c++; if (c > best) { best = c; target = b; } }
+      console.log(`[world-dev] densest explosive cluster: ${best} at ${target.x.toFixed(0)},${target.z.toFixed(0)}`);
+    } else if (booms.length && args.t0 === undefined) {
       // start the camera ~45 m before the first explosive cluster
       const b = booms[Math.floor(booms.length / 3)];
       const cl = S.getClosest(new THREE.Vector3(b.x, b.y, b.z));

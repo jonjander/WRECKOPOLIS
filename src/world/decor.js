@@ -444,6 +444,27 @@ function placeCornerClusters(ctx) {
       propAt(track, 'cone', f.x, f.z, 0);
     }
   }
+  // SPECTACULAR chain-reaction spots: at the exits of the two corners with the longest run-up, a double wall of red
+  // barrels with propane cores right on the asphalt edge where a wide line ends -> big multi-barrel chain + shockwave
+  {
+    const runUp = apex.map((i) => { let k = 1; while (k < 400 && S[(i - k + n) % n].curvature < 0.01) k++; return { i, k }; }).sort((a, b) => b.k - a.k);
+    let placed = 0;
+    for (const { i } of runUp) {
+      if (placed >= 2) break;
+      const t = S[i].t;
+      if (track.jumps.some((j) => t > j.t0 - 0.03 && t < j.t1 + 0.03)) continue;
+      if (track._nearShortcut && track._nearShortcut(S[i].position.x, S[i].position.z, 40)) continue;
+      const outer = S[i].curvatureSigned > 0 ? -1 : 1;
+      for (let k = 0; k < 7; k++) {
+        const j = (i + 10 + k) % n;
+        for (const [lat, kind] of [[hw - 1.1, k === 3 ? 'propane' : 'boom'], [hw - 0.1, 'boom'], [hw + 1.0, k % 3 === 1 ? 'propane' : 'boom']]) {
+          const f = sideFrame(track, j, outer, lat);
+          propAt(track, kind, f.x, f.z, rng.next() * 6);
+        }
+      }
+      placed++;
+    }
+  }
   // road works chicane on long straights: barriers + cones + crates in one lane
   let last = -999;
   for (let i = 0; i < n; i += 6) {
@@ -567,7 +588,7 @@ function placeStartGrandstand(ctx) {
 }
 
 /** Sample indices of mid-block intersections (crosswalk + traffic lights + closed-off side streets). */
-function crossingIndices(track) {
+export function crossingIndices(track) {
   if (track._crossings) return track._crossings;
   const S = track.path.samples, n = S.length, out = [];
   let last = -999;
