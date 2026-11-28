@@ -115,6 +115,13 @@ AI code is unchanged; its learned steering gain and yaw trim absorb the quicker 
 | docks | 0 | 0 | 37 | 19 | 1 | 0 |
 | boardwalk | 1 | 2 (1 hauler flip, 1 no-progress) | 19 | 13 | 5 | 0 |
 
+| downtown, **20 cars** | 4 | 2 (1 off-track, 1 boxer flip) | 51 | 68 | 29 (barrel chain) | 0 |
+
+In the 20-car downtown run, most of the stuck/hit counts come from a single pile-up between 10 and 20 s. Cars now plough
+through the road-works barrels at full speed, so that explosive chain goes off in the middle of the pack. Cars there get
+≤ 2 m pops and 4.5 m/s shoves, and they recover without help ("stuck" is the AI's own reverse-out). Vehicle cost was
+0.64–0.71 ms per step for 20 cars, at 60 FPS.
+
 These are within the POLISH-FEEL full-race ranges (0–7 resets per race on these circuits). A full lap takes more than
 40 s, so lap completion itself was not observed in these short runs. No console errors in any run. FPS was 59–60, and
 vehicle cost was 0.42–0.57 ms per step for 12 cars.
@@ -131,6 +138,14 @@ electron . --dev=vehicle --dyno=nitroturn --turnV=100,150 --exitAfter=38 --timeo
 electron . --dev=vehicle --dyno=blast [--car=boxer] --exitAfter=14 --timeout=40
 electron . --quick=race --track=<t> --autodrive --ai=19 --stats --exitAfter=40 --timeout=70
 ```
+
+## Known issues
+- Hauler and boxer (tall) flipped once each in three of the AI runs, after car-car contact. Before the fix, races already
+  saw 0–5 flip resets. If tall cars start flipping more often, scale `LAT_GRIP_BOOST` down per car in `tuning.js`.
+- There are more barrel blasts per race, because cars no longer get stopped by the first barrel. Blasts now do 2 % damage,
+  so the races have plenty of booms but 0 wrecks from barrel chains (wrecks now only come from car-on-car and wall hits).
+- A car brushing a light prop at under 4 m/s just pushes it (bulldozer) without knocking or breaking it. That is
+  intended.
 
 ## Requests / notes
 - **MODES**: `Mode._kbdSteer` (`--kbdSteer` test) hard-codes the old keyboard rates 4.5/9/7; please use
