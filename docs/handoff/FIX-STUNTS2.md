@@ -46,14 +46,15 @@ Side effect: every launch now happens at the top launch speed (clamp 42 m/s; the
 ## 5. Calmer ragdoll ("för sprattlig")
 `Ragdoll.js`, flight muscles only:
 - **Before:** every limb motor tracked a 7–12 rad/s sine with stiffness 18–30, which read as a spasm.
-- **Now, most of the time:** a **loose tumble**. Soft, well-damped tone (stiffness 4.5–10, ~0.2–0.6 Hz drift), arms
-  loosely out, knees and hips slightly bent.
-- **Every 1.3–3.2 s:** a 0.9–1.6 s burst. Usually a lazy **arm windmill** (alternating 1.7 rad swings at about 0.6 Hz,
-  eased in and out). In 22% of bursts it is a short, softer spread-eagle (stiffness 14–16, was 25–35).
+- **Now, most of the time:** a **loose tumble**. Slow, small targets (~0.2–0.3 Hz drift) with moderate, well-damped tone
+  (stiffness 14, torso 26). That is just enough to hold a loose starfish pose: arms out about 1.2 rad, legs apart
+  0.6 rad, knees and hips slightly bent, so limbs don't sag into each other.
+- **Every 1.3–3.2 s:** a 0.9–1.6 s burst. Usually a lazy **arm windmill** (alternating 1.5 rad swings at about 0.6 Hz,
+  eased in and out). In 22% of bursts it is a short, softer spread-eagle (stiffness 12–16, was 25–35).
 - At launch, `StuntMode._spinRagdoll` adds a slow, loose somersault: 0.5–1.1 rad/s, mostly head over heels, with a
   little roll. It is applied as w×r about the centre of mass, so the arc, the carrier and the impact detector are
   unaffected. The calmer body tumbles through the air instead of floating stiffly.
-- Limb angular damping is up from 1.4 to 2.6. Pelvis and torso are unchanged at 0.6, so the body still tumbles freely.
+- Limb angular damping is up from 1.4 to 2.2. Pelvis and torso are unchanged at 0.6, so the body still tumbles freely.
 - Tuning lives in the `FLY` table and `LIMB_ANG_DAMP` at the top of the file.
 - `breakLimb` / `detachLimb` (blood mode) are untouched. They take joints out of `this.joints`, which the muscle loop
   skips.
@@ -111,7 +112,10 @@ renderer, so the real `Input` path is used:
   `<shot>_flight.png`.
 - **attempt 2:** press and keep holding. Expected: auto-launch at the lip.
 - **attempt 3:** never press. Expected: automatic aim, then launch.
-- It also logs a FLAIL metric: mean limb angular speed relative to the torso while airborne.
+- It also logs a FLAIL metric: mean limb angular speed relative to the torso while airborne. **The metric is too noisy
+  to use.** The unchanged old `Ragdoll.js` measured 11.9 rad/s in one run and 45.2 rad/s in the next (same seed and
+  release). The ragdoll tuning above was therefore not validated by it. It is a design change (much slower targets,
+  bursts, more damping), checked only on screenshots. **Please eyeball it in game.** The knobs are the `FLY` table.
 
 ### Results
 **`--stuntKeyTest` (longjump), synthetic ControlLeft:**
@@ -123,7 +127,10 @@ renderer, so the real `Input` path is used:
 - Attempt 2: held from 69.8 m. The meter turned at 60.0°, then 5.0°. It auto-launched at the lip with
   `angle=55.0 (hud showed 55.0) how=lip`.
 - Attempt 3: never pressed. Automatic aim at the lip, then `how=auto` after 1.8 s at the meter's angle.
-- Screenshots of the aim phase show the bottom prompt, the meter and the arc (see the report).
+- A later re-run on the final build gave the same results: release at 16.3 (HUD 16.3), held to the lip at 12.7
+  (HUD 12.7), auto at 47.3 (HUD 47.3). The meter turned at 1.48, 2.93, 4.38 and 5.84 s, with 60 FPS.
+- Screenshots of the aim phase show the bottom prompt, the meter, the yellow arc rising toward the kicker, and the
+  "LAUNCH ZONE" arch in frame.
 
 **`--autodrive`, all 6 events, 3 attempts each, end to end:**
 - No console errors, 60 FPS average.
@@ -145,6 +152,10 @@ COM is 2.5 m past the lip (max 1.2 s), the ragdoll's colliders are set to `RAG_G
 then restored to `DEFAULT_GROUPS.ragdoll`. Re-check: SKIP_RESULTS.
 
 ## Open / notes
+- **Ragdoll calmness** has only been checked on screenshots (see the FLAIL metric caveat above). If it is still too
+  lively, lower `FLY.armK/legK` a little or `windAmp`; if limbs flop into each other, raise them.
+- The kicker pass-through is visible for a few frames on very flat early releases. That beats the old face-plant, and
+  it is the path the yellow arc showed.
 - Releasing early launches from where the car is (as specified), so distance events reward holding late. The meter
   shows "RAMP xx M" to make that readable.
 - `input.js` header comment still says "E eject/launch driver (stunts)". It is not my file; the code is correct.
