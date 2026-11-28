@@ -120,6 +120,19 @@ export class SpikeProfiler {
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
       if (args().audioBench) setTimeout(() => this.audioBench(), 3000);
+      if (args().sleepStats) {
+        // --sleepStats: every 2 s, how many debris boxes / items / props / other bodies are awake (Rapier cost driver)
+        clearInterval(this._sleepIv);
+        this._sleepIv = setInterval(() => {
+          try {
+            const c = this.game.ctx, d = c.debris; let dA = 0, dN = 0, iA = 0, slow = 0;
+            for (const i of d.live) { const b = d.boxes[i].body; if (!b) continue; dN++; if (!b.isSleeping()) { dA++; const v = b.linvel(), w = b.angvel(); if (Math.hypot(v.x, v.y, v.z) < 0.3 && Math.hypot(w.x, w.y, w.z) < 0.6) slow++; } }
+            for (const it of d.items) if (!it.body.isSleeping()) iA++;
+            let all = 0; c.physics.world.bodies.forEach((b) => { if (b.isDynamic() && !b.isSleeping()) all++; });
+            console.log(`[sleep] t=${this.rel().toFixed(1)} debrisBoxes awake ${dA}/${dN} (slow-but-awake ${slow}) items awake ${iA}/${d.items.length} props awake ${this.game.mode?.track?.props?.active?.length ?? '-'} allAwake ${all}`);
+          } catch (e) { console.warn('[sleep]', e); }
+        }, 2000);
+      }
     });
     this._observeLoAF();
     this._snapPrograms(true);
