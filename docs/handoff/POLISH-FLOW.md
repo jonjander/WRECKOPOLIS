@@ -1,6 +1,6 @@
 # POLISH-FLOW: flow, UI and multiplayer QA
 
-Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{SessionCore,mesh,Net}.js`, `src/game/{Game,debug}.js`,
+Owner: FLOW polish (branch `polish/flow`). Files touched: `src/ui/*`, `src/net/{SessionCore,mesh,Net}.js`, `src/net/test/mpscenarios.mjs` (new), `src/game/{Game,debug}.js`, `src/core/input.js`,
 `src/main.js`, `electron/main.cjs`. No files owned by the FEEL, ART or STUNTS agents were edited.
 
 ## New features
