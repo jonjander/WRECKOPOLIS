@@ -280,9 +280,9 @@ export class StuntMode extends Mode {
   _addMarker(name, color, score, x, z, isLocal) {
     const D = this.D;
     if (!this._flagGeo) {
-      this._flagGeo = D.add(new THREE.CylinderGeometry(0.12, 0.12, 5, 6)); this._flagGeo.translate(0, 2.5, 0);
+      this._flagGeo = D.add(new THREE.CylinderGeometry(0.15, 0.15, 7, 6)); this._flagGeo.translate(0, 3.5, 0);
       const fg = new THREE.BufferGeometry();
-      fg.setAttribute('position', new THREE.Float32BufferAttribute([0, 5, 0, 0, 3.6, 0, 0, 4.3, 2.4, 0, 5, 0, 0, 4.3, 2.4, 0, 3.6, 0], 3));
+      fg.setAttribute('position', new THREE.Float32BufferAttribute([0, 7, 0, 0, 5.2, 0, 0, 6.1, 3.2, 0, 7, 0, 0, 6.1, 3.2, 0, 5.2, 0], 3));
       fg.computeVertexNormals(); this._clothGeo = D.add(fg);
       this._poleMat = D.add(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 }));
       this._flagMats = new Map();
@@ -295,8 +295,8 @@ export class StuntMode extends Mode {
     const pole = new THREE.Mesh(this._flagGeo, this._poleMat); pole.castShadow = true; grp.add(pole);
     const cloth = new THREE.Mesh(this._clothGeo, fm); cloth.castShadow = true; grp.add(cloth);
     const unit = this.stunt.unit === 'm' ? ' M' : '';
-    const label = makeLabelSprite([String(name).slice(0, 14).toUpperCase(), `${fmtScore(score, this.stunt.unit)}${unit}`], isLocal ? { color, scale: 6 } : { color, scale: 4.5, width: 320, height: 100 });
-    label.sprite.position.set(0, 7.2, 0);
+    const label = makeLabelSprite([String(name).slice(0, 14).toUpperCase(), `${fmtScore(score, this.stunt.unit)}${unit}`], isLocal ? { color, scale: 7.5 } : { color, scale: 6, width: 320, height: 100 });
+    label.sprite.position.set(0, 9.6, 0);
     grp.add(label.sprite);
     this.ctx.scene.add(grp);
     this.markers.push({ grp, label });
@@ -546,9 +546,18 @@ export class StuntMode extends Mode {
     const row = this.leader.get(this.localId);
     this.flash('ALL DONE!', `Best: ${fmtScore(row?.best ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 2500);
     this.setMessage('Waiting for the other stuntmen...', 9999);
-    this.ctx.cameraRig.setOverride(makeOrbitCam(this.toWorld(75, 0, 0, new THREE.Vector3()), { radius: 85, height: 38, speed: 0.07 }));
+    this.ctx.cameraRig.setOverride(makeOrbitCam(this._markerCenter(), { radius: 50, height: 30, speed: 0.08, lookY: 2 }));
     if (this.ctx.session?.isLeader) this._reportAI();
     console.log(`[mode] stunt: done, best=${row?.best}`);
+  }
+
+  /** Centroid of the landing flags (where the action was), for the end-of-event orbit cam. */
+  _markerCenter() {
+    const c = new THREE.Vector3(); let n = 0;
+    for (const m of this.markers) { c.add(m.grp.position); n++; }
+    if (!n) return this.toWorld(80, 0, 0, c);
+    c.multiplyScalar(1 / n); c.y = this.stadium.groundY ?? 0;
+    return c;
   }
 
   _ranked() {
@@ -599,6 +608,7 @@ export class StuntMode extends Mode {
 
   getHudState() {
     const h = super.getHudState();
+    if (this.phase !== 'runup' && this.phase !== 'aim') { h.speedKmh = 0; h.nitroActive = false; } // driverless car tumbling around
     if (!h.stunt) h.stunt = { leaderboard: [] };
     const s = h.stunt;
     const row = this.leader.get(this.localId);
