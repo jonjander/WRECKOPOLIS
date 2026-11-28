@@ -241,6 +241,7 @@ export class Car {
     this._sinceShift = 10; this._lastShiftUp = true;
     this._rpmTarget = this.rpm;
     this._flipT = 0; this._wreckT = 0;
+    this._chaosT = 0; // > 0: stabilizers mostly off (after big hits / blasts)
     this._ignoreDv = 2;
     this._landPending = false; this._airVel = new THREE.Vector3(); this._groundN = new THREE.Vector3(0, 1, 0);
     this._contacts = [0, 1, 2, 3].map(() => ({ mine: -1, other: -1, ud: null, force: 0 }));
@@ -609,11 +610,13 @@ export class Car {
       }
       // roll & pitch rate damping (keeps curbs and landings from flicking the car)
       const rollRate = w.dot(fwd), pitchRate = w.dot(left);
-      tq.addScaledVector(fwd, -I.z * 2.2 * rollRate * dt);
-      tq.addScaledVector(left, -I.x * 0.9 * pitchRate * dt);
+      // (mostly suspended for a moment after a big hit / blast so crashes can roll the car spectacularly)
+      const stab = this._chaosT > 0 ? 0.12 : 1;
+      tq.addScaledVector(fwd, -I.z * 2.2 * stab * rollRate * dt);
+      tq.addScaledVector(left, -I.x * 0.9 * stab * pitchRate * dt);
       // anti-flip: strong roll correction beyond ~40 degrees while wheels are on the ground
       const rollS = right.y; // >0 means right side is up (rolling left)
-      if (Math.abs(rollS) > 0.62) tq.addScaledVector(fwd, -Math.sign(rollS) * I.z * 6 * (Math.abs(rollS) - 0.62) * dt * 10);
+      if (Math.abs(rollS) > 0.62) tq.addScaledVector(fwd, -Math.sign(rollS) * I.z * 6 * stab * (Math.abs(rollS) - 0.62) * dt * 10);
     } else if (nContact === 0) {
       this._airControl(dt, thr, brk, steerIn, hand, tq, left);
     }
@@ -669,6 +672,8 @@ export class Car {
     this.drifting = grounded && speed > 10 && ba > 0.22;
     if (this.drifting) this.addNitro(dt * 0.05 * clamp((ba - 0.22) / 0.35, 0.3, 1) * clamp(speed / 25, 0.4, 1.2));
 
+    if (this._chaosT > 0) this._chaosT -= dt;
+
     // ---------------- wreck fuse ----------------
     if (this.wrecked && !this.exploded) {
       this._wreckT += dt;
@@ -705,12 +710,13 @@ export class Car {
     const axis = _v2.crossVectors(up, tn);
     const s = axis.length(), cdot = up.dot(tn);
     const angle = Math.atan2(s, cdot);
-    const gain = T.airLevel * (1 - 0.8 * stunt) * (this.wrecked ? 0.2 : 1);
+    const chaos = this._chaosT > 0 ? 0.15 : 1; // blasted / crashed into the air: let it tumble for a moment
+    const gain = T.airLevel * (1 - 0.8 * stunt) * (this.wrecked ? 0.2 : 1) * chaos;
     const alpha = _v3.set(0, 0, 0);
     if (s > 1e-4) alpha.addScaledVector(axis, (angle / s) * gain);
     // damp tumbling (not yaw)
     const wn = w.dot(tn);
-    const dampK = 1.3 * (1 - 0.75 * stunt);
+    const dampK = 1.3 * (1 - 0.75 * stunt) * chaos;
     alpha.addScaledVector(w, -dampK).addScaledVector(tn, wn * dampK);
     // world angular accel -> torque using local principal inertia
     const right = this._right;
@@ -946,6 +952,7 @@ export class Car {
     // pre-impact velocity: oldest sample in the short history (before the solver stopped us)
     const pre = this._preImpactVel.copy(this._vPre);
     for (const h of this._velHist) if (h.lengthSq() > pre.lengthSq()) pre.copy(h);
+    if (dvMag > 12 && !fromBelow) this._chaosT = Math.max(this._chaosT, Math.min(1.4, (dvMag - 12) / 10 + 0.5));
     if (dmg > 0.004) {
       this._damage(dmg, zone, lp, dvLocal, otherCar, Math.min(1.5, dvMag / 18));
       // signature move: brutal frontal stop -> driver through the windshield
@@ -1174,6 +1181,7 @@ export class Car {
     const spin = dvMag * 0.12;
     b.applyTorqueImpulse({ x: (Math.random() - 0.5) * I.x * spin, y: (Math.random() - 0.5) * I.y * spin, z: (Math.random() - 0.5) * I.z * spin }, true);
     this._ignoreDv = 2;
+    if (fall > 0.25 || self) this._chaosT = Math.max(this._chaosT, 1.8);
     if (self) return;
     const src = e.source && e.source !== this && e.source.spec ? e.source : (e.car && e.car !== this && e.car.spec ? e.car : null);
     const dmg = 0.8 * fall * fall * (dv0 / 24) / this.tune.durability * (this.ctx.damageScale ?? 1);
@@ -1243,7 +1251,7 @@ export class Car {
     for (const w of this.wheels) { w.omega = 0; w.spinSpeed = 0; w.contact = false; w.x = 0; w.slipLat = 0; w.slipLong = 0; w.slip = 0; }
     for (const h of this._velHist) h.set(0, 0, 0);
     this.airborne = false; this.airTime = 0; this._landPending = false; this._flipT = 0; this.needsRespawn = false;
-    this._ignoreDv = 3; this._shiftT = 0; this._steerAngle = 0; this.gear = 1; this._revHold = 0; this.scraping = 0;
+    this._ignoreDv = 3; this._shiftT = 0; this._steerAngle = 0; this.gear = 1; this._revHold = 0; this.scraping = 0; this._chaosT = 0;
     if (this.nitroActive) { this.nitroActive = false; bus.emit('car:nitro', { car: this, active: false }); }
     if (repair) {
       this.health = 1; this.engineHealth = 1; this.wrecked = false; this.exploded = false; this._wreckT = 0;
