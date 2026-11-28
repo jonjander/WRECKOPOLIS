@@ -181,6 +181,7 @@ export const PROP_TYPES = {
 };
 
 const MAX_PIECES_PER_BREAK = { low: 5, medium: 9, high: 14 };
+const BREAK_BUDGET = 7; // FIX-HITCH: prop breaks per physics step (explosive = 3 units), see fixedUpdate
 
 // FIX-HANDLING: props up to this mass are "light" — they get Rapier dominance group -1, so in a car contact the car acts as
 // an infinitely heavy body: the prop is flung away at the car's speed while the car's velocity, line and heading are
@@ -352,7 +353,7 @@ export class PropSystem {
 
   _activate(p) {
     if (p.awake || p.broken) return;
-    p.awake = true;
+    p.awake = true; p.moved = true;
     this.active.push(p);
   }
 
@@ -360,9 +361,11 @@ export class PropSystem {
     if (!e || !e.position) return;
     try {
       const c = e.position, R = e.radius || 10, F = e.force || 14;
-      const r2 = R * R;
+      const r2 = R * R, far2 = (R + 6) * (R + 6);
       for (const p of this.props) {
         if (p.broken || !p.body) continue;
+        // FIX-HITCH: a prop that never woke still sits at its placement -> skip far ones without a WASM translation() call
+        if (!p.moved && (p.x - c.x) * (p.x - c.x) + (p.z - c.z) * (p.z - c.z) > far2) continue;
         const t = p.body.translation();
         const dx = t.x - c.x, dy = t.y - c.y, dz = t.z - c.z;
         const d2 = dx * dx + dy * dy + dz * dz;
@@ -444,14 +447,20 @@ export class PropSystem {
   fixedUpdate(dt) {
     this.time += dt;
     try {
+      // FIX-HITCH: a chain reaction used to break 15-25 props (+10 explosions, each fanning out to FX/audio/cars/blood/
+      // debris) inside ONE physics step = a 20-45 ms frame. Spread it: at most BREAK_BUDGET units per step (explosive = 3),
+      // the rest stays queued for the next steps (a 25-prop chain now ripples out over ~0.1 s instead of one frame).
+      let budget = BREAK_BUDGET;
       if (this.pendingBreaks.length) {
         const jobs = this.pendingBreaks; this.pendingBreaks = [];
-        for (const j of jobs) this._break(j);
+        let k = 0;
+        for (; k < jobs.length && budget > 0; k++) { const j = jobs[k]; if (!j.p.broken && j.p.body) budget -= j.p.type.explosive ? 3 : 1; this._break(j); }
+        if (k < jobs.length) this.pendingBreaks = jobs.slice(k).concat(this.pendingBreaks);
       }
       if (this.pendingBlasts.length) {
-        for (let i = this.pendingBlasts.length - 1; i >= 0; i--) {
+        for (let i = this.pendingBlasts.length - 1; i >= 0 && budget > 0; i--) {
           const b = this.pendingBlasts[i];
-          if (this.time >= b.at) { this.pendingBlasts.splice(i, 1); if (!b.p.broken) this._break({ p: b.p, car: b.car, impulse: 1e9 }); }
+          if (this.time >= b.at) { this.pendingBlasts.splice(i, 1); if (!b.p.broken) { budget -= 3; this._break({ p: b.p, car: b.car, impulse: 1e9 }); } }
         }
       }
     } catch (e) { console.error('[props] fixedUpdate failed', e); }

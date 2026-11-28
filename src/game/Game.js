@@ -18,6 +18,10 @@ import { CameraRig } from '../camera/CameraRig.js';
 import { UI } from '../ui/UI.js';
 import { DebugTools } from './debug.js';
 import { Updater } from '../update/Updater.js';
+import { SpikeProfiler, CrashTest } from './spikeprof.js';
+import { prewarmScene } from '../render/prewarm.js';
+import { prewarmCarMaterials } from '../cars/CarModel.js';
+import { createCharacterParts } from '../ragdoll/character.js';
 
 export class Game {
   constructor(canvas) {
@@ -62,6 +66,13 @@ export class Game {
       render: (alpha, dt) => this.render(alpha, dt),
     });
     this.loop.start();
+    // test tooling (FIX-HITCH): frame-spike profiler + scripted crash/explosion scenario, see src/game/spikeprof.js
+    if (args().spikeProf) this.spikeProf = new SpikeProfiler(this);
+    if (args().crashTest) {
+      this.crashTest = new CrashTest(this);
+      const upd = this.update;
+      this.update = (dt, scaledDt) => { upd.call(this, dt, scaledDt); try { this.crashTest.update(); } catch (e) { console.error(e); } };
+    }
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'F11') { e.preventDefault(); settings.fullscreen = !settings.fullscreen; this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
@@ -169,6 +180,9 @@ export class Game {
       mode = createMode(event.def, ctx);
       await mode.load();
       if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      // FIX-HITCH: compile every shader + upload every texture/geometry while the loading screen is still up
+      await this._prewarm(ctx, mode);
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
       this.ctx = ctx; this.mode = mode;
       this.reportedLocalResult = false; this.reportedFinished = false;
       this.audio.setListener(this.camera);
@@ -191,6 +205,66 @@ export class Game {
       // offline nobody else can finish the event -> skip it (DNF) instead of sitting on the loading screen until the hard limit
       if (!this.session.isOnline && token === this.loadingToken) setTimeout(() => { if (token === this.loadingToken && !this.mode) this.session.reportFinished(); }, 1500);
     }
+  }
+
+  /** FIX-HITCH: first-use GPU work (program compiles, texture/geometry uploads) moved into the loading phase. */
+  async _prewarm(ctx, mode) {
+    if (args().noPrewarm) return;
+    // one zero-dt update first: systems that build themselves on the first frame (blood crowd, car visuals) join the scene
+    try { mode.update?.(0, 1); } catch (e) { console.error('[game] warm-up update', e); }
+    const extras = [];
+    let box = null;
+    try { extras.push(...(ctx.fx?.prewarmObjects?.() || [])); } catch {}
+    try { box = new THREE.BoxGeometry(0.1, 0.1, 0.1); for (const m of prewarmCarMaterials()) extras.push(new THREE.Mesh(box, m)); } catch {}
+    // ragdoll body parts are baked per (variant, shirt) on the first ejection / blast launch (~1-3 ms + GPU upload in the
+    // crash frame): bake + upload them now for every driver and every street-crowd look
+    try {
+      const looks = new Map();
+      for (const car of mode.cars?.values?.() || []) { const md = car.model; if (md && md.driverVariant !== undefined) looks.set(md.driverVariant + '|' + md.driverShirt, { variant: md.driverVariant, shirtColor: md.driverShirt }); }
+      for (const t of mode.blood?.crowd?.types || []) looks.set(t.variant + '|' + t.shirt, { variant: t.variant, shirtColor: t.shirt });
+      for (const look of looks.values()) { const { parts } = createCharacterParts(look); for (const k in parts) extras.push(parts[k]); }
+    } catch (e) { console.error('[game] prewarm characters', e); }
+    try { await prewarmScene(this.renderer, ctx.scene, this.camera, { extras, label: `${ctx.def?.kind || 'scene'} (+${extras.length} extras)` }); } catch (e) { console.error('[game] prewarm', e); }
+    box?.dispose();
+    this._warmPhysics(ctx, mode);
+  }
+
+  /**
+   * FIX-HITCH: Rapier's first steps of a fresh world are very expensive (broadphase build + ~120 clustered props waking
+   * and settling: 180 ms for the first frame, then 25-45 ms frames for ~1 s of the countdown). Run those steps now,
+   * behind the loading screen, with the cars disabled (they stay exactly where they were spawned) and no gameplay
+   * handlers (contact events are drained and dropped). Props that moved get re-synced visually by the PropSystem.
+   */
+  _warmPhysics(ctx, mode) {
+    if (args().noPhysWarm) return;
+    const ph = ctx.physics, w = ph?.world;
+    if (!w || !ph.eventQueue) return;
+    const t0 = performance.now();
+    const disabled = [];
+    try {
+      for (const car of mode.cars?.values?.() || []) { const b = car.body; if (b && b.isEnabled?.() !== false) { b.setEnabled(false); disabled.push(b); } }
+      let n = 0, awake = 0;
+      const countAwake = () => { let a = 0; w.bodies.forEach((b) => { if (b.isDynamic() && !b.isSleeping()) a++; }); return a; };
+      const a0 = countAwake();
+      while (n < 60 && performance.now() - t0 < 350) {
+        w.step(ph.eventQueue);
+        ph.eventQueue.drainContactForceEvents(() => {});
+        ph.eventQueue.drainCollisionEvents(() => {});
+        n++;
+        if ((n & 7) === 0) { awake = countAwake(); if (awake === 0) break; }
+      }
+      // props whose bodies moved while settling: let the PropSystem pick them up (it syncs the instance matrix)
+      const ps = mode.track?.props;
+      if (ps && ps._activate) {
+        for (const p of ps.props) {
+          if (!p.body || p.broken) continue;
+          const t = p.body.translation();
+          if (Math.abs(t.x - p.x) + Math.abs(t.z - p.z) + Math.abs(t.y - (p.y + (p.cy || 0) + 0.04)) > 0.01) ps._activate(p);
+        }
+      }
+      console.log(`[prewarm] physics: ${n} steps in ${(performance.now() - t0).toFixed(0)} ms, awake ${a0} -> ${countAwake()}`);
+    } catch (e) { console.error('[prewarm] physics', e); }
+    for (const b of disabled) { try { b.setEnabled(true); } catch {} }
   }
 
   unloadEvent() {
@@ -236,6 +310,8 @@ export class Game {
       ctx.def = { kind: 'attract', trackId: 'downtown', laps: 99, seed: 777, attract: true };
       const mode = createMode(ctx.def, ctx);
       await mode.load();
+      if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
+      await this._prewarm(ctx, mode);
       if (token !== this.loadingToken) { mode.dispose(); this._disposeCtx(ctx); return; }
       this.ctx = ctx; this.mode = mode; this.attract = true;
       mode.start(this.net.time() - 1);

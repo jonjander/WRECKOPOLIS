@@ -34,6 +34,8 @@ import { args } from '../core/env.js';
 function defaultQuality() { try { const a = args().quality; return (typeof a === 'string' && a) || settings.quality || 'high'; } catch { return 'high'; } }
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
+/** Shared materials that only appear mid-race (cracked windshield at damage >= 0.45): compiled/uploaded at event load. */
+export function prewarmCarMaterials() { const S = shared(); return [S.glassCracked]; }
 
 const GRAVITY = -9.81 * 1.25;
 const HALF = 12;
