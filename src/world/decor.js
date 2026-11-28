@@ -95,6 +95,7 @@ export function decorateTrack(track, rng) {
   }
   const ctx = { track, rng, occ, cfg, theme };
   if (L.water) setupWater(ctx);
+  reserveSideStreets(ctx);
   if (cfg.houses) placeHouses(ctx);
   else if (cfg.rows) for (const row of cfg.rows) placeRow(ctx, row);
   placeAlleyBuildings(ctx);
@@ -476,21 +477,65 @@ function placeBillboards(ctx) {
   }
 }
 
-function placeCrosswalks(ctx) {
-  const { track, rng } = ctx;
-  if (ctx.theme === 'industrial') return;
-  const P = track.path, S = P.samples, n = S.length, hw = track.hw;
-  const dec = track.sets.get('decal');
+/** Sample indices of mid-block intersections (crosswalk + traffic lights + closed-off side streets). */
+function crossingIndices(track) {
+  if (track._crossings) return track._crossings;
+  const S = track.path.samples, n = S.length, out = [];
   let last = -999;
   for (let i = 30; i < n - 30; i += 4) {
     if (i - last < 110) continue;
     let straight = true;
     for (let k = -8; k <= 8; k++) if (S[(i + k + n) % n].curvature > 0.006) { straight = false; break; }
     if (!straight) continue;
-    // keep away from jumps
     const t = i / n;
     if (track.jumps.some((j) => t > j.t0 - 0.02 && t < j.t1 + 0.02)) continue;
-    last = i;
+    if (track._nearShortcut && track._nearShortcut(S[i].position.x, S[i].position.z, 30)) continue;
+    last = i; out.push(i);
+  }
+  track._crossings = out;
+  return out;
+}
+
+/** Side streets at each crossing: carve a corridor in the building rows and pave a closed-off street stub (visual). */
+function reserveSideStreets(ctx) {
+  const { track, occ } = ctx;
+  if (ctx.theme === 'industrial' || ctx.theme === 'suburb') return;
+  const S = track.path.samples;
+  const lot = track.sets.get('roadPlain'), side = track.sets.get('sidewalk');
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const i of crossingIndices(track)) {
+    const s = S[i], r = track.rights[i], tg = s.tangent;
+    for (const sg of [-1, 1]) {
+      const sideK = sg < 0 ? 'L' : 'R';
+      const b0 = track.barrierOffset[sideK][i] + 0.9, len = 70, W = 10, SW = 3;
+      const cx = s.position.x + r.x * sg * (b0 + len / 2), cz = s.position.z + r.z * sg * (b0 + len / 2);
+      const yaw = Math.atan2(r.x * sg, r.z * sg);
+      occ.mark(footprint(cx, cz, yaw, W + SW * 2 + 1, len));
+      for (let k = 0; k < len; k += 5) {
+        const pt = (lat, along) => {
+          const x = s.position.x + r.x * sg * along + tg.x * lat, z = s.position.z + r.z * sg * along + tg.z * lat;
+          return new THREE.Vector3(x, track.groundHeightAt(x, z) + 0.06, z);
+        };
+        const a0 = b0 + k, a1 = b0 + k + 5;
+        const q = (l0, l1, set, c, lift) => {
+          const p0 = pt(l0, a0), p1 = pt(l1, a0), p2 = pt(l1, a1), p3 = pt(l0, a1);
+          for (const p of [p0, p1, p2, p3]) p.y += lift;
+          if (sg < 0) set.quad(p0, p1, p2, p3, [l0 / 8, a0 / 8, l1 / 8, a1 / 8], c, up); else set.quad(p1, p0, p3, p2, [l1 / 8, a0 / 8, l0 / 8, a1 / 8], c, up);
+        };
+        q(-W / 2, W / 2, lot, [1, 1, 1], 0);
+        q(-W / 2 - SW, -W / 2, side, col(0xf0ece4), 0.12);
+        q(W / 2, W / 2 + SW, side, col(0xf0ece4), 0.12);
+      }
+    }
+  }
+}
+
+function placeCrosswalks(ctx) {
+  const { track, rng } = ctx;
+  if (ctx.theme === 'industrial') return;
+  const P = track.path, S = P.samples, n = S.length, hw = track.hw;
+  const dec = track.sets.get('decal');
+  for (const i of crossingIndices(track)) {
     const s = S[i], r = track.rights[i], tg = s.tangent, p = s.position;
     const w = 2.6, y = p.y + 0.025;
     const q = (a, b) => V(p.x + r.x * a + tg.x * b, y, p.z + r.z * a + tg.z * b);
