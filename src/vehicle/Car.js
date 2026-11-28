@@ -1317,7 +1317,7 @@ export class Car {
   }
 
   /** Eject the driver through the windshield. Returns the Ragdoll (or null). launchVelocity (world, m/s) overrides the crash velocity. */
-  ejectDriver(launchVelocity = null) {
+  ejectDriver(launchVelocity = null, crashVelocity = null) {
     if (this.driverEjected && this.ragdoll) return this.ragdoll;
     if (this.driverEjected) return null;
     const q = this._curQuat;
@@ -1331,7 +1331,8 @@ export class Car {
     const vel = new THREE.Vector3();
     if (launchVelocity) vel.set(launchVelocity.x || 0, launchVelocity.y || 0, launchVelocity.z || 0);
     else {
-      const pre = this._preImpactVel.lengthSq() > this.velocity.lengthSq() ? this._preImpactVel : this.velocity;
+      // crashVelocity: remote peers pass their recent-velocity estimate so the same arc logic runs everywhere
+      const pre = crashVelocity || (this._preImpactVel.lengthSq() > this.velocity.lengthSq() ? this._preImpactVel : this.velocity);
       const sp = pre.length();
       vel.copy(pre).multiplyScalar(0.82).addScaledVector(_worldUp, 5 + sp * 0.24 + Math.random() * 2);
       // whatever stopped the car is probably right in front: pop the driver up and over it in a big arc
@@ -1462,7 +1463,7 @@ export class Car {
       if (s.de && !this.driverEjected) {
         let best = this._velHist[0];
         for (const h of this._velHist) if (h.lengthSq() > best.lengthSq()) best = h;
-        this.ejectDriver(_v3.copy(best).multiplyScalar(0.82).addScaledVector(_worldUp, 5 + best.length() * 0.24));
+        this.ejectDriver(null, this._preImpactVel.copy(best));
       }
       else if (!s.de && this.driverEjected) this.restoreDriver();
     }
