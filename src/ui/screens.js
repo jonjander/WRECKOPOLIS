@@ -706,7 +706,18 @@ export class PauseScreen extends Screen {
     const online = !!g.session?.isOnline;
     this.el.appendChild(h('div', 'wk-dim'));
     const wrap = h('div', 'wk-pause'); const p = h('div', 'wk-panel'); p.style.padding = '1.6rem 2rem 1.8rem'; const u = h('div', 'wk-unskew');
-    u.innerHTML = `<div class="wk-h1" style="font-size:3rem;margin-bottom:.3rem">PAUSED</div><div class="wk-hint" style="margin-bottom:1rem">${online ? 'THE RACE GOES ON WITHOUT YOU!' : pick(['TAKE A BREATH.', 'THE WALL WILL WAIT.', 'HYDRATE. THEN DESTROY.'])}</div>`;
+    // event summary line: track/stunt · lap · position
+    let info = '';
+    try {
+      const def = g.mode?.def || {};
+      const hs = g.mode?.getHudState?.() || {};
+      const bits = [def.kind === 'stunt' ? stuntName(def.stuntId) : trackName(def.trackId)];
+      if (hs.laps > 0 && def.kind === 'race') bits.push(`LAP ${Math.max(1, Math.min(hs.laps, hs.lap || 1))}/${hs.laps}`);
+      if (hs.position > 0 && hs.total > 0) bits.push(`${hs.position}${ordinal(hs.position)} OF ${hs.total}`);
+      if (hs.stunt) bits.push(`ATTEMPT ${hs.stunt.attempt || 1}/${hs.stunt.attempts || 3}`);
+      info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase())).join(' · ');
+    } catch {}
+    u.innerHTML = `<div class="wk-h1" style="font-size:3rem;margin-bottom:.3rem">PAUSED</div>${info ? `<div class="wk-tag" style="background:var(--c);color:var(--ink);margin:.1rem 0 .5rem">${info}</div>` : ''}<div class="wk-hint" style="margin-bottom:1rem">${online ? 'THE RACE GOES ON WITHOUT YOU!' : pick(['TAKE A BREATH.', 'THE WALL WILL WAIT.', 'HYDRATE. THEN DESTROY.'])}</div>`;
     this.menu = new Menu(ui, [
       { label: 'RESUME', cls: 'go', action: () => this.back() },
       { label: 'OPTIONS', action: () => ui.show('options', { from: 'pause' }) },
