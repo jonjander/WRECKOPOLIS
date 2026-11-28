@@ -361,6 +361,7 @@ class Track {
     this._buildTerrain(rng);
     this._buildBarriers();
     this._buildShortcuts();
+    try { this._buildJumpWings(); } catch (e) { console.error('[track] jump wings failed', e); }
     this._buildStartGantry();
     // checkpoints
     const CP = 16;
@@ -399,7 +400,7 @@ class Track {
    *   [{position: Vector3 road centre, dir: unit horizontal Vector3 across the road (points to the track's RIGHT side),
    *     width: road width (m), halfWidth, curb: distance centre->kerb (= halfWidth), sidewalkOuter: centre->outer sidewalk edge,
    *     t: lap fraction, index: path sample index, kind: 'crosswalk' (painted, traffic lights) | 'jaywalk' (mid-block)}]
-   * track.sidewalks: [{side: 'L'|'R', offset (m from centre), points: Vector3[] (closed loop, ~4 m apart, sidewalk top), ts: lap fractions}]
+   * track.sidewalks: [{side: 'L'|'R', offset (m from centre), points: Vector3[] (closed loop, every 4th path sample ~8 m apart, sidewalk top), ts: lap fractions}]
    */
   _exposeCrossings() {
     const S = this.path.samples, n = S.length, hw = this.hw, sw = this.sw || 3;
@@ -797,6 +798,89 @@ class Track {
       });
       this.shortcuts.push({ def, pts, width: def.width || 9, len, tA: iA / n, tB: iB / n, surface: def.surface || 'asphalt', style: def.style || 'alley', side });
     }
+  }
+
+  /**
+   * Kickers must not drop off at the sides (a car hitting one half-on used to flip):
+   *  - main-road jumps raise road + sidewalk into a causeway. Where a verge lies between the sidewalk and the barrier
+   *    (barrier follows the raised profile) the verge is raised into a deck up to the barrier, and outside the barrier a
+   *    slope runs down to the terrain so nothing floats.
+   *  - shortcut kickers (narrow dirt ramps) get sloped side wings down to the terrain on both sides.
+   * Visual + physics (static trimesh).
+   */
+  _buildJumpWings() {
+    const S = this.path.samples, n = S.length, hw = this.hw, sw = this.sw;
+    const theme = this.def.theme;
+    const verge = theme === 'suburb' ? col(0x5cc44a) : theme === 'beach' ? col(0xf0dca0) : col(0xd8d2c8);
+    const fl = this.sets.get('flat');
+    const phys = new MeshBuilder();
+    const quadUp = (a, b, c, d, color) => {
+      // keep faces pointing up (flip winding if needed), push visual + physics
+      const nx = (c.y - a.y) * (d.z - b.z) - (c.z - a.z) * (d.y - b.y);
+      const ny = (c.z - a.z) * (d.x - b.x) - (c.x - a.x) * (d.z - b.z);
+      if (ny < 0 || (ny === 0 && nx < 0)) { const t = b; b = d; d = t; }
+      fl.quad(a, b, c, d, null, color);
+      const k = phys.pos.length / 3;
+      for (const q of [a, b, c, d]) phys.pos.push(q.x, q.y, q.z);
+      phys.idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    };
+    const tH = (x, z) => { const y = this._terrainH(x, z); return Number.isFinite(y) ? y : 0; };
+    // --- main-road jumps
+    if (this.cross) {
+      for (const j of this.jumps) {
+        const i0 = Math.floor(j.t0 * n) - 6, i1 = Math.ceil(j.t1 * n) + 6;
+        for (const side of ['L', 'R']) {
+          const sg = side === 'R' ? 1 : -1;
+          const rows = [];
+          for (let ii = i0; ii <= i1; ii++) {
+            const i = ((ii % n) + n) % n;
+            const p = S[i].position, rgt = this.rights[i], bo = this.barrierOffset[side][i];
+            const at = (lat, y) => new THREE.Vector3(p.x + rgt.x * sg * lat, y, p.z + rgt.z * sg * lat);
+            const edgeY = p.y + 0.16;
+            const hasVerge = bo > hw + sw + 0.6;
+            const inner = hasVerge ? hw + sw : bo + 0.6;           // deck starts at the sidewalk edge (verge) or behind the barrier
+            const deckEnd = hasVerge ? bo + 0.9 : inner;           // raised deck runs to just behind the barrier
+            const gOut = tH(p.x + rgt.x * sg * (deckEnd + 4), p.z + rgt.z * sg * (deckEnd + 4));
+            const drop = edgeY - gOut;
+            const W = Math.min(12, Math.max(0, drop) * 1.7);
+            const outY = tH(p.x + rgt.x * sg * (deckEnd + W), p.z + rgt.z * sg * (deckEnd + W)) - 0.15;
+            rows.push({ ok: drop > 0.2, deck: hasVerge, a: at(inner, Math.max(edgeY, tH(p.x + rgt.x * sg * inner, p.z + rgt.z * sg * inner) + 0.05)),
+              b: at(deckEnd, Math.max(edgeY, gOut + 0.05)), c: at(deckEnd + W, outY) });
+          }
+          for (let k = 0; k < rows.length - 1; k++) {
+            const A = rows[k], B = rows[k + 1];
+            if (!A.ok && !B.ok) continue;
+            if (A.deck && B.deck) quadUp(A.a, A.b, B.b, B.a, verge);
+            quadUp(A.b, A.c, B.c, B.b, shade(verge, 0.9));
+          }
+        }
+      }
+    }
+    // --- shortcut kickers
+    for (const sc of this.shortcuts || []) {
+      if (!sc.def.jump) continue;
+      const pts = sc.pts, m = pts.length, half = sc.width / 2;
+      const color = sc.surface === 'dirt' ? col(0xb88a58) : shade(verge, 0.95);
+      for (const sg of [-1, 1]) {
+        const rows = [];
+        for (let k = 0; k < m; k++) {
+          const a = pts[Math.max(0, k - 1)], b = pts[Math.min(m - 1, k + 1)];
+          const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
+          const rx = -tz / tl * sg, rz = tx / tl * sg;
+          const e = new THREE.Vector3(pts[k].x + rx * half, pts[k].y, pts[k].z + rz * half);
+          const g = tH(e.x + rx * 3, e.z + rz * 3);
+          const drop = e.y - g;
+          const W = Math.min(9, Math.max(0, drop) * 2.6);
+          rows.push({ ok: drop > 0.2, e, o: new THREE.Vector3(e.x + rx * W, tH(e.x + rx * W, e.z + rz * W) - 0.1, e.z + rz * W) });
+        }
+        for (let k = 0; k < rows.length - 1; k++) {
+          const A = rows[k], B = rows[k + 1];
+          if (!A.ok && !B.ok) continue;
+          quadUp(A.e, A.o, B.o, B.e, color);
+        }
+      }
+    }
+    if (phys.idx.length) this._trimesh(phys, theme === 'suburb' ? 'grass' : 'asphalt', 'concrete', 0.9);
   }
 
   _buildShortcuts() {

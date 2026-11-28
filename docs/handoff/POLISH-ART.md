@@ -3,6 +3,35 @@
 Branch `polish/art`. Files touched: `src/world/*` (not `stadium.js`), `src/cars/CarModel.js`, `src/fx/FX.js`, `src/fx/post.js`,
 `src/render/renderer.js`, new `src/render/nanprobe.js`, new `src/world/life.js`.
 
+## Round 2 (08:42–09:30)
+1. **`track.crossings`** (committed on its own, for the BLOOD MODE agent; `Track._exposeCrossings`). It is deterministic
+   from the seed and is an empty array on arenas.
+   - Format: `[{position: Vector3 (road centre), dir: unit horizontal Vector3 across the road (toward the track's right),
+     width, halfWidth, curb, sidewalkOuter, t (lap fraction), index (path sample), kind: 'crosswalk' | 'jaywalk'}]`.
+   - Crosswalks are the painted crossings with traffic lights.
+   - Jaywalk spots are mid-block, on straight-ish road, away from crosswalks, jumps, shortcuts and water.
+   - Counts: downtown 10 (6 crosswalks + 4 jaywalk), suburbs 11, docks 6 (jaywalk only; docks has no painted crosswalks),
+     boardwalk 11.
+   - **`track.sidewalks`**: `[{side: 'L'|'R', offset, points: Vector3[] (closed loop, about 8 m apart, on the sidewalk
+     top), ts}]`.
+2. **Derby spawn safety** (`arena.js`):
+   - No `boom` or `propane` within 14 m of any spawn slot, or within a 32 m × 6.8 m lane in front of any slot. Such props
+     are swapped for inert barrels.
+   - No props at all within 4.5 m of a slot. The junk piles used to sit right on the spawn ring.
+   - Added 5 red-barrel pyramids with a propane core further in, around the centre ramps, outside every lane
+     (`track.boomSpots`).
+   - Verified: 20/20 cars alive at 8 s, with no early chain reaction.
+3. **Kicker side drop-offs** (`Track._buildJumpWings`, visual and physics):
+   - Main-road jumps raise road and sidewalk into a causeway, and the barrier follows the raised profile. On tracks with
+     verges (suburbs, 7 m), the verge between the sidewalk and the barrier stayed at terrain level, so the causeway had a
+     cliff edge. The verge is now raised into a deck up to the barrier. Outside the barrier a slope runs down to the
+     terrain, so the barrier no longer floats.
+   - Shortcut kickers get sloped side wings down to the terrain. On the suburbs construction kicker these sit behind the
+     plywood walls.
+4. **Chain-reaction spots on every circuit** (`decor.js placeCornerClusters`). At the exits of the 2 corners with the
+   longest run-up there is now a 7 m long triple row of red barrels with propane cores on the asphalt edge, where a wide
+   line ends. This adds to the per-corner explosive parties and the barrel pyramids at every other corner.
+
 ## 1. NaN / black-pixel bug: found and fixed
 **Root cause:** the nitro flame cone shader in `src/fx/FX.js` (`_createFlameResources`) computed `pow(1.0 - v, 1.3)` and
 `pow(vRim, 1.4)` straight from varyings. With **MSAA** (medium/high, never low) the GPU evaluates edge pixels at the pixel

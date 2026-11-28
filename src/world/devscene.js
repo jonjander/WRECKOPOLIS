@@ -84,7 +84,7 @@ export async function run(ctx, args) {
     const def = args.tod ? { ...def0, timeOfDay: String(args.tod) } : def0;
     const t1 = performance.now();
     track = await buildTrack(def, ctx);
-    console.log(`[world-dev] track ${def.id} built in ${(performance.now() - t1).toFixed(0)} ms: length=${track.path.length.toFixed(0)}m props=${track.props.props.length} propTypes=${track.props.drawCalls} spawns=${track.spawnPoints.length} cps=${track.checkpoints.length}`);
+    console.log(`[world-dev] track ${def.id} built in ${(performance.now() - t1).toFixed(0)} ms: length=${track.path.length.toFixed(0)}m jumps=${track.jumps.map((j) => j.t0.toFixed(3) + "-" + j.tTop.toFixed(3) + "-" + j.t1.toFixed(3)).join(" ")} props=${track.props.props.length} propTypes=${track.props.drawCalls} spawns=${track.spawnPoints.length} cps=${track.checkpoints.length}`);
   }
 
   // find an explosive prop to detonate
