@@ -10,6 +10,7 @@ import { Disposer, canvasTexture, drawSignText, mergeColored, mat } from './art.
 import { createCurling } from './ev_curling.js';
 import { createFieldGoal } from './ev_fieldgoal.js';
 import { createRingOfFire } from './ev_ringoffire.js';
+import { createSkiJump } from './ev_skijump.js';
 
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -529,6 +530,7 @@ export const STUNTS = [
   { id: 'curling', name: 'BROOM BROOM', desc: 'Human curling! Skip onto the ice, slide into the house. Closest to the button wins.', unit: 'pts', variant: 'field', aim: { min: 2, max: 32, def: 8 }, autoAngle: [4, 10], hint: 'Launch low · HOLD GAS while sliding = SWEEP', tieProne: true, barrierS: 0, create: createCurling },
   { id: 'fieldgoal', name: 'SPLIT THE UPRIGHTS', desc: 'Human field goal! Over the bar, between the posts. The posts move back every round.', unit: 'pts', variant: 'field', aim: { min: 10, max: 65, def: 35 }, autoAngle: [36, 46], hint: 'Over the crossbar · posts at 60 / 85 / 110 m', tieProne: true, barrierS: 0, create: createFieldGoal },
   { id: 'ringoffire', name: 'BLAZING HOOPS', desc: 'Three burning circus hoops high above the field. Fly through the fire, try not to get singed.', unit: 'pts', variant: 'field', aim: { min: 8, max: 60, def: 32 }, autoAngle: [30, 38], hint: 'Mid angle · steer LEFT/RIGHT in the air', barrierS: 0, create: createRingOfFire },
+  { id: 'skijump', name: 'SNOW WAY!', desc: 'A real ski-jump hill. Roll down the inrun, eject at the table, fly past the K-point. Distance + style.', unit: 'pts', variant: 'skijump', aim: { min: 0, max: 22, def: 6 }, autoAngle: [4, 9], hint: 'Low launch at the table · HOLD GAS in the air = V-STYLE', barrierS: 0, runwayVariants: false, create: createSkiJump },
 ];
 
 export const STUNT_BY_ID = Object.fromEntries(STUNTS.map((s) => [s.id, s]));
