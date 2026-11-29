@@ -1,7 +1,16 @@
 // Stunt event catalog + per-event targets/scoring (owned by MODES agent).
 // Each entry: {id, name, desc, unit, variant, aim:{min,max,def}, autoAngle:[lo,hi], hint, create(mode) -> event}
-// event = { reset(attemptIdx), onLaunch(), step(dt, R), done(R) -> bool, result(R) -> {score, text, sub, landing:{x,z}, great},
-//           aiAttempt(rng, skill, idx) -> {score, s, lat}, label?(), update(dt), dispose() }
+//   optional (FIX-STUNTFLOW, all backward compatible — omit them and you get the defaults):
+//     format: {type:'best'|'sum'|'bowling', rounds|frames, noun, tiebreak}  scoring series (./format.js; default best of 3)
+//     runways: ['straight','scurve','obstacles']   run-up variants this event allows (default all three, seeded per event)
+//     barrier: false                               no crash barrier on the lip (default: the "stopräcke" is there)
+//     crashAngle: deg, crashSpeedK: 0..1           how the barrier throws the driver (default 24 deg, 0.8 x release speed)
+// event = { reset(attemptIdx, shot), onLaunch(), step(dt, R), done(R) -> bool, result(R) -> {score, text, sub, landing:{x,z}, great},
+//           aiAttempt(rng, skill, idx, info) -> {score, s, lat}, label?(), update(dt), dispose() }
+//   shot (reset)  = {round, ball, fresh, standing, fill, label, tb?}: which shot of the series this is (bowling: fresh =
+//                   full rack, else only the pins left standing; tb = tie-break round). Events that don't care ignore it.
+//   info (aiAttempt) = shot info + {runway, runwayK (CPU speed factor of the run-up variant, <= 1), nudge: true}
+//   The mid-air hop (StuntMode._nudge, +3.5 m/s up, 2 per flight) and the crash barrier need nothing from events.
 // R (ragdoll tracking, updated by StuntMode every fixed step): {pos, vel, prev, t, touchdown: Vector3|null, touchdownT, restT}
 // Landing frame helpers on mode: mode.toWorld(s, lat, y, out) / mode.frameOf(pos) -> {s, lat}   (s = distance from ramp lip)
 import * as THREE from 'three';
@@ -60,9 +69,11 @@ function createLongJump(mode) {
       return { score, text: `${score.toFixed(1)} M`, sub: d > 120 ? 'POSTAGE PAID!' : d > 95 ? 'Special delivery!' : d > 60 ? 'Return to sender' : 'Insufficient postage', landing: landingOf(R), great: d > 100 };
     },
     liveLabel(R) { const d = Math.max(0, mode.frameOf(R.touchdown || R.pos).s); return R.touchdown ? `LANDED ${d.toFixed(1)} M` : `${d.toFixed(1)} M`; },
-    aiAttempt(rng, skill) {
-      // (no nitro in stunts since 2026-11-28: launches depend on the car's own speed, ~85-135 m typical for a human)
-      const d = clamp(85 + skill * 55 + rng.gauss() * 12, 30, 158);
+    aiAttempt(rng, skill, idx, info) {
+      // (no nitro in stunts since 2026-11-28: launches depend on the car's own speed, ~85-135 m typical for a human;
+      //  FIX-STUNTFLOW: + up to ~10 m from mid-air hops, x runwayK for S-curve / obstacle run-ups)
+      const k = info && info.runwayK ? info.runwayK : 1;
+      const d = clamp((85 + skill * 55 + rng.gauss() * 12) * k + (info && info.nudge ? skill * 10 : 0), 30, 168);
       return { score: Math.round(d * 10) / 10, s: d, lat: rng.gauss() * 8 };
     },
     update() {},
@@ -155,9 +166,9 @@ function createHighJump(mode) {
       }
       return { score, text, sub, landing: landingOf(R), great: score > 30 };
     },
-    aiAttempt(rng, skill) {
+    aiAttempt(rng, skill, idx, info) {
       if (rng.next() > 0.45 + skill * 0.35) return { score: 0, s: S_BAR - rng.range(5, 25), lat: rng.gauss() * 6 };
-      const h = clamp(14 + skill * 24 + rng.gauss() * 5, 12.5, 50);
+      const h = clamp(14 + skill * 24 + rng.gauss() * 5 + (info && info.nudge ? skill * 3 : 0), 12.5, 52);
       return { score: Math.round(h * 10) / 10, s: S_BAR + rng.range(10, 45), lat: rng.gauss() * 6 };
     },
     label() { return `BAR ${st.barH.toFixed(1)} M`; },
@@ -221,12 +232,18 @@ function createBowling(mode) {
       body.sleep();
       const mesh = new THREE.Mesh(pinGeo, pinMat); mesh.castShadow = true; mesh.position.copy(home);
       B.group.add(mesh);
-      pins.push({ body, mesh, home, down: false });
+      pins.push({ body, mesh, home, down: false, active: true });
     }
   }
+  // FIX-STUNTFLOW frames: knocked pins are swept away before the 2nd ball of a frame (only `active` pins count)
+  const setActive = (p, on) => {
+    p.active = on; p.mesh.visible = on;
+    try { if (typeof p.body.setEnabled === 'function') p.body.setEnabled(on); else if (!on) p.body.setTranslation({ x: p.home.x, y: -400, z: p.home.z }, true); } catch {}
+  };
   const countDown = () => {
     let n = 0;
     for (const p of pins) {
+      if (!p.active) continue;
       const t = p.body.translation(), r = p.body.rotation();
       const up = 1 - 2 * (r.x * r.x + r.z * r.z);
       const dx = t.x - p.home.x, dz = t.z - p.home.z;
@@ -235,14 +252,21 @@ function createBowling(mode) {
     }
     return n;
   };
-  const pinsMoving = () => { for (const p of pins) { if (p.body.isSleeping()) continue; const v = p.body.linvel(); if (v.x * v.x + v.y * v.y + v.z * v.z > 0.3) return true; } return false; };
+  const pinsMoving = () => { for (const p of pins) { if (!p.active || p.body.isSleeping()) continue; const v = p.body.linvel(); if (v.x * v.x + v.y * v.y + v.z * v.z > 0.3) return true; } return false; };
+  let standing = 10;
   return {
-    reset() {
+    reset(idx, shot) {
+      // fresh rack (1st ball of a frame, tie-breaks, fill balls after a strike/spare) or only the pins left standing
+      const fresh = !shot || shot.fresh !== false;
       for (const p of pins) {
+        if (fresh) setActive(p, true);
+        else if (p.down) setActive(p, false);
+        if (!p.active) { p.down = false; continue; }
         p.body.setTranslation(p.home, true); p.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
         p.body.setLinvel({ x: 0, y: 0, z: 0 }, true); p.body.setAngvel({ x: 0, y: 0, z: 0 }, true); p.body.sleep(); p.down = false;
         p.mesh.position.copy(p.home); p.mesh.quaternion.identity();
       }
+      standing = pins.filter((p) => p.active).length;
     },
     onLaunch() {}, step() {},
     done(R) {
@@ -251,22 +275,25 @@ function createBowling(mode) {
       return (since > 2.5 && R.restT > 0.6 && !pinsMoving()) || since > 7;
     },
     result(R) {
+      // FIX-STUNTFLOW: real ten-pin scoring over frames (format 'bowling'): a shot = the pins this ball knocked down.
+      // StuntMode turns a full rack into "STRIKE!" and cleared leftovers into "SPARE!".
       const n = countDown();
-      const strike = n === 10;
-      const score = n * 10 + (strike ? 100 : 0);
-      const text = strike ? 'STRIKE!' : n === 0 ? 'GUTTER BALL!' : `${n} PIN${n > 1 ? 'S' : ''}`;
-      const sub = strike ? '+100 strike bonus, your majesty' : n >= 7 ? 'So close to royalty' : n === 0 ? 'The pins are laughing at you' : `${score} points`;
-      return { score, text, sub, landing: landingOf(R), great: n >= 8 };
+      const all = n === standing && standing > 0;
+      const text = n === 0 ? 'GUTTER BALL!' : all && standing < 10 ? 'CLEANED UP!' : `${n} PIN${n > 1 ? 'S' : ''}`;
+      const sub = n === 0 ? 'The pins are laughing at you' : n >= 7 ? 'So close to royalty' : standing - n > 0 ? `${standing - n} still standing` : 'Rack cleared';
+      return { score: n, text, sub, landing: landingOf(R), great: all && n >= 3 };
     },
-    aiAttempt(rng, skill) {
-      const n = clamp(Math.round(skill * 9 + rng.gauss() * 3.5), 0, 10);
-      return { score: n * 10 + (n === 10 ? 100 : 0), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
+    aiAttempt(rng, skill, idx, info) {
+      const up = info && info.standing !== undefined ? info.standing : 10;
+      const fresh = !info || info.fresh !== false;
+      const n = fresh ? clamp(Math.round(skill * 9.6 + rng.gauss() * 3.2), 0, 10) : clamp(Math.round(up * (0.35 + skill * 0.6) + rng.gauss() * 1.6), 0, up);
+      return { score: Math.min(up, n), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
     },
     aimTarget() { return { s: S_PINS - 1.5, y: 2.2 }; },
     liveLabel(R) { if (!R.touchdown) return null; const n = countDown(); return n ? `PINS DOWN: ${n}` : 'ROLLING...'; },
     update() {
       for (const p of pins) {
-        if (p.body.isSleeping()) continue;
+        if (!p.active || p.body.isSleeping()) continue;
         const t = p.body.translation(), r = p.body.rotation();
         p.mesh.position.set(t.x, t.y, t.z); p.mesh.quaternion.set(r.x, r.y, r.z, r.w);
       }
@@ -397,7 +424,7 @@ function createDarts(mode) {
       return { score: d.score, text: d.score ? d.label : 'MISS!', sub, landing: { x: p.x, z: p.z }, great: d.score >= 40 };
     },
     aiAttempt(rng, skill) {
-      const sig = 10 - skill * 6;
+      const sig = 9.5 - skill * 6; // (FIX-STUNTFLOW: hops let humans correct the line a little)
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds * ct, lat: dl };
     },
@@ -478,7 +505,8 @@ function createHoops(mode) {
       return { score, text: 'AIR BALL!', sub: `Missed by ${Math.max(0, st.minD - RIM_R).toFixed(1)} m`, landing: landingOf(R), great: false };
     },
     aiAttempt(rng, skill) {
-      if (rng.next() < 0.22 + skill * 0.38) { const d = rng.next() * RIM_R * 0.9; return { score: 100 + Math.round((1 - d / RIM_R) * 50), s: S_H + rng.range(-3, 3), lat: rng.gauss() * 2 }; }
+      // (FIX-STUNTFLOW: a bit more dunks — humans can now hop up to the rim)
+      if (rng.next() < 0.28 + skill * 0.4) { const d = rng.next() * RIM_R * 0.9; return { score: 100 + Math.round((1 - d / RIM_R) * 50), s: S_H + rng.range(-3, 3), lat: rng.gauss() * 2 }; }
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
@@ -548,9 +576,9 @@ function createSkipping(mode) {
       const sub = st.skips >= 6 ? 'Stone cold legend!' : st.skips ? `${score} points` : st.landedDry ? 'Missed the lake. Somehow.' : 'Sank like a brick. Go flatter!';
       return { score, text, sub, landing: { x: p.x, z: p.z }, great: st.skips >= 5 };
     },
-    aiAttempt(rng, skill) {
+    aiAttempt(rng, skill, idx, info) {
       const skips = clamp(Math.round(2 + skill * 8 + rng.gauss() * 2), 0, 12);
-      const d = clamp(110 + skips * 9 + rng.gauss() * 15, 20, 240);
+      const d = clamp((110 + skips * 9 + rng.gauss() * 15) * (info && info.runwayK ? info.runwayK : 1), 20, 240);
       return { score: Math.round(skips * d), s: d, lat: rng.gauss() * 10 };
     },
     update() {},
@@ -561,9 +589,11 @@ function createSkipping(mode) {
 export const STUNTS = [
   { id: 'longjump', name: 'AIR MAIL', desc: 'Launch yourself through the windshield. Farthest landing wins.', unit: 'm', variant: 'field', aim: { min: 5, max: 60, def: 30 }, autoAngle: [32, 44], hint: 'Fast run-up, ~40 degree launch', recordLine: true, create: createLongJump },
   { id: 'highjump', name: 'SKY SCRAPER', desc: 'Clear the bar between two towers. It goes up every time you make it.', unit: 'm', variant: 'field', aim: { min: 5, max: 70, def: 45 }, autoAngle: [48, 58], hint: 'Steep angle, max speed', create: createHighJump },
-  { id: 'bowling', name: 'STRIKE KING', desc: 'You are the bowling ball. Ten giant pins. Do the math.', unit: 'pts', variant: 'field', aim: { min: 3, max: 50, def: 16 }, autoAngle: [14, 19], hint: 'Low and fast, slide into the pins', create: createBowling },
-  { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 28 }, autoAngle: [26, 34], hint: 'Fly INTO the board · bullseye = 50, treble x3', create: createDarts },
-  { id: 'hoops', name: 'SLAM DUNK', desc: 'Fly through a giant basketball hoop. Nothing but net!', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 20 }, autoAngle: [17, 23], hint: 'Drop through the rim from above', create: createHoops },
+  // FIX-STUNTFLOW: events where everybody maxes out play a series: bowling = 3 real frames (strikes + spares), darts and
+  // hoops = 3 rounds that add up; every event gets sudden-death tie-breaks when the top total is shared (./format.js)
+  { id: 'bowling', name: 'STRIKE KING', desc: 'You are the bowling ball. Ten giant pins, three frames, real bowling rules.', unit: 'pts', variant: 'field', aim: { min: 3, max: 50, def: 16 }, autoAngle: [14, 19], hint: 'Low and fast, slide into the pins', format: { type: 'bowling', frames: 3 }, create: createBowling },
+  { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart. Three darts, total score.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 28 }, autoAngle: [26, 34], hint: 'Fly INTO the board · bullseye = 50, treble x3', format: { type: 'sum', rounds: 3, noun: 'DART' }, create: createDarts },
+  { id: 'hoops', name: 'SLAM DUNK', desc: 'Fly through a giant basketball hoop. Three shots, total score. Nothing but net!', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 20 }, autoAngle: [17, 23], hint: 'Drop through the rim from above', format: { type: 'sum', rounds: 3, noun: 'SHOT' }, create: createHoops },
   { id: 'skipping', name: 'STONE COLD SKIP', desc: 'Skip across the lake like a pebble. Skips x distance.', unit: 'pts', variant: 'water', aim: { min: 2, max: 45, def: 8 }, autoAngle: [5, 11], hint: 'Flat angle + big speed = skips', create: createSkipping },
   // FIX-EJECTSTUNTS (event code in ev_*.js). Catalog keys follow FIX-STUNTFLOW's (ignored by older StuntModes):
   // format = scoring series (./format.js), runways = allowed run-up variants, crashAngle/crashSpeedK = crash-barrier throw.

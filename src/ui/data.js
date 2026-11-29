@@ -29,7 +29,7 @@ export const TIPS = [
   'Big air = big nitro. Bigger air = bigger hospital bills.',
   'Heavy cars hit harder. Light cars run away faster. Pick your therapy in the GARAGE.',
   'Derby: last car running wins. Protect your front end, that\'s where the engine lives.',
-  'Stunts: build speed, HOLD CTRL (pad: A) near the ramp for slow-mo aim, RELEASE to fling your driver.',
+  'Stunts: build speed, HOLD CTRL (pad: A) near the ramp for slow-mo aim, RELEASE to fling your driver. TAP in the air to hop.',
   'Press C (pad: VIEW) to swap cameras. Hold B to see who you just ruined.',
   'Handbrake (SPACE / X) throws the tail out. Drifting fills nitro too.',
   'Press TAB for the scoreboard. Admire your crimes.',
@@ -43,7 +43,7 @@ export const TIPS = [
 export const KIND_TIPS = {
   race: ['Race: shortcuts exist. So do walls. Learn which is which.', 'Race: draft behind a rival, then boost past on the straight.'],
   derby: ['Derby: speed is armour. In a crash the FASTER car takes less and dishes out more. Never get caught parked.', 'Derby: walls bite now. Bounce off a rival, not the concrete.'],
-  stunt: ['Stunts: three attempts, only your best counts. Go big on the last one.', 'Stunts: no nitro here. Your car\'s own speed is your launch speed.'],
+  stunt: ['Stunts: TAP CTRL (pad: A) in mid-air for a little hop. Two per flight. Timing is everything.', 'Stunts: no auto-launch. Release before the crash wall on the ramp, or the wall throws you out the hard way.', 'Stunts: bowling, darts and hoops add up every round. A tie at the top goes to sudden death.', 'Stunts: no nitro here. Your car\'s own speed is your launch speed.'],
 };
 
 /** How-to-play controls table: [action, keyboard, gamepad]. */

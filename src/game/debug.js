@@ -22,6 +22,8 @@
 //   --shotScreen=podium:scratch/p.png     screenshot 1.5 s after a UI screen opens (first time only; comma-separate several)
 //   --spikeProf [--crashTest]             frame-spike profiler + scripted crash/explosion scenario (src/game/spikeprof.js)
 //   --noPrewarm / --noPhysWarm            skip the event-load GPU prewarm / physics settle (A/B tests, see FIX-HITCH.md)
+//   stunts (FIX-STUNTFLOW.md): --runway=straight|scurve|obstacles  --autoCrash[=never]  --stuntScore=N --cpuScore=N
+//                              --cpuTbScore=N (force ties / tie-breaks)  --stuntShots=<prefix>  --keyDebug  --stuntKeyTest
 //   --seed=N                              (with --quick) fixed event seed (same track/prop/crowd layout every run)
 //   --detDump[=file.json]                 after load: log a fingerprint of everything that must match across peers (props,
 //                                         crowd roster, crossings, players/AI, stunt layout) + write the full dump (FIX-WEB.md)

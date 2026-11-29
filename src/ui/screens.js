@@ -35,7 +35,7 @@ export function stuntList() {
   try {
     const ev = MODES.EVENT_TYPES;
     const s = Array.isArray(ev) ? ev.filter((e) => e && e.kind === 'stunt' && (e.stuntId || e.id)) : [];
-    if (s.length) return s.map((e) => ({ stuntId: e.stuntId || e.id, name: String(e.name || e.stuntId).toUpperCase(), desc: e.desc || '', flow: e.flow || null }));
+    if (s.length) return s.map((e) => ({ stuntId: e.stuntId || e.id, name: String(e.name || e.stuntId).toUpperCase(), desc: e.desc || '', flow: e.flow || null, sub: e.sub || '' }));
   } catch {}
   return FALLBACK_STUNTS;
 }
@@ -744,7 +744,7 @@ export class LoadingScreen extends Screen {
     const idx = sess?.playlist?.length > 1 ? `${cupName}EVENT ${(sess.eventIndex ?? 0) + 1} OF ${sess.playlist.length}` : (this.game.session?.isOnline ? 'ONLINE EVENT' : 'QUICK EVENT');
     const name = kind === 'stunt' ? (stuntName(def.stuntId) || data.name) : (def.name && !/^(race|derby|stunt)\b/i.test(def.name) ? def.name : trackName(def.trackId) || data.name || 'WRECKOPOLIS');
     const tn = trackName(def.trackId);
-    const sub = kind === 'stunt' ? 'STUNT SHOW · 3 ATTEMPTS' : kind === 'derby' ? `${tn || 'THE BOWL'} · LAST CAR RUNNING WINS` : [tn && tn.toUpperCase() !== String(name).toUpperCase() ? tn : '', `${def.laps || 3} LAPS`, `${Object.keys(sess?.players || {}).length || 8} CARS`].filter(Boolean).join(' · ');
+    const sub = kind === 'stunt' ? `STUNT SHOW · ${(stuntList().find((s) => s.stuntId === def.stuntId) || {}).sub || '3 ATTEMPTS'}` : kind === 'derby' ? `${tn || 'THE BOWL'} · LAST CAR RUNNING WINS` : [tn && tn.toUpperCase() !== String(name).toUpperCase() ? tn : '', `${def.laps || 3} LAPS`, `${Object.keys(sess?.players || {}).length || 8} CARS`].filter(Boolean).join(' · ');
     const el = h('div', 'wk-loading');
     let pips = '';
     if (sess?.playlist?.length > 1) { const cur = sess.eventIndex ?? 0; pips = '<div class="wk-load-pips">' + sess.playlist.map((_, i) => `<i class="${i < cur ? 'done' : i === cur ? 'cur' : ''}"></i>`).join('') + '</div>'; }
@@ -811,7 +811,8 @@ export class ResultsScreen extends Screen {
     const nameOf = (id) => this.fakePlayers?.[id]?.name || sess?.players?.[id]?.name || byId[id]?.name || playerName(g, id);
     const colorOf = (id) => this.fakePlayers?.[id]?.color || sess?.players?.[id]?.color || '#fff';
     const carOf = (id) => getSpec(this.fakePlayers?.[id]?.carId || sess?.players?.[id]?.carId)?.name || '';
-    const valHdr = kind === 'race' ? 'TIME' : kind === 'stunt' ? 'BEST' : 'SCORE';
+    // stunts: BEST (best of N) / TOTAL (rounds add up) / PINS (bowling frames) from the mode's result detail
+    const valHdr = kind === 'race' ? 'TIME' : kind === 'stunt' ? (results.find((r) => r.detail?.scoreLabel)?.detail.scoreLabel || 'BEST') : 'SCORE';
     let html = `<div class="hdr"><span>POS</span><span></span><span>DRIVER</span><span style="text-align:right">${valHdr}</span><span style="text-align:right">PTS</span><span style="text-align:right">TOTAL</span></div>`;
     rows.slice(0, 20).forEach((r, i) => {
       const rank = r.rank ?? i + 1;
@@ -819,6 +820,7 @@ export class ResultsScreen extends Screen {
       const sc = r.score ?? r.detail?.score ?? 0;
       let val = r.dnf ? 'DNF' : kind === 'race' ? fmtTime(r.time) : unit === 'm' ? `${Number(sc).toFixed(1)} M` : fmtNum(sc);
       if (r.dnf && r.wrecks) val = 'WRECKED';
+      if (!r.dnf && r.detail?.tbWon) val += ' <small style="font-size:.55em;color:#ff2d92" title="won the sudden-death tie-break">TB</small>';
       const pts = r.points ?? r.pointsGained;
       const tot = standings?.[r.playerId];
       html += `<div class="row${r.playerId === localId ? ' local' : ''}${rank <= 3 ? ' p' + rank : ''}" style="--i:${i}"><span class="rk">${rank}<small style="font-size:.6em">${ordinal(rank)}</small></span><span class="chip" style="background:${escapeHtml(colorOf(r.playerId))}"></span><span class="nm"><b>${escapeHtml(String(nameOf(r.playerId)).toUpperCase())}</b><small>${escapeHtml(carOf(r.playerId).toUpperCase())}</small></span><span class="num">${val}</span><span class="pts">${pts !== undefined ? '+' + pts : ''}</span><span class="num">${tot ?? ''}</span></div>`;
@@ -981,7 +983,7 @@ export class PauseScreen extends Screen {
       const bits = [def.kind === 'stunt' ? stuntName(def.stuntId) : trackName(def.trackId)];
       if (hs.laps > 0 && def.kind === 'race') bits.push(`LAP ${Math.max(1, Math.min(hs.laps, hs.lap || 1))}/${hs.laps}`);
       if (hs.position > 0 && hs.total > 0) bits.push(`${hs.position}${ordinal(hs.position)} OF ${hs.total}`);
-      if (hs.stunt) bits.push(`ATTEMPT ${hs.stunt.attempt || 1}/${hs.stunt.attempts || 3}`);
+      if (hs.stunt) bits.push(hs.stunt.roundLabel || `ATTEMPT ${hs.stunt.attempt || 1}/${hs.stunt.attempts || 3}`);
       // wrap only between the bits ("SURFSIDE BOARDWALK · LAP 3/12 · / 12TH OF 20"), never inside one ("12TH OF / 20")
       info = bits.filter(Boolean).map((b) => escapeHtml(String(b).toUpperCase()).replace(/ /g, '&nbsp;')).join('&nbsp;· ');
     } catch {}
