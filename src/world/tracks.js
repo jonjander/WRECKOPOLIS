@@ -64,6 +64,35 @@ export const TRACKS = [
       terrain: { sandy: true },
     },
   },
+  // FIX-FOREST: forest circuits (theme 'forest', see src/world/forest.js). Extra layout keys:
+  //   foliage 'pine' | 'autumn'   gravel [{from:[x,z], to:[x,z]}] loose-surface road sections (surface 'gravel')
+  //   water {level, lakes:[{x,z,rx,rz,rot}], rivers:[{pts:[[x,z]..], width}]}  natural water (bridges where the road crosses)
+  //   landmarks kinds: lumbermill | lakeside | campsite | rangertower | coveredbridge | waterfall | farm | entrance
+  {
+    id: 'pinecrest', name: 'Pinecrest Rally', type: 'circuit', theme: 'forest', timeOfDay: 'day', laps: 3, seed: 6006,
+    layout: {
+      width: 16, sidewalk: 3.0, radius: 38, startFrac: 0.42, barrier: 'timber', foliage: 'pine', extraL: 1.5, extraR: 1.5,
+      corners: [[-250, -160, 2], [130, -178, 2, 60], [300, -110, 4, 44], [345, 40, 10, 46], [240, 150, 15, 36], [100, 92, 9, 22], [20, 200, 4, 34], [-150, 216, 2, 44], [-330, 150, 3, 40], [-385, -10, 6, 42]],
+      jumps: [{ pos: [175, 122], h: 3.4, up: 24, down: 38 }, { pos: [-331, -70], h: 3.0, up: 22, down: 34 }],
+      gravel: [{ from: [335, -10], to: [55, 150] }, { from: [-300, 190], to: [-386, -40] }],
+      runoffs: [{ pos: [-385, -10], len: 120, side: 'outer', depth: 22 }, { pos: [300, -110], len: 110, side: 'outer', depth: 18 }, { pos: [100, 92], len: 80, side: 'outer', depth: 14 }],
+      landmarks: [{ kind: 'lumbermill', pos: [-392, 60], side: 'L', label: 'PINECREST LUMBER CO.' }, { kind: 'lakeside', pos: [-120, 226] }, { kind: 'entrance', pos: [-60, -172], label: 'PINECREST RALLY' }],
+      water: { level: -2.2, lakes: [{ x: -130, z: 312, rx: 190, rz: 78, rot: 0.08 }], rivers: [{ pts: [[-40, 290], [-34, 230], [-20, 170], [10, 60], [44, -40], [60, -140], [70, -240], [80, -340]], width: 18 }] },
+      terrain: { paved: false, hills: 14, baseY: 3 },
+    },
+  },
+  {
+    id: 'amberwood', name: 'Amberwood Hollow', type: 'circuit', theme: 'forest', timeOfDay: 'autumn', laps: 3, seed: 7007,
+    layout: {
+      width: 16, sidewalk: 3.0, radius: 36, startFrac: 0.5, barrier: 'timber', foliage: 'autumn', extraL: 1.5, extraR: 1.5,
+      corners: [[-300, -110, 0], [190, -150, 3, 56], [330, -30, 6, 42], [262, 128, 4, 34], [130, 86, 2, 28], [40, 186, 5, 30], [-80, 126, 9, 30], [-196, 232, 12, 40], [-350, 140, 6, 40], [-372, 0, 2, 40]],
+      jumps: [{ pos: [-150, 180], h: 3.2, up: 22, down: 36 }],
+      runoffs: [{ pos: [90, -140], len: 130, side: 'L', depth: 26 }, { pos: [130, 86], len: 90, side: 'outer', depth: 16 }, { pos: [-362, 60], len: 110, side: 'L', depth: 20 }],
+      landmarks: [{ kind: 'campsite', pos: [90, -140], side: 'L' }, { kind: 'rangertower', pos: [-236, 300] }, { kind: 'coveredbridge', pos: [298, 52] }, { kind: 'waterfall', pos: [400, 64] }, { kind: 'farm', pos: [-362, 60], side: 'L' }, { kind: 'entrance', pos: [-80, -120], label: 'AMBERWOOD HOLLOW' }],
+      water: { level: -1.4, lakes: [{ x: 150, z: -20, rx: 62, rz: 40, rot: 0.3 }, { x: 392, z: 66, rx: 22, rz: 18 }], rivers: [{ pts: [[392, 66], [350, 58], [298, 52], [240, 30], [190, 2]], width: 11 }] },
+      terrain: { paved: false, hills: 10, baseY: 3 },
+    },
+  },
 ];
 
 export const TRACK_BY_ID = Object.fromEntries(TRACKS.map((t) => [t.id, t]));
