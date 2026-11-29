@@ -30,7 +30,7 @@ lobby ONE EVENT stunt list, cup playlists, parallel play, the live leaderboard, 
      and a snow cap near the top, the summit arch, a checkered line, and a row of explosive barrels in front of the end
      wall ("summit fireworks" if you overshoot).
 * **Score**: 10 points per metre of height reached (the road height at the furthest point you reached, so bouncing
-  doesn't count). **Summit** = 10 × hill height + 400 + time bonus (`(72 − t) × 12`), e.g. 1681 at 42.7 s.
+  doesn't count). **Summit** = 10 × hill height + 400 + time bonus (`(72 − t) × 12`), e.g. 1641 at 42.3 s.
 * **Attempt over**: summit, rolling back (backwards along the slope for 1 s), stalling on the hill (2.5 s), flipped
   (0.7 s on the hill, 1.3 s on the course), stuck on the course (7 s), the 66 s limit, falling off the world, or the
   reset key (retire).
@@ -117,14 +117,64 @@ npx electron . --quick=stunt --stunt=precision --autodrive --driveLog --quality=
 # host + join (ghosts, remote results):
 npx electron . --instance=dsh --name=Hosty --host --autostart=12 --autoevent=stunt:precision --autodrive --netNoRtc --ghostLog --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
 npx electron . --instance=dsj --name=Joinette --join=lan --autodrive --netNoRtc --ghostLog --ghostFollow=20 --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
-# cup containing both (stunt-only, seed picked so both are in it):
-npx electron . --quick=cup --events=3 --cupKinds=stunt --cupSeed=ds3 --ai=3 --autodrive --autoflow --quality=low --width=960 --height=540 --exitAfter=270 --timeout=800
+# cup containing both (stunt-only; ds16 = darts, hillclimb, precision with main's 6 circuits + 8 stunts. The playlist
+# RNG also shuffles the circuits and the other stunts, so when the catalog changes pick a new seed with a node copy of
+# SessionCore.makePlaylist):
+npx electron . --quick=cup --events=3 --cupKinds=stunt --cupSeed=ds16 --ai=3 --autodrive --autoflow --quality=low --width=960 --height=540 --exitAfter=270 --timeout=800
 ```
 The autopilot exercises every path: precision crashes on purpose at a random gate in some attempts (a lateral error
 bump at a planned gate) and clears all 18 in others; the hill autopilot varies its line and hill throttle per attempt.
 
 ## Results (this branch)
-RESULTS_PLACEHOLDER
+All runs: one Electron instance at a time (two for host+join), muted, off-screen; `--quality=low --width=960
+--height=540` unless noted. Screenshots are in `scratch/` (git-ignored).
+
+**Single events, `--quick=stunt --stunt=<id> --autodrive`** (no errors in any run):
+
+| event | attempt 1 | attempt 2 | attempt 3 | best | perf |
+|---|---|---|---|---|---|
+| precision | ALL 18 GATES! 3128 | ALL 18 GATES! 3131 | ALL 18 GATES! 3133 | 3133 | 59.3 fps avg, p99 20.6 ms |
+| hillclimb | 84.1 M UP (rollback) 841 | 81.6 M UP (rollback) 816 | SUMMIT! 42.3 s, 1641 | 1641 | 59.9 fps avg, p99 20.1 ms |
+
+Earlier runs with the autopilot's planned mistakes: precision `CRASH AT GATE 13` 1747, `CRASH AT GATE 17` 2343, etc.
+Gate log (`--driveLog`): speed at the gates 55.0–55.7 / 70.0–70.3 / 84.9–85.4 km/h against locks of 55 / 70 / 85;
+autopilot offsets within ±0.22 m (±0.04 m in the needle).
+
+**Playability with keyboard steering** (`--kbdSteer`): precision (`--apClean`) cleared all 18 gates in 2 of 3 attempts
+(3020, 3034) and crashed at gate 17 in the third. The hill climb got through every obstacle and reached 81.6 m.
+
+**Host + join** (precision, both `--autodrive`, LAN, `--netNoRtc`):
+- Ghost streams ran both ways at 13.4–15 Hz, ~8 kbps, playout delay 123–167 ms.
+- Each side received the other's three attempts:
+  - the joiner got `remote attempt Hosty #1 = 3099`, `#2 = 2140`, `#3 = 3086`;
+  - the host got Joinette's 1434, 3088 and 3096.
+- The leader (host) reported 7 CPU results, then its own. The event closed in the stunt grace window (Hosty 3099, Joinette
+  3096).
+- The joiner's camera (`--ghostFollow=20`) shows Hosty's translucent ghost with its HOSTY tag threading gate 9
+  (`mpj_32.png`). The host frame shows the JOINETTE tag in the distance and Joinette on the live leaderboard (`mph_100.png`).
+
+**Lobby**: `--host --lobbyEvent=stunt:hillclimb` shows `PLAY: ONE EVENT · EVENT: STUNT · STUNT: MOUNT MAYHEM` and
+`NEXT UP · STUNT · MOUNT MAYHEM` (`lobby.png`). The stunt list comes from `EVENT_TYPES`, so TIGHT SQUEEZE is in it too.
+
+**Cups**:
+- `--uiTest`'s own cup playlist (merged build) was `race:boardwalk, stunt:precision, stunt:hillclimb,
+  stunt:skipping, derby:scrapbowl`.
+- Before the merge, `--quick=cup --events=3 --cupKinds=stunt --cupSeed=ds2 --ai=3` played hillclimb (best 852), longjump
+  and precision (best 3113, CPU results 2165 / 1676 / 1226). It went through results → podium → menu with no errors.
+  Draw calls stayed at 50–96 at 60 fps, and the heap was flat at 69 MB across the three loads.
+- After merging main (FIX-FOREST), `--cupSeed=ds16` played darts, hillclimb (three summits, best 1684) and precision
+  (CRASH AT GATE 10 1298 / ALL 18 GATES! 3101 / CRASH AT GATE 15 2001). It went through results → podium with no errors.
+
+**Spike profile** (`--spikeProf`, hill climb, `--quality=high`, 1280x720):
+- `newProgFrames=0`: no shader compiles after load.
+- Attempt 1 (38 s): the only spike was one 12 ms frame at the attempt end (two label textures for the popup and the
+  flag).
+- A burst during attempt 2 hit unrelated subsystems at random (UI 58 ms, audio 41 ms, car 23 ms). That is the PC being
+  shared with other agents' runs, not this code.
+- The prop rebuild between hill attempts takes 4–10 ms, during the 3-2-1.
+
+**Tests**: `--uiTest` → `DONE fails=0` (before and after merging main). `node src/net/test/session.test.mjs` → all
+tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes/scoring.test.mjs` OK.
 
 ## Files touched outside `src/modes/stunts/drive/` (merge risks)
 * `src/modes/index.js` (MODES, shared): +4 lines. Imports, `createMode` routes `kind 'stunt'` + a drive stuntId to
