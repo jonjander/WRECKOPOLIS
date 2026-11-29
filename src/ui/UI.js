@@ -15,8 +15,13 @@
 // Files: styles.js (CSS), menu.js (Menu component + DOM helpers), screens.js (menu screens), hud.js (HUD),
 //   garagePreview.js (3D turntable), fakeData.js (screenshot data), devscene.js (--dev=ui rich HUD test), data.js (copy/format)
 //   nametags.js (floating name tags over other humans / stunt ghosts), playerColors.js (distinct default paints; FIX-GHOSTS.md)
+//   touch.js / touchControls.js / touchStyles.js / touchtest.js (phones + touch screens: drive overlay, BACK button,
+//   compact layout, safe areas, tilt; FIX-TOUCH.md)
 import { bus, Subscriptions } from '../core/events.js';
 import { injectStyles } from './styles.js';
+import { injectTouchStyles } from './touchStyles.js';
+import { touchEnv, initTouchEnv, updateTouchEnv, touchKeyText } from './touch.js';
+import { TouchControls } from './touchControls.js';
 import { h } from './menu.js';
 import { Hud } from './hud.js';
 import { SCREENS } from './screens.js';
@@ -29,11 +34,13 @@ import { initPlayerColors } from './playerColors.js';
 
 const GAME_SCREENS = new Set(['hud', 'none']);
 const FOCUS_MEMORY = new Set(['main', 'options', 'multiplayer']); // menus that restore the last focused item
+const BACK_SCREENS = new Set(['quickrace', 'stunts', 'cup', 'help', 'garage', 'multiplayer', 'lobby', 'options', 'pause', 'results', 'podium']); // touch BACK button
 
 export class UI {
   constructor(game) {
     this.game = game;
     injectStyles();
+    injectTouchStyles();
     this.root = document.getElementById('ui-root');
     // "pseudo-generated" look: every boot picks a panel palette + accent (the yellow/red highlight language stays fixed)
     const PALETTES = [
@@ -60,8 +67,21 @@ export class UI {
     this.musicLayer = h('div', 'wk-layer');
     this.fpsEl = h('div', 'wk-fps wk-hide');
     this.nameTags = new NameTags(this); // floating name tags over the other humans' cars / stunt ghosts (under the HUD)
-    this.root.append(this.bgFill, this.nameTags.el, this.hud.el, this.screensLayer, this.musicLayer, this.toastLayer, this.fpsEl);
+    // FIX-TOUCH: HUD / menus / toasts sit in a safe-area box (notch, rounded corners, home bar; inset 0 on desktop);
+    // the on-screen drive controls go between the HUD and the menu screens, the touch BACK button above the screens
+    this.safe = h('div', 'wk-safe');
+    this.touch = new TouchControls(this);
+    this.backBtn = h('div', 'wk-tback', '<span>◀ BACK</span>');
+    this.backBtn.addEventListener('click', () => {
+      try { if (document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur(); } catch {}
+      this.game.input.touchTap('back');
+    });
+    this.backBtn.addEventListener('touchstart', () => { this.backBtn.classList.add('press'); }, { passive: true });
+    this.backBtn.addEventListener('touchend', () => { this.backBtn.classList.remove('press'); }, { passive: true });
+    this.safe.append(this.hud.el, this.touch.el, this.screensLayer, this.musicLayer, this.toastLayer, this.backBtn, this.fpsEl);
+    this.root.append(this.bgFill, this.nameTags.el, this.safe);
     this.toasts = [];
+    try { initTouchEnv(this); } catch (e) { console.error('[touch] init failed', e); }
 
     this._onResize = () => this._resize();
     window.addEventListener('resize', this._onResize);
@@ -99,13 +119,19 @@ export class UI {
     });
     try { if (args().uiTest) runUiTest(this); else if (args().uiMp) runMpUiTest(this, String(args().uiMp)); } catch (e) { console.error(e); }
     if (args().uiSweep) import('./uisweep.js').then((m) => m.runUiSweep(this)).catch((e) => console.error('[sweep]', e));
+    if (args().touchTest) import('./touchtest.js').then((m) => m.runTouchTest(this)).catch((e) => console.error('[touchtest]', e));
   }
 
   get rem() { return this._rem || 16; }
 
   _resize() {
+    // the phone's on-screen keyboard shrinks the window on some browsers: keep the layout while a text field has focus
+    if (touchEnv.active && this._rem && document.activeElement && document.activeElement.tagName === 'INPUT') return;
     const s = Math.min(window.innerHeight / 1080, window.innerWidth / 1920);
-    const rem = Math.max(8, Math.min(30, 16 * s));
+    let rem = Math.max(8, Math.min(30, 16 * s));
+    // FIX-TOUCH compact (phone landscape): the layouts are built for >= ~54 rem of height -> 8 px at 430 px tall, scaled
+    // with the screen (smaller phones go below the desktop floor of 8 px)
+    if (touchEnv.compact) rem = Math.max(6.5, Math.min(10, 8 * window.innerHeight / 430));
     this._rem = rem;
     document.documentElement.style.fontSize = rem.toFixed(2) + 'px';
     this.hud?.resize();
@@ -119,6 +145,7 @@ export class UI {
 
   _uiMessage({ text, sub, style = 'small', ms, source } = {}) {
     if (!text) return;
+    if (touchEnv.active) { text = touchKeyText(text); sub = touchKeyText(sub); } // "HOLD CTRL!" -> "HOLD EJECT!"
     // gameplay callouts from the event still running behind results/podium/loading/lobby are noise there
     // (e.g. "AIM! — UP / DOWN…" over the podium); session notices (joins/leaves/host) always get through
     if (source !== 'session' && !GAME_SCREENS.has(this.screen) && this.screen !== 'pause') return;
@@ -178,6 +205,11 @@ export class UI {
     this.musicLayer.classList.toggle('menu', !hudOn);
     this.hud.el.classList.toggle('dim', screen !== 'hud');
     if (screen === 'hud' && prev !== 'pause' && prev !== 'options') this.hud.clearTransient();
+    // touch: BACK button (= Esc) on every menu screen that has a way back
+    const back = BACK_SCREENS.has(screen);
+    this.backBtn.classList.toggle('on', back);
+    document.documentElement.classList.toggle('wk-tb', back);
+    if (screen !== 'hud') this.touch.releaseAll();
     // director framing: keep the attract action clear of the left-side menu on the main screen
     try { if (g.cameraRig) g.cameraRig.frameBias = screen === 'main' ? null : 0; } catch {}
   }
@@ -210,6 +242,7 @@ export class UI {
   // ------------------------------------------------------------------ toasts
   toast(text, { type = 'info', ms = 2800 } = {}) {
     if (!text) return;
+    if (touchEnv.active) text = touchKeyText(text);
     console.log('[toast]', text);
     try {
       const el = h('div', 'wk-toast ' + type, `<span>${escapeHtml(text)}</span>`);
@@ -240,6 +273,7 @@ export class UI {
   update(dt) {
     this.frame++;
     const g = this.game;
+    try { updateTouchEnv(); } catch (e) { if (!this._teErr) { this._teErr = true; console.error('[touch] env', e); } }
     try {
       const fresh = this.frame === this._shownFrame + 1 || this.frame === this._shownFrame;
       const scr = this.screen;
@@ -258,11 +292,13 @@ export class UI {
       if (!this._errOnce) { this._errOnce = true; console.error('[ui] update failed', e && e.stack || e); }
     }
     // HUD
+    let hs = null;
     if (this.hud.visible) {
-      let hs = null;
       try { hs = g.mode?.getHudState?.() || null; } catch (e) { if (!this._hsErr) { this._hsErr = true; console.error('[ui] getHudState threw', e); } }
       this.hud.update(dt, hs);
     }
+    // touch drive controls (FIX-TOUCH): hidden unless the touch UI is on and an event is running
+    try { this.touch.update(dt, hs); } catch (e) { if (!this._tcErr) { this._tcErr = true; console.error('[touch] controls failed', e && e.stack || e); } }
     try { this.nameTags.update(dt); } catch (e) { if (!this._tagErr) { this._tagErr = true; console.error('[ui] name tags failed', e && e.stack || e); } }
     // fallback backdrop when there is no scene behind a menu
     const needBg = !g.mode && !GAME_SCREENS.has(this.screen) && this.screen !== 'loading' && this.screen !== 'garage';
