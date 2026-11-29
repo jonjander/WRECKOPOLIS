@@ -117,10 +117,10 @@ npx electron . --quick=stunt --stunt=precision --autodrive --driveLog --quality=
 # host + join (ghosts, remote results):
 npx electron . --instance=dsh --name=Hosty --host --autostart=12 --autoevent=stunt:precision --autodrive --netNoRtc --ghostLog --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
 npx electron . --instance=dsj --name=Joinette --join=lan --autodrive --netNoRtc --ghostLog --ghostFollow=20 --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
-# cup containing both (stunt-only; ds16 = darts, hillclimb, precision with main's 6 circuits + 8 stunts. The playlist
+# cup containing both (stunt-only; ds32 = longjump, hillclimb, precision with main's 6 circuits + 12 stunts. The playlist
 # RNG also shuffles the circuits and the other stunts, so when the catalog changes pick a new seed with a node copy of
 # SessionCore.makePlaylist):
-npx electron . --quick=cup --events=3 --cupKinds=stunt --cupSeed=ds16 --ai=3 --autodrive --autoflow --quality=low --width=960 --height=540 --exitAfter=270 --timeout=800
+npx electron . --quick=cup --events=3 --cupKinds=stunt --cupSeed=ds32 --ai=3 --autodrive --autoflow --quality=low --width=960 --height=540 --exitAfter=270 --timeout=800
 ```
 The autopilot exercises every path: precision crashes on purpose at a random gate in some attempts (a lateral error
 bump at a planned gate) and clears all 18 in others; the hill autopilot varies its line and hill throttle per attempt.
@@ -180,13 +180,21 @@ Repeated after merging main with **hillclimb**:
   shared with other agents' runs, not this code.
 - The prop rebuild between hill attempts takes 4–10 ms, during the 3-2-1.
 
+**After merging main again (FIX-AUDIO + FIX-EJECTSTUNTS, 12 stunts now):** FIX-EJECTSTUNTS'
+`node src/modes/stunts/catalog.test.mjs` passes and lists both drive events. Over 200 seeds × 12-event cups it picks
+hillclimb 153× and precision 150× (the eject stunts get 144–164), and ONE EVENT resolves both. On the final merged build:
+- precision: 1310 / 1452 / 2488 (planned crashes at gates 10, 11 and 18), 60 fps, p99 17.1 ms;
+- hillclimb: 68.8 m with that instance's car, 60 fps;
+- `--uiTest` fails=0; session and ghost tests pass.
+CUP4
+
 **Tests**: `--uiTest` → `DONE fails=0` (before and after merging main). `node src/net/test/session.test.mjs` → all
 tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes/scoring.test.mjs` OK.
 
 ## Files touched outside `src/modes/stunts/drive/` (merge risks)
 * `src/modes/index.js` (MODES, shared): +4 lines. Imports, `createMode` routes `kind 'stunt'` + a drive stuntId to
-  `DriveChallengeMode`, and `EVENT_TYPES` gets the two entries (with `flow:'drive'`). If FIX-EJECTSTUNTS also edits
-  `EVENT_TYPES`, keep both spreads.
+  `DriveChallengeMode`, and `EVENT_TYPES` gets the two entries (with `flow:'drive'`). FIX-EJECTSTUNTS (which only adds
+  to `STUNTS` in `events.js`) is already merged into this branch without conflicts.
 * `src/game/debug.js` (LEAD): the `--quick=cup` line passes `allowedKinds` (`--cupKinds=a,b`) and `seed` (`--cupSeed`)
   to `startCup`; one header line documents them. Both are undefined (old behaviour) when the flags are absent.
 * Not touched: `StuntMode.js`, `events.js`, `Mode.js`, `Car.js`, `prewarm.js`, net code, UI code.
@@ -196,8 +204,12 @@ tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes
   `flow: 'drive'` entries (`MODES.EVENT_TYPES`) `3 ATTEMPTS · DRIVING CHALLENGE` would be right. `stuntList()` drops the
   `flow` field today.
 * **UI (`data.js` KIND_TIPS / EVENT_KINDS stunt text)** describes only the eject stunts.
-* **Precision is meant to be hard.** The last gates leave 15 cm per side at 85 km/h. The autopilot clears them; a
-  keyboard player will usually crash in the last section (that is the point, and every gate before it still scores).
+* **Precision is meant to be hard.** The last gates leave 15 cm per side at 85 km/h. The keyboard-emulated autopilot
+  clears them in 2 of 3 attempts; human players will crash in the last section more often. That is the point, and every
+  gate before it still scores. Knobs: `MARGIN1` (final room), `SPEEDS`, the layout amplitudes in `precision.js`.
+* **Car choice matters on the hill.** Strong cars (AWD hauler, muscle cars) summit regularly with the autopilot; lighter
+  RWD/FWD cars stop around 70–86 m. A summit is worth ≥ 1290 points against ≤ ~880 for a non-summit run. Knob:
+  `TH1`/`TH_EXP` in `hillclimb.js` (test flags `--hillMax/--hillExp`).
 * **Ghost widths**: everybody's gate openings are sized to their own car, so a remote player's ghost may "clip" a post
   of your narrower gate. Visual only.
 * **Props reset**: cones/tyres/barrels on the hill course are rebuilt between attempts (4–10 ms during the 3-2-1).
