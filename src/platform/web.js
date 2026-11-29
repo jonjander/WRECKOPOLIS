@@ -63,7 +63,6 @@ function registerServiceWorker(a) {
       w.addEventListener('statechange', () => {
         // installed while an older version controls this page = an update (the first install has no controller)
         if (w.state === 'installed' && navigator.serviceWorker.controller) sw._setWaiting(reg.waiting || w);
-        if (w.state === 'activated' && a.swLog) console.log('[web] service worker activated');
       });
     };
     if (reg.waiting && navigator.serviceWorker.controller) sw._setWaiting(reg.waiting);

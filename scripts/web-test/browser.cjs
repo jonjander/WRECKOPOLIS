@@ -27,6 +27,8 @@ fs.mkdirSync(ud, { recursive: true });
 app.setPath('userData', ud);
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 if (!args.audible) app.commandLine.appendSwitch('mute-audio');
+// behave like a real browser tab: audio/media need a user gesture (the game must unlock audio on the first tap)
+app.commandLine.appendSwitch('autoplay-policy', args.autoplay ? 'no-user-gesture-required' : 'user-gesture-required');
 
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
 const iphone = args.emulate === 'iphone';
