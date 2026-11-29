@@ -2,6 +2,9 @@
 #   release/Wreckopolis.exe            portable single exe
 #   release/win-unpacked/              unpacked app (faster start)
 #   release/Wreckopolis.zip            Wreckopolis/ { Wreckopolis.exe, music/*.mp3, LAS_MIG.txt }  <- what gets shared
+#   release/web/ + release/Wreckopolis-web.zip   browser/PWA build of the SAME commit + build number (iPhone etc.,
+#                                      plays with the exe). Not published anywhere: host the folder over HTTPS, see
+#                                      release/web/LAS_MIG_WEBB.txt and docs/handoff/FIX-WEB.md
 # Music is taken from the repo's music/ folder (git-ignored; drop mp3s there before releasing).
 # Usage (from repo root):  powershell -ExecutionPolicy Bypass -File scripts\release.ps1 [-NoSign]
 #
@@ -46,6 +49,11 @@ try {
   $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
   npx electron-builder --win dir portable '-c.afterPack=scripts/afterpack-sign.cjs'
   if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed' }
+
+  # browser/PWA build of the same sources, stamped with the same build number (lobby OLD/NEW tags match the exe)
+  Write-Host "== web build (release\web, build $build)"
+  node build.mjs --web --prod --out=release/web --build=$build --musicDir=music
+  if ($LASTEXITCODE -ne 0) { throw 'web build failed' }
 } finally {
   # back to a dev checkout: no build-info (= dev build 0) + the dev bundle (sourcemaps) so local runs keep working
   Remove-Item -Force $buildInfo -ErrorAction SilentlyContinue
@@ -104,4 +112,14 @@ $zip = Join-Path $root 'release\Wreckopolis.zip'
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $app -DestinationPath $zip -CompressionLevel Optimal
 $mb = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+
+Write-Host '== web zip'
+# site files at the zip root (unzip = the site folder; Cloudflare Pages / Netlify accept the folder or this zip)
+$webZip = Join-Path $root 'release\Wreckopolis-web.zip'
+if (Test-Path $webZip) { Remove-Item -Force $webZip }
+# (Node zip writer: forward-slash paths; Compress-Archive in PowerShell 5.1 writes backslashes that web hosts misread)
+node scripts/lib/zip.mjs release/web $webZip
+if ($LASTEXITCODE -ne 0) { throw 'web zip failed' }
+$webMb = [math]::Round((Get-Item $webZip).Length / 1MB, 1)
+Write-Host "== web: release\web + $webZip ($webMb MB, build $build). NOT published - host it over HTTPS (release\web\LAS_MIG_WEBB.txt)"
 Write-Host "== done: $zip ($mb MB, $($tracks.Count) music tracks, build $build$(if ($NoSign) { ', UNSIGNED' } else { ', update-signed' }))"
