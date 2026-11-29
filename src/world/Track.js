@@ -244,6 +244,7 @@ class Track {
       this._buildCircuit(rng);
     }
     this.sets.buildInto(this.group, this.materials, { shadowless: ['road', 'sidewalk', 'terrain', 'decal', 'water', 'sign', 'crowd', ...FOREST_SHADOWLESS] });
+    if (PropSystem.testHook) { try { PropSystem.testHook(this); } catch (e) { console.error('[track] prop test hook', e); } } // --propTest (src/game/spikeprof.js)
     this.props.finalize(this.group);
     try { this.life = new LifeSystem(this, this.ctx); this.life.build(makeRng((def.seed || 1) * 7 + 3)); } catch (e) { console.error('[track] life failed', e); this.life = null; }
     this.group.updateMatrixWorld(true);
