@@ -418,7 +418,7 @@ export class DriveChallengeMode extends Mode {
     if (this.phase === 'ready' && this.attempt > 1) {
       const n = Math.ceil(READY_TIME - this.phaseT);
       d.countdown = n >= 1 ? String(Math.min(3, n)) : 'GO!';
-      d.countdownSub = `ATTEMPT ${this.attempt}/${ATTEMPTS}`;
+      d.countdownSub = null;
     }
     const row = this.leader.get(this.localId);
     const top = this._ranked()[0];
