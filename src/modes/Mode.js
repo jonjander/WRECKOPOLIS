@@ -18,7 +18,8 @@
 //   - car spawning + AI creation for every car this peer owns that is not the local player's (AI / disconnected humans)
 //   - ownership changes on 'session:changed' -> replicator.setOwner + AI takeover / hand-back
 //   - countdown beeps + 'mode:go'
-//   - respawn on reset key / out of bounds / water / flipped / AI stuck, with a ~2 s ghost period (no car-car collisions)
+//   - respawn on reset key / out of bounds / water / flipped / AI stuck; the car is a GHOST (no car-car collisions, no damage,
+//     translucent) for >= 1 s and until no other car overlaps it (setGhost / _updateGhosts / isGhost, FIX-AIGHOST)
 //   - wreck -> "WRECKED!" -> repaired respawn after ~3 s (hook: onCarWrecked)
 //   - driver ejection -> camera follows the ragdoll (local) -> respawn + car.restoreDriver()
 //   - THPS-style scoring (ScoreKeeper) + score sync for remote cars
@@ -33,10 +34,46 @@ import { makeChaseCam } from './cams.js';
 import { args } from '../core/env.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { BloodSystem } from '../blood/BloodSystem.js';
+import { resolveCpuSkill, CpuLog } from '../ai/difficulty.js';
+import { setCarGhostLook, ghostPrewarmMesh } from './ghostLook.js';
 
-// Ghosted cars keep colliding with the world but not with other cars.
-const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER);
-const GHOST_TIME = 2.2;
+// Respawn ghost (FIX-AIGHOST): after every respawn the car passes through other cars (it keeps colliding with the static
+// world, props and triggers), takes and deals no damage and is drawn translucent. It stays a ghost for at least GHOST_MIN s
+// and until no other car has been inside it, within GHOST_MARGIN of it (each side, so ~1 m gap), or about to drive into it
+// (relative motion over GHOST_LOOKAHEAD s) for GHOST_CLEAR s. After GHOST_TIGHT_AFTER s only a real overlap keeps it a ghost.
+// Remote peers ghost the car too ('mode:respawn' event + the owner's net-state flag car.netGhost) and only turn it solid
+// once the owner has AND it is clear in their own view. GHOST_LEGACY = the fixed time of older builds (owner sends no flag).
+const GHOST_MIN = 1.0, GHOST_CLEAR = 0.4, GHOST_MARGIN = 0.5, GHOST_LOOKAHEAD = 0.35, GHOST_TIGHT_AFTER = 5, GHOST_LEGACY = 2.2;
+const GHOST_GROUPS = groups(G.CAR, G.STATIC | G.PROP | G.TRIGGER); // fallback for cars without setGhost()
+const GHOST_LOG = (() => { try { const a = args(); return !!(a.ghostLog || a.ghostTest || a.stats); } catch { return false; } })();
+const _gbA = { x: 0, y: 0, z: 0, fx: 0, fz: 1, hx: 1, hy: 0.7, hz: 2.3, vx: 0, vz: 0 };
+const _gbB = { x: 0, y: 0, z: 0, fx: 0, fz: 1, hx: 1, hy: 0.7, hz: 2.3, vx: 0, vz: 0 };
+/** Car footprint for the ghost overlap test (post-physics body state, horizontal heading). */
+function ghostBox(car, o) {
+  const p = car._curPos || car.position, q = car._curQuat || car.quaternion;
+  if (!p || !q) return null;
+  o.x = p.x; o.y = p.y; o.z = p.z;
+  let fx = 2 * (q.x * q.z + q.w * q.y), fz = 1 - 2 * (q.x * q.x + q.y * q.y);
+  const l = Math.hypot(fx, fz);
+  const he = car.halfExtents, d = car.spec?.dims;
+  o.hx = he ? he.x : (d ? d.width / 2 : 1); o.hy = he ? he.y : (d ? d.height / 2 : 0.7); o.hz = he ? he.z : (d ? d.length / 2 : 2.3);
+  if (l > 0.2) { o.fx = fx / l; o.fz = fz / l; } else { o.fx = 0; o.fz = 1; o.hx = o.hz = Math.max(o.hx, o.hz, o.hy); } // on its nose/tail
+  const v = car.velocity; o.vx = v ? v.x : 0; o.vz = v ? v.z : 0;
+  return o;
+}
+/** Oriented-box overlap in the ground plane (+ a vertical slab test), both boxes grown by m, B moved by the relative velocity × t. */
+function ghostBoxesOverlap(A, B, m, t) {
+  if (Math.abs(B.y - A.y) > A.hy + B.hy + m) return false;
+  const cx = B.x + (B.vx - A.vx) * t - A.x, cz = B.z + (B.vz - A.vz) * t - A.z;
+  for (let k = 0; k < 4; k++) {
+    const ax = k === 0 ? A.fx : k === 1 ? A.fz : k === 2 ? B.fx : B.fz;
+    const az = k === 0 ? A.fz : k === 1 ? -A.fx : k === 2 ? B.fz : -B.fx;
+    const ra = (A.hz + m) * Math.abs(A.fx * ax + A.fz * az) + (A.hx + m) * Math.abs(A.fz * ax - A.fx * az);
+    const rb = (B.hz + m) * Math.abs(B.fx * ax + B.fz * az) + (B.hx + m) * Math.abs(B.fz * ax - B.fx * az);
+    if (Math.abs(cx * ax + cz * az) > ra + rb) return false;
+  }
+  return true;
+}
 const KBD_TEST = (() => { try { return !!args().kbdSteer; } catch { return false; } })();
 const WRECK_RESPAWN_DELAY = 3.0;
 const EJECT_RESPAWN_DELAY = 3.6;
@@ -97,6 +134,9 @@ export class Mode {
     });
     this._offRespawnEvt = null;
     this._offScoreEvt = null;
+    // CPU difficulty (FIX-AIGHOST): session option options.cpuSkill (same on every peer); the menu demo stays lively
+    this.cpuSkill = this.isAttract ? 'hard' : resolveCpuSkill(ctx);
+    this._cpuLog = !this.isAttract && CpuLog.enabled() ? new CpuLog(this) : null;
   }
 
   get kind() { return this.def.kind; }
@@ -135,8 +175,9 @@ export class Mode {
     // remote owners tell us when they respawn a car so we can ghost it locally too
     this._offRespawnEvt = this.ctx.replicator?.onEvent?.('mode:respawn', (d) => {
       const car = d && this.cars.get(d.carId);
-      if (car && !car.isLocal) this.setGhost(car, GHOST_TIME);
+      if (car && !car.isLocal) this.setGhost(car, GHOST_MIN);
     }) || null;
+    this._initGhostTools();
     this._offDmgEvt = this.ctx.replicator?.onEvent?.('mode:dmg', (d) => {
       const a = d && this.cars.get(d.attackerId);
       if (a && a.isLocal && this.scoring) this.scoring.get(a).damageDealt += Math.max(0, Math.min(1, +d.amount || 0));
@@ -190,7 +231,7 @@ export class Mode {
     let cs = this.carState.get(car.id);
     if (!cs) {
       cs = {
-        ownerId: null, ghostUntil: 0, savedGroups: null, wasWrecked: false, wreckRespawnAt: 0, ejectRespawnAt: 0,
+        ownerId: null, ghost: false, ghostSince: 0, ghostMinUntil: 0, ghostClearT: 0, ghostOverT: 0, savedGroups: null, wasWrecked: false, wreckRespawnAt: 0, ejectRespawnAt: 0,
         flippedT: 0, waterT: 0, lastRespawn: -99, out: false, wrecks: 0, blink: false,
       };
       this.carState.set(car.id, cs);
@@ -280,7 +321,7 @@ export class Mode {
     if (this.spectacle) this.spectacle.respawns++;
     if (car === this.localCar || !this.isAttract) console.log(`[mode] respawn ${car.name}${wasWrecked ? ' (repaired)' : ''}`);
     car.controls.throttle = 0; car.controls.nitro = false;
-    this.setGhost(car, GHOST_TIME);
+    this.setGhost(car, GHOST_MIN);
     const ai = this.ais.get(car.id); if (ai) { ai.wantsReset = false; try { ai.onRespawn?.(); } catch {} }
     this.scoring?.bail(car, null);
     this.onCarRespawned(car);
@@ -293,35 +334,129 @@ export class Mode {
     if (this._testRag && car === this.localCar) { try { this._testRag.dispose(); } catch {} this._testRag = null; }
   }
 
-  /** Temporarily disable car-car collisions for this car (respawn protection). */
-  setGhost(car, seconds) {
+  /**
+   * Respawn protection: make the car a ghost (see GHOST_* at the top) for at least `seconds`; it turns solid by itself
+   * (_updateGhosts) once no other car overlaps it. Works for local and remote cars.
+   */
+  setGhost(car, seconds = GHOST_MIN) {
     const cs = this._cs(car);
-    cs.ghostUntil = Math.max(cs.ghostUntil, this.time + seconds);
-    if (cs.savedGroups) return;
-    const b = car.body; if (!b) return;
-    try {
-      cs.savedGroups = [];
-      const n = b.numColliders();
-      for (let i = 0; i < n; i++) {
-        const c = b.collider(i);
-        const g = c.collisionGroups();
-        cs.savedGroups.push([c, g]);
-        const member = (g >>> 16) & 0xffff, filter = g & 0xffff;
-        c.setCollisionGroups(member & G.CAR ? GHOST_GROUPS : groups(member, filter & ~G.CAR));
-      }
-    } catch (e) { console.error('[mode] setGhost', e); cs.savedGroups = null; }
+    if (!cs.ghost) {
+      cs.ghost = true; cs.ghostSince = this.time; cs.ghostMinUntil = 0; cs.ghostClearT = 0; cs.ghostOverT = 0;
+      cs.ghostHit = null; cs.ghostImpacts = 0; cs.ghostDmg = 0;
+      if (typeof car.setGhost === 'function') { try { car.setGhost(true); } catch (e) { console.error('[mode] setGhost', e); } }
+      else this._ghostGroupsFallback(car, cs, true);
+      if (!setCarGhostLook(car, true)) cs.blink = true;
+      if (GHOST_LOG) { const o = this._ghostOverlap(car, GHOST_MARGIN); console.log(`[rghost] ON ${car.name}${car === this.localCar ? ' (player)' : ''} ${car.isLocal ? 'local' : 'remote'} ${car.color} t=${this.elapsed.toFixed(2)}${o ? ' inside ' + o.name : ''} look=${car._ghostLook ? car._ghostLook.saved.length / 3 + ' meshes' : 'blink'}`); }
+    }
+    cs.ghostMinUntil = Math.max(cs.ghostMinUntil, this.time + seconds);
   }
 
   _endGhost(car, cs) {
-    cs.ghostUntil = 0;
-    if (cs.savedGroups) {
-      for (const [c, g] of cs.savedGroups) { try { c.setCollisionGroups(g); } catch {} }
-      cs.savedGroups = null;
-    }
+    cs.ghost = false; cs.ghostClearT = 0;
+    if (typeof car.setGhost === 'function') { try { car.setGhost(false); } catch (e) { console.error('[mode] endGhost', e); } }
+    else this._ghostGroupsFallback(car, cs, false);
+    setCarGhostLook(car, false);
     if (cs.blink) { cs.blink = false; if (car.object) car.object.visible = true; }
+    if (GHOST_LOG) console.log(`[rghost] OFF ${car.name} ${car.isLocal ? 'local' : 'remote'} after ${(this.time - cs.ghostSince).toFixed(2)}s (overlapped ${cs.ghostOverT.toFixed(2)}s${cs.ghostHit ? ' by ' + cs.ghostHit : ''}, carImpacts=${cs.ghostImpacts}, dmg=${cs.ghostDmg.toFixed(3)}${car.isLocal ? '' : ', ownerFlag=' + car.netGhost})`);
   }
 
-  isGhost(car) { const cs = this.carState.get(car.id); return !!cs && cs.ghostUntil > this.time; }
+  /** Old collision-group swap for cars without Car.setGhost (stub cars). */
+  _ghostGroupsFallback(car, cs, on) {
+    const b = car.body; if (!b) return;
+    try {
+      if (on && !cs.savedGroups) {
+        cs.savedGroups = [];
+        for (let i = 0, n = b.numColliders(); i < n; i++) {
+          const c = b.collider(i), g = c.collisionGroups();
+          cs.savedGroups.push([c, g]);
+          const member = (g >>> 16) & 0xffff, filter = g & 0xffff;
+          c.setCollisionGroups(member & G.CAR ? GHOST_GROUPS : groups(member, filter & ~G.CAR));
+        }
+      } else if (!on && cs.savedGroups) {
+        for (const [c, g] of cs.savedGroups) { try { c.setCollisionGroups(g); } catch {} }
+        cs.savedGroups = null;
+      }
+    } catch (e) { console.error('[mode] ghost groups', e); cs.savedGroups = null; }
+  }
+
+  isGhost(car) { const cs = car && this.carState.get(car.id); return !!cs && !!cs.ghost; }
+
+  /** The first other car overlapping `car` (boxes grown by `margin` each, or about to overlap), else null. */
+  _ghostOverlap(car, margin) {
+    const A = ghostBox(car, _gbA); if (!A) return null;
+    for (const o of this.cars.values()) {
+      if (o === car) continue;
+      const B = ghostBox(o, _gbB); if (!B) continue;
+      const dx = B.x - A.x, dz = B.z - A.z;
+      if (dx * dx + dz * dz > 900) continue; // > 30 m: nowhere near
+      if (ghostBoxesOverlap(A, B, margin, 0) || ghostBoxesOverlap(A, B, Math.min(margin, 0.15), GHOST_LOOKAHEAD)) return o;
+    }
+    return null;
+  }
+
+  /** Per fixed step (postPhysics): start ghosts the owner flagged, end ghosts that have been clear long enough. */
+  _updateGhosts(dt) {
+    for (const car of this.cars.values()) {
+      const cs = this._cs(car);
+      if (!car.isLocal) {
+        // owner's net flag rising edge = ghost here too (covers a lost/late 'mode:respawn' event and late joiners)
+        const ng = car.netGhost ?? null;
+        if (ng === true && cs.netGhostPrev !== true && !cs.ghost) this.setGhost(car, GHOST_MIN);
+        cs.netGhostPrev = ng;
+      }
+      if (!cs.ghost) continue;
+      const age = this.time - cs.ghostSince;
+      const hit = this._ghostOverlap(car, age > GHOST_TIGHT_AFTER ? 0.05 : GHOST_MARGIN);
+      if (hit) { cs.ghostClearT = 0; cs.ghostOverT += dt; cs.ghostHit = hit.name; } else cs.ghostClearT += dt;
+      if (this.time < cs.ghostMinUntil || cs.ghostClearT < GHOST_CLEAR) continue;
+      if (!car.isLocal) {
+        const ng = car.netGhost ?? null;
+        if (ng === true) continue;                         // the owner still has it as a ghost
+        if (ng === null && age < GHOST_LEGACY) continue;    // owner on an older build: its fixed ghost time
+      }
+      this._endGhost(car, cs);
+    }
+  }
+
+  /** Ghost shader prewarm + (--ghostLog/--ghostTest) impact/damage bookkeeping while ghost. */
+  _initGhostTools() {
+    try { this._ghostWarm = ghostPrewarmMesh(); this.ctx.scene?.add(this._ghostWarm); } catch { this._ghostWarm = null; }
+    if (!GHOST_LOG) return;
+    this.subs.on('car:impact', (e) => {
+      if (!e || e.otherKind !== 'car' || !e.car || !e.other) return;
+      for (const c of [e.car, e.other]) { const cs = this.carState.get(c.id); if (cs && cs.ghost) { cs.ghostImpacts++; console.log(`[rghost] IMPACT while ghost: ${e.car.name} x ${e.other.name} relSpeed=${(+e.relSpeed || 0).toFixed(1)}`); } }
+    });
+    this.subs.on('car:damage', (e) => { const cs = e?.car && this.carState.get(e.car.id); if (cs && cs.ghost) cs.ghostDmg += e.amount || 0; });
+  }
+
+  /** --ghostTest[=N]: N times (8 s after GO, then every 12 s) respawn the local car inside the nearest car, and an AI car
+   *  this peer owns inside another car, through the real respawnCar path; [rghost] lines log ghost -> solid. */
+  _ghostTestStep() {
+    const a = args();
+    if (!a.ghostTest || !this.started || this.isAttract) return;
+    const n = parseInt(a.ghostTest, 10) || 2;
+    if ((this._gtDone || 0) >= n || this.elapsed < 8 + (this._gtDone || 0) * 12) return;
+    this._gtDone = (this._gtDone || 0) + 1;
+    const nearest = (car) => { let best = null, bd = Infinity; for (const o of this.cars.values()) { if (o === car || this._cs(o).out) continue; const d = o.position.distanceToSquared(car.position); if (d < bd) { bd = d; best = o; } } return best; };
+    const into = (car, tgt) => {
+      if (!car || !tgt) return;
+      const cs = this._cs(car); cs.lastRespawn = -99;
+      const pos = (tgt._curPos || tgt.position).clone(); pos.y += 0.25;
+      console.log(`[rghost] test#${this._gtDone}: respawning ${car.name} inside ${tgt.name}`);
+      this.respawnCar(car, { transform: { position: pos, quaternion: (tgt._curQuat || tgt.quaternion).clone() } });
+    };
+    const lc = this.localCar;
+    let used = null;
+    if (lc && lc.isLocal && !this._cs(lc).out && !this.localFinished) { used = nearest(lc); into(lc, used); }
+    for (const [id] of this.ais) { // + one AI respawned inside another car (neither of the two above)
+      const car = this.cars.get(id);
+      if (!car || car === lc || car === used || !car.isLocal || this._cs(car).out || this.isGhost(car)) continue;
+      let tgt = null;
+      for (const o of this.cars.values()) if (o !== car && o !== lc && o !== used && !this._cs(o).out && !this.isGhost(o)) { tgt = o; break; }
+      into(car, tgt);
+      break;
+    }
+  }
 
   /** Local-authority checks that trigger an automatic respawn. */
   _checkAutoRespawn(car, cs, dt) {
@@ -471,6 +606,7 @@ export class Mode {
     for (const car of this.cars.values()) {
       try { car.postPhysics(dt); } catch (e) { console.error('[mode] car.postPhysics', e && e.stack || e); }
     }
+    this._safe(() => this._updateGhosts(dt));
     for (const car of this.cars.values()) {
       const cs = this._cs(car);
       if (car.wrecked && !cs.wasWrecked) {
@@ -478,7 +614,6 @@ export class Mode {
         this._safe(() => this.scoring?.onWrecked(car));
         this._safe(() => this.onCarWrecked(car));
       } else if (!car.wrecked && cs.wasWrecked) cs.wasWrecked = false;
-      if (cs.ghostUntil && this.time >= cs.ghostUntil) this._endGhost(car, cs);
       if (!car.isLocal) continue;
       if (cs.wreckRespawnAt && this.time >= cs.wreckRespawnAt) { this.respawnCar(car, { repair: true }); continue; }
       if (cs.ejectRespawnAt && this.time >= cs.ejectRespawnAt) {
@@ -522,15 +657,19 @@ export class Mode {
     for (const car of this.cars.values()) {
       try { car.update(dt, alpha); } catch (e) { console.error('[mode] car.update', e && e.stack || e); }
       const cs = this.carState.get(car.id);
-      if (cs && cs.ghostUntil > this.time && car.object) {
-        cs.blink = true;
-        car.object.visible = (Math.floor(this.time * 14) & 1) === 0 || cs.ghostUntil - this.time < 0.15;
+      if (cs && cs.ghost) {
+        // translucent, gently pulsing (blink only for cars without a mesh tree to restyle)
+        if (cs.blink) { if (car.object) car.object.visible = (Math.floor(this.time * 14) & 1) === 0; }
+        else setCarGhostLook(car, true, 0.3 + 0.16 * (0.5 + 0.5 * Math.sin(this.time * 7)));
       }
     }
+    if (this._ghostWarm && this.started) { this.ctx.scene?.remove(this._ghostWarm); this._ghostWarm.geometry.dispose(); this._ghostWarm = null; }
     try { this.track?.update(dt, this.ctx.camera); } catch (e) { console.error('[mode] track.update', e); }
     this._bloodFrame(dt);
     this._updateSlowmo();
     this._debugHooks(dt);
+    this._safe(() => this._ghostTestStep());
+    if (this._cpuLog) this._safe(() => this._cpuLog.update(dt));
     if (this.started) {
       this._specLogT += dt;
       if (this._specLogT > 30) { this._specLogT = 0; this._logSpectacle(); }
@@ -670,14 +809,17 @@ export class Mode {
     this._clearFollow();
     if (this._testRag) { try { this._testRag.dispose(); } catch {} this._testRag = null; }
     this.subs.dispose();
+    try { this._cpuLog?.dispose(); } catch {}
     try { this._offRespawnEvt?.(); this._offScoreEvt?.(); this._offDmgEvt?.(); } catch {}
     try { this.scoring?.dispose(); } catch (e) { console.error(e); }
     for (const ai of this.ais.values()) { try { ai.dispose?.(); } catch (e) { console.error(e); } }
     this.ais.clear();
+    if (this._ghostWarm) { try { this.ctx.scene?.remove(this._ghostWarm); this._ghostWarm.geometry.dispose(); } catch {} this._ghostWarm = null; }
     for (const car of this.cars.values()) {
       try { this.ctx.audio.detachCar(car); } catch (e) { console.error(e); }
       try { this.ctx.fx.detachCar(car); } catch (e) { console.error(e); }
       try { this.ctx.replicator?.removeCar?.(car.id); } catch {}
+      try { setCarGhostLook(car, false); } catch {} // per-car ghost material
       try { car.dispose(); } catch (e) { console.error(e); }
     }
     this.cars.clear();
