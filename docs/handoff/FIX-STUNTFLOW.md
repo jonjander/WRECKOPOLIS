@@ -14,7 +14,7 @@ peers, no wire-format / PROTOCOL_VERSION change.
 |---|---|
 | `src/modes/stunts/StuntMode.js` | flow: no auto-launch, crash launch, TIME! timeout, mid-air hop, run-up variants + autopilot line, series/tie-break bookkeeping, HUD fields, test hooks |
 | `src/modes/stunts/format.js` (new) | scoring formats (best / sum / bowling frames) + tie-break rules, pure functions |
-| `src/modes/stunts/format.test.mjs` (new) | `node src/modes/stunts/format.test.mjs` (40 checks) |
+| `src/modes/stunts/format.test.mjs` (new) | `node src/modes/stunts/format.test.mjs` (41 checks) |
 | `src/modes/stunts/runway.js` (new) | `pickRunway` (seeded variant), `RunwayLine` (autopilot line), `ObstacleCourse`, `CrashBarrier` |
 | `src/modes/stunts/events.js` | bowling = real frames (leftover pins for ball 2), darts/hoops = sum of 3, CPU retune (hops, run-up), interface doc |
 | `src/world/stadium.js` | `runway: {kind:'scurve', amp, dir}` option bends the run-up; `st.runway` description |
@@ -47,6 +47,8 @@ peers, no wire-format / PROTOCOL_VERSION change.
 - **CrashBarrier** (`runway.js`): a solid buffer stop on the kicker lip (face at landing-frame `s = -1.4`): steel posts
   down to the field, red/white chevron beam, yellow foam cushions (squash + spring back on impact), sign
   `EJECT BEFORE THE WALL!`, one static cuboid collider (the car can never pass, whatever the detection does).
+  Height = `stadium.groundHeightAt` at the face. Width = `stadium.runway.halfWidth`, else probed from `groundHeightAt`
+  (the deck edge, e.g. the ski jump's 10 m inrun), else 8 m. On a high deck the posts stop 7 m below it.
 - **Crash launch** (`StuntMode._checkBarrier` / `_crashLaunch`): every fixed step before the physics step, if the car still
   has its driver and its nose would reach the barrier face this step:
   - the car stops dead (tiny bounce back + the rear kicks up a little), front crumple damage (`applyDamage`, max 0.32 —
@@ -77,7 +79,8 @@ peers, no wire-format / PROTOCOL_VERSION change.
   ~33 m apart), each filling the 16 m road except a 5.8–6.5 m gap off the centre line (gaps alternate sides). Themes:
   cones (7 kg), oil barrels (40 kg), hay bales (110 kg), water barriers (140 kg), and mixes; ~30–40 obstacles, 4 instanced
   draw calls. They are dominance −1 dynamic bodies (they can never push the car, like WORLD's light props); Car.js'
-  swept-body query calls our `carHit` → the obstacle is kicked clear (car-transparent for 0.3 s so CCD can't clamp the
+  swept-body query calls our `carHit`, which only queues it (no Rapier writes inside the query, FIX-PERF3's rule);
+  `fixedStep` the same step → the obstacle is kicked clear (car-transparent for 0.3 s so CCD can't clamp the
   car) and the car loses **3.5 % (cone) / 7 % (barrel) / 10 % (hay, barrier)** of its speed, with a callout
   (`CONE ZONE! -4% SPEED`, `HAY THERE!`...), sound and chips. Straight down the middle hits ~1–2 per gate (≈ −40…−60 %
   speed); a clean weave hits none. Positions reset every attempt. They are NOT WORLD PropSystem props (no prop-break sync
@@ -172,7 +175,30 @@ hits (`obstacle hit hay at s=-138 car 26.8 m/s`); before the margin fix it clipp
 - `TIME!`: never driving → `attempt 1 scored 0 (TIME!)` at 25.0 s, ×3, `final`, event over (never stuck).
 
 **Other:** `--spikeProf` stunt run with obstacles + crash + hops: `newProgFrames=0`, p99 17.4 ms. `--uiTest` fails=0.
-`node src/modes/stunts/format.test.mjs` 40/40, `ghosts.test.mjs` 49/49, `src/net/test/session.test.mjs` all passed.
+`node src/modes/stunts/format.test.mjs` 41/41, `ghosts.test.mjs` 49/49, `src/net/test/session.test.mjs` all passed.
+
+### Post-merge with fix/ejectstunts, fix/perf3, fix/cars, fix/forest, fix/audio (final)
+- Merge conflict: only the darts catalog line (kept their `aim`/`autoAngle`/`hint`, our `desc`/`format`).
+- Changes after the merge:
+  - **The crash barrier fits narrow decks.** Its width is probed from `groundHeightAt`, so on the ski jump it spans the
+    10 m inrun. On a high deck its posts stop 7 m below it.
+  - **Obstacle smacks are queued** out of Car.js' shape query and applied in `ObstacleCourse.fixedStep`
+    (FIX-PERF3's rule: no Rapier writes inside the query).
+  - **Sum totals are rounded** to 0.01 (the ski jump had shown `297.29999999999995`).
+  - **CPU tie-break shots use the next attempt index**, like a human's tie-break attempt. Field goal moves its posts back
+    per attempt, so CPU tie-breaks there were scored at attempt 51 (always 0).
+- All 10 stunts with `--autodrive` at low quality, one at a time: 0 errors.
+  - Every event shows its series label: `JUMP 1/2`, `STONE 1/3`, `KICK 1/3`, `DART 2/3`, `SHOT 3/3`,
+    `FRAME 3/3 · BALL 2`.
+  - Barrier crashes happened in hoops, field goal, ring of fire and darts.
+  - Hops happened in every event except skipping (autoplay doesn't hop there).
+  - Obstacle hits happened in darts and skipping (queued path).
+  - One CPU-only tie-break (bowling, Bob 8 vs Hannah 9) settled at once.
+  - Ski jump with `--autoCrash=never`: `CRASH ... thrown at 2.7 deg`, a 37 m knuckle jump (its `crashAngle: 3`). The
+    barrier sits on the table, as wide as the inrun (`skc_crash1_50.png`).
+- `--stuntKeyTest`: release at the HUD angle (16.0 = 16.0) plus 2 taps → 2 hops. Held into the wall → crash, no hop
+  while held, release + tap → 1 hop. Never pressed → crash.
+- `--uiTest` fails=0. `catalog.test` all passed. `format.test` 41/41. `ghosts.test` 49/49. `session.test` all passed.
 
 ## How to test
 ```

@@ -119,7 +119,7 @@ export function isComplete(fmt, shots) { return nextShot(fmt, shots) === null; }
 /** Series score: best shot | sum of shots | bowling total (bonuses that are not thrown yet count 0). */
 export function total(fmt, shots) {
   if (!shots.length) return null;
-  if (fmt.type === 'sum') return shots.reduce((a, b) => a + num(b), 0);
+  if (fmt.type === 'sum') return Math.round(shots.reduce((a, b) => a + num(b), 0) * 100) / 100; // (no 297.29999...)
   if (fmt.type === 'bowling') {
     const fr = bowlScores(fmt, shots);
     const flat = []; for (const f of fr) for (const b of f.balls) flat.push(b);

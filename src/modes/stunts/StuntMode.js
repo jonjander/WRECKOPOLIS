@@ -831,7 +831,8 @@ export class StuntMode extends Mode {
   _planCpuTb(id, k, delay) {
     const c = this.cpu.get(id); if (!c || c.tb[k]) return;
     const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${id}:tb:${k}`);
-    const a = this._cpuShot(rng, c.skill, 50 + k, { tb: k, round: 0, ball: 1, fresh: true, standing: 10 });
+    // idx continues the attempt numbering like a human's tie-break attempt (field goal moves its posts back per attempt)
+    const a = this._cpuShot(rng, c.skill, c.scores.length + k - 1, { tb: k, round: 0, ball: 1, fresh: true, standing: 10 });
     const fc = args().cpuTbScore; if (fc !== undefined && Number.isFinite(Number(fc))) a.score = Number(fc); // test hook
     const w = this.toWorld(a.s, a.lat, 0, new THREE.Vector3());
     c.tb[k] = { score: a.score, landing: [w.x, w.z], at: this.elapsed + delay, now: delay <= 0, done: false };

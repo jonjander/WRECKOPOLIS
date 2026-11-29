@@ -15,6 +15,7 @@ const sum = getFormat({ format: { type: 'sum', rounds: 3, noun: 'dart' } });
 eq(total(sum, [50, 25, 60]), 135, 'sum total');
 eq(nextShot(sum, []).label, 'DART 1/3', 'sum label');
 eq(maxShots(sum), 3, 'sum max shots');
+eq(total(sum, [146.7, 150.6]), 297.3, 'sum rounds floats');
 
 // ---- bowling, 3 frames
 const bw = getFormat({ format: { type: 'bowling', frames: 3 } });
