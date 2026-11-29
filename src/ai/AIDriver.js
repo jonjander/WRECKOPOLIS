@@ -12,7 +12,7 @@
 //   ai.rubberBand = true   set false to disable rubber banding (e.g. time trials)
 //   ai.diff / ai.cpuLevel  CPU difficulty preset (difficulty.js) from mode.cpuSkill; only for CPU players (session isAI),
 //                          an AI driving a human's car (autodrive, dropped player, autopilot) stays NEUTRAL (= HARD)
-//   ai._adapt              ADAPTIVE race term (-0.14..+0.07 grip use), smoothed; 0 on fixed levels
+//   ai._adapt              ADAPTIVE race term (-0.14..+0.08 grip use), smoothed; 0 on fixed levels
 //   ai.dispose()
 //
 // Design (all allocation-free per step):
@@ -390,6 +390,10 @@ export class AIDriver {
 
     // ---- target speed ----
     let vt = this._plan(me, v, autopilot);
+    // CPU difficulty: cap the target speed at a share of the car's top speed (ADAPTIVE: lower while easing off, back up
+    // to the full top speed while catching up). HARD has no cap.
+    const topF = this.diff.top * (1 + this._adapt);
+    if (topF < 1 && !autopilot) { const cap = (this.car.tune?.topSpeed || 190) / 3.6 * topF; if (vt > cap) vt = cap; }
     if (this._follow < vt) vt = Math.max(0, this._follow);
     const angAhead = this._angToTarget;
     if (Math.abs(angAhead) > 1.6) vt = Math.min(vt, 9); // target behind us: turn around slowly
@@ -598,7 +602,8 @@ export class AIDriver {
       }
     } else if (this._cornerSeg >= 0) {
       // corner finished
-      if (!this._cornerOvershoot && this._cornerMaxDev < 0.7 && this._cornerMaxSteer < 0.92 && this.time - this._lastColl > 1.5) {
+      // (ADAPTIVE easing off: no upward learning, or the learner would simply drive the easing back out)
+      if (!this._cornerOvershoot && this._cornerMaxDev < 0.7 && this._cornerMaxSteer < 0.92 && this.time - this._lastColl > 1.5 && this._adapt > -0.02) {
         const L = this.diff.learn; // CPU difficulty: share of the learned speed-up this driver may use
         const cap = 1 + (0.15 + 0.15 * this.aggression + this.personality.brakeRisk) * L;
         this._adjustSegs(this._cornerStart, i, 1.035, cap);
@@ -1134,7 +1139,7 @@ export class AIDriver {
     this._derbyBack = (this._derbyBack || 0) - dt;
     if (this._derbyBack > 0) { c.throttle = 0; c.brake = 1; c.steer = -sgn(ang) * 0.5; c.nitro = false; c.handbrake = false; return; }
     const hairpin = Math.abs(ang) > 1.2;
-    c.throttle = hairpin ? 0.7 : 1; c.brake = 0;
+    c.throttle = (hairpin ? 0.7 : 1) * this.diff.throttle; c.brake = 0; // (CPU difficulty: softer hits on EASY/NORMAL)
     c.handbrake = hairpin && v > 10 && this.aggression > 0.4;
     c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < (0.5 + 0.5 * P.nitroHappy) * this.diff.nitro;
   }

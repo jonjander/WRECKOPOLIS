@@ -7,7 +7,7 @@
 // errors, learning caps, aggression, derby aim accuracy, nitro use. HARD = the bots as they were before 2026-11-29;
 // NORMAL is a bit weaker; ADAPTIVE starts from NORMAL and adds a dynamic term:
 //   race   raceAdapt(): bots well ahead of the best human ease off, bots far behind the last human catch up a little
-//          (bounded -14 % / +7 % grip use, rate limited so it is never a visible jump).
+//          (bounded -14 % / +8 % grip use, rate limited so it is never a visible jump).
 //   derby  derbyTargetBias(): no ganging up on a struggling human (low health / already being hunted), a dominant human
 //          gets more attention; aim accuracy drops against a struggling human.
 //   stunts StuntCpuAdapter: CPU attempt k is pulled toward the best human score of attempts < k (deterministic, see class).
@@ -33,16 +33,19 @@ export function resolveCpuSkill(ctx) {
 }
 
 //   pace      x cornering grip use        brake    x planned braking decel (earlier braking points)
-//   throttle  max throttle (accel + top)   mistakes x blunder rate / steering wobble   skill  + personality skill
-//   learn     share of the learned per-corner / global speed-up the driver may use (1 = as before)
+//   throttle  max throttle (acceleration)  top  target-speed cap as a share of the car's top speed (tune.topSpeed; 1 = none)
+//   mistakes  x blunder rate / steering wobble   skill  + personality skill
+//   learn     share of the learned per-corner / global speed-up the driver may use (1 = as before). This matters: the
+//             AI learns its corner speeds up until it runs wide, so a lower 'pace' alone is learned away within a lap.
 //   aggr      x aggression (rams, nudges)  aim      derby intercept accuracy (1 = perfect lead)   nitro  x nitro eagerness
 //   humanBias derby: + target score for human cars (they are picked less), gangUp: + per AI already hunting that human
 export const PRESETS = {
-  easy: { pace: 0.85, brake: 0.84, throttle: 0.9, mistakes: 2.2, skill: -0.2, learn: 0.35, aggr: 0.6, aim: 0.5, nitro: 0.45, humanBias: 0.7, gangUp: 0.9 },
-  normal: { pace: 0.93, brake: 0.92, throttle: 0.96, mistakes: 1.5, skill: -0.08, learn: 0.7, aggr: 0.82, aim: 0.78, nitro: 0.75, humanBias: 0.3, gangUp: 0.5 },
-  hard: { pace: 1, brake: 1, throttle: 1, mistakes: 1, skill: 0, learn: 1, aggr: 1, aim: 1, nitro: 1, humanBias: 0, gangUp: 0 },
+  easy: { pace: 0.84, brake: 0.82, throttle: 0.88, top: 0.86, mistakes: 2.2, skill: -0.2, learn: 0, aggr: 0.6, aim: 0.5, nitro: 0.45, humanBias: 0.7, gangUp: 0.9 },
+  normal: { pace: 0.92, brake: 0.9, throttle: 0.95, top: 0.94, mistakes: 1.5, skill: -0.08, learn: 0.35, aggr: 0.82, aim: 0.78, nitro: 0.75, humanBias: 0.3, gangUp: 0.5 },
+  hard: { pace: 1, brake: 1, throttle: 1, top: 1, mistakes: 1, skill: 0, learn: 1, aggr: 1, aim: 1, nitro: 1, humanBias: 0, gangUp: 0 },
 };
-PRESETS.adaptive = { ...PRESETS.normal, adaptive: true };
+// ADAPTIVE derby: a healthy human is a target like any other car (no blanket bias); the adaptive terms do the rest
+PRESETS.adaptive = { ...PRESETS.normal, humanBias: 0, gangUp: 0.6, adaptive: true };
 /** Neutral preset for AIs that drive a human's car (autodrive tests, dropped players, post-finish autopilot). */
 export const NEUTRAL = PRESETS.hard;
 
@@ -56,7 +59,7 @@ export function isHumanPlayer(p) { return !!p && !p.isAI && p.connected !== fals
 // ------------------------------------------------------------------------------------------------------------- race
 // Gaps in metres along the track (progress is in laps, x track length).
 const R_EASE_FROM = 30, R_EASE_FULL = 280, R_EASE_MAX = 0.14;   // ahead of the best human
-const R_CATCH_FROM = 60, R_CATCH_FULL = 360, R_CATCH_MAX = 0.07; // behind the last human
+const R_CATCH_FROM = 60, R_CATCH_FULL = 360, R_CATCH_MAX = 0.08; // behind the last human
 const R_START_GRACE = 12;                                        // s after GO without adaptation (grid is bunched anyway)
 
 /**
@@ -231,7 +234,8 @@ export class CpuLog {
     }
     for (const [id, ai] of m.ais) {
       const car = m.cars.get(id); if (!car || !ai) continue;
-      parts.push(`${String(car.name).split(' ')[0]}:${((ai._adapt || 0) * 100).toFixed(0)}/${((ai._rb || 0) * 100).toFixed(0)}`);
+      // name:adaptive%/rubberband%/learned grip scale (x100)
+      parts.push(`${String(car.name).split(' ')[0]}:${((ai._adapt || 0) * 100).toFixed(0)}/${((ai._rb || 0) * 100).toFixed(0)}/${((ai.gripScale || 1) * 100).toFixed(0)}`);
     }
     if (parts.length) console.log(`[cpu] adapt t=${m.elapsed.toFixed(0)} ${parts.join(' ')}`);
   }

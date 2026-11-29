@@ -18,7 +18,7 @@ const players = { h1: { isAI: false }, h2: { isAI: false, connected: false }, a1
 const L = 1800, prog = new Map([['h1', 1], ['h2', 0.2], ['a1', 1 + 300 / L], ['a2', 1 + 20 / L], ['a3', 1 - 400 / L]]);
 ok(Math.abs(raceAdapt('a1', prog, players, L, 30) + 0.14) < 1e-9, 'bot 300 m ahead of the best human eases off -14 %');
 ok(raceAdapt('a2', prog, players, L, 30) === 0, 'bot just ahead of the human: no change (deadband)');
-ok(Math.abs(raceAdapt('a3', prog, players, L, 30) - 0.07) < 1e-9, 'bot 400 m behind the last human catches up +7 %');
+ok(Math.abs(raceAdapt('a3', prog, players, L, 30) - 0.08) < 1e-9, 'bot 400 m behind the last human catches up +8 %');
 ok(raceAdapt('a1', prog, players, L, 5) === 0, 'no adaptation in the first seconds after GO');
 ok(raceAdapt('a1', prog, { a1: { isAI: true } }, L, 30) === 0, 'no humans -> no adaptation');
 ok(raceAdapt('a3', new Map([['h1', 0.4], ['a3', 0.4 - 100 / L]]), players, L, 30) > 0, 'disconnected human is ignored (catch-up measured to the connected one)');
