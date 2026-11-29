@@ -11,6 +11,10 @@
 //   menu.update(dt)    poll input (call from screen.update)
 //   menu.refresh()     re-read values (cheap, diffed)
 import { escapeHtml } from './data.js';
+import { touchEnv, touchRecently } from './touch.js';
+// Touch (FIX-TOUCH): tap a row = focus + activate; select rows: tap the left / right half of the value = ◀ / ▶; sliders
+// drag; the emulated hover that follows a tap is ignored (iOS would otherwise swallow the click after a hover change).
+const isEnter = (e) => e.code === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Enter'; // iOS keyboards: code ''
 
 export function h(tag, cls, html) {
   const e = document.createElement(tag);
@@ -41,7 +45,7 @@ export class Menu {
   _build(it, i) {
     const wrap = h('div', 'wk-row-wrap');
     wrap.style.setProperty('--i', i);
-    const row = h('div', 'wk-item ' + (it.cls || ''));
+    const row = h('div', 'wk-item ' + (it.cls || '') + ' t-' + (it.type || 'button'));
     const lab = h('span', 'wk-lab'); lab.textContent = it.label;
     row.appendChild(lab);
     const r = { it, wrap, row, lab, val: null };
@@ -50,17 +54,36 @@ export class Menu {
       const l = h('span', 'wk-arrow', '◀'), txt = h('span', 'wk-vtxt'), rr = h('span', 'wk-arrow', '▶');
       l.onclick = (e) => { e.stopPropagation(); this._focus(i); this._change(-1); };
       rr.onclick = (e) => { e.stopPropagation(); this._focus(i); this._change(1); };
+      // touch: the whole value area is two big halves (◀ | ▶), not just the small arrow glyphs
+      val.onclick = (e) => {
+        if (!touchEnv.active) return;
+        e.stopPropagation(); this._focus(i, true);
+        const rc = val.getBoundingClientRect();
+        this._change(e.clientX < rc.left + rc.width / 2 ? -1 : 1);
+      };
       val.append(l, txt, rr); row.appendChild(val); r.val = txt;
     } else if (it.type === 'slider') {
       const val = h('span', 'wk-val');
       const bar = h('span', 'wk-slider'), fill = h('i'); bar.appendChild(fill);
       const pct = h('span', 'wk-sub'); pct.style.minWidth = '3.2rem'; pct.style.textAlign = 'right';
+      const setFrom = (x) => {
+        const rc = bar.getBoundingClientRect();
+        const v = Math.round(Math.max(0, Math.min(1, (x - rc.left) / rc.width)) * 20) / 20;
+        if (v !== it.get()) { it.set(v); this.ui.sfx('move'); this.refresh(); }
+      };
       bar.onclick = (e) => {
         e.stopPropagation(); this._focus(i);
-        const rc = bar.getBoundingClientRect();
-        const v = Math.max(0, Math.min(1, (e.clientX - rc.left) / rc.width));
-        it.set(Math.round(v * 20) / 20); this.ui.sfx('move'); this.refresh();
+        setFrom(e.clientX);
       };
+      // touch: drag the bar (pointer events; touch-action:none on the bar in the touch stylesheet)
+      bar.addEventListener('pointerdown', (e) => {
+        if (e.pointerType !== 'touch') return;
+        this._focus(i, true); this._slideId = e.pointerId; try { bar.setPointerCapture(e.pointerId); } catch {}
+        setFrom(e.clientX);
+      });
+      bar.addEventListener('pointermove', (e) => { if (this._slideId === e.pointerId) setFrom(e.clientX); });
+      const endSlide = (e) => { if (this._slideId === e.pointerId) this._slideId = null; };
+      bar.addEventListener('pointerup', endSlide); bar.addEventListener('pointercancel', endSlide);
       val.append(bar, pct); row.appendChild(val); r.fill = fill; r.val = pct;
     } else if (it.type === 'toggle') {
       const val = h('span', 'wk-val'); const ck = h('span', 'wk-check'); val.appendChild(ck); row.appendChild(val); r.val = ck;
@@ -68,11 +91,14 @@ export class Menu {
       const val = h('span', 'wk-val');
       const inp = h('input', 'wk-input wk-i');
       inp.type = 'text'; inp.maxLength = it.maxLength || 20; inp.placeholder = it.placeholder || ''; inp.spellcheck = false;
+      // phone keyboards: no autocorrect / auto-capitals fighting the upper-case names and codes, "Done"/"Go" key
+      inp.setAttribute('autocomplete', 'off'); inp.setAttribute('autocorrect', 'off'); inp.setAttribute('autocapitalize', 'characters');
+      inp.setAttribute('enterkeyhint', it.submit ? 'go' : 'done');
       inp.value = it.get ? String(it.get() ?? '') : '';
       inp.addEventListener('keydown', (e) => {
-        if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Escape' || e.code === 'Tab') {
+        if (isEnter(e) || e.code === 'Escape' || e.code === 'Tab') {
           e.preventDefault(); inp.blur();
-          if ((e.code === 'Enter' || e.code === 'NumpadEnter') && it.submit) it.submit(inp.value);
+          if (isEnter(e) && it.submit) it.submit(inp.value);
         }
         e.stopPropagation();
       });
@@ -82,7 +108,8 @@ export class Menu {
     } else if (it.sub !== undefined) {
       const sub = h('span', 'wk-val wk-sub'); row.appendChild(sub); r.val = sub;
     }
-    row.addEventListener('mouseenter', () => this._focus(i));
+    row.addEventListener('mouseenter', () => { if (!touchRecently()) this._focus(i); });
+    row.addEventListener('touchstart', () => this._focus(i), { passive: true }); // instant highlight under the thumb
     row.addEventListener('click', () => { this._focus(i, true); this._activate(); });
     wrap.appendChild(row);
     this.el.appendChild(wrap);
@@ -109,7 +136,12 @@ export class Menu {
     const n = this.items.length;
     for (let k = 1; k <= n; k++) {
       const i = ((this.index + k * dir) % n + n) % n;
-      if (this._enabled(i)) { this.index = i; this.ui.sfx('move'); this.refresh(); return; }
+      if (this._enabled(i)) {
+        this.index = i; this.ui.sfx('move'); this.refresh();
+        // compact (phone) menu columns scroll: keep the keyboard / gamepad focus in view
+        if (touchEnv.compact) { try { this.rows[i].wrap.scrollIntoView({ block: 'nearest' }); } catch {} }
+        return;
+      }
     }
   }
   _opts(it) { return typeof it.options === 'function' ? it.options() : (it.options || []); }
