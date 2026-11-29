@@ -1,7 +1,15 @@
 // Bundles src/main.js -> dist/game.js for the Electron renderer.
 // Usage: node build.mjs [--prod] [--watch]
+//        node build.mjs --web [--prod] [--out=dist-web] [--build=N] [--musicDir=music]   browser/PWA static site
+//        (scripts/web/build-web.mjs, docs/handoff/FIX-WEB.md; the exe bundle below is not affected)
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
+
+if (process.argv.includes('--web')) {
+  const { buildWeb } = await import('./scripts/web/build-web.mjs');
+  await buildWeb({ argv: process.argv });
+  process.exit(0);
+}
 
 const prod = process.argv.includes('--prod');
 const watch = process.argv.includes('--watch');

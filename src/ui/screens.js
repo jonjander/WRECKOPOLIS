@@ -5,7 +5,7 @@ import {
 } from './data.js';
 import { SessionCore } from '../net/SessionCore.js';
 import { settings } from '../core/settings.js';
-import { nodeRequire, GAME_VERSION } from '../core/env.js';
+import { nodeRequire, GAME_VERSION, IS_WEB, canFullscreen } from '../core/env.js';
 import { bus, Subscriptions } from '../core/events.js';
 import { CAR_SPECS, CAR_COLORS, getSpec } from '../vehicle/specs.js';
 import { localSessionColor } from './playerColors.js';
@@ -79,8 +79,9 @@ export class MainScreen extends Screen {
       { label: 'GARAGE', desc: 'Pick your ride, paint it loud, sign your name.', action: () => ui.show('garage') },
       { label: 'HOW TO PLAY', desc: 'Controls for keyboard and gamepad, plus the rules of the road (there are none).', action: () => ui.show('help', { from: 'main' }) },
       { label: 'OPTIONS', desc: 'Volume, video, cameras and other boring stuff.', action: () => ui.show('options', { from: 'main' }) },
-      { label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', labelFn: () => (this._quitArm ? 'REALLY QUIT?' : 'QUIT'),
-        action: () => { if (this._quitArm) { this.game.quit(); return; } this._quitArm = true; clearTimeout(this._quitT); this._quitT = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); } },
+      // browser/PWA build: a web page can't quit itself (swipe the app away / close the tab instead)
+      ...(IS_WEB ? [] : [{ label: 'QUIT', cls: 'danger', desc: 'Back to the real world. It has speed limits.', labelFn: () => (this._quitArm ? 'REALLY QUIT?' : 'QUIT'),
+        action: () => { if (this._quitArm) { this.game.quit(); return; } this._quitArm = true; clearTimeout(this._quitT); this._quitT = setTimeout(() => { this._quitArm = false; this.menu.refresh(); }, 2500); } }]),
     ];
     this.menu = new Menu(ui, items, { onBack: () => { this.menu.index = items.length - 1; this.menu.refresh(); } });
     this.desc = h('div', 'wk-menu-desc');
@@ -393,19 +394,22 @@ export class MultiplayerScreen extends Screen {
     this.menu = new Menu(ui, [
       { label: 'HOST GAME', cls: 'go big', action: () => this.host() },
       { label: 'REJOIN LAST GAME', hidden: () => !settings.lastRoom || settings.lastRoom === '*', sub: () => String(settings.lastRoom || '').toUpperCase(), action: () => this.join(settings.lastRoom) },
-      { label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${r.players ?? '?'}/${r.maxPlayers ?? 20} · ${String(r.hostName || 'ROOM').toUpperCase()}` })) /* count first: a long host name gets the ellipsis, not the count */ : [{ value: -1, label: 'SEARCHING…' }]),
+      // browser/PWA build: no UDP in a browser -> no LAN browser / direct IP; everything goes through the room code
+      ...(IS_WEB ? [] : [{ label: 'LAN GAME', type: 'select', options: () => (this.rooms.length ? this.rooms.map((r, i) => ({ value: i, label: `${r.players ?? '?'}/${r.maxPlayers ?? 20} · ${String(r.hostName || 'ROOM').toUpperCase()}` })) /* count first: a long host name gets the ellipsis, not the count */ : [{ value: -1, label: 'SEARCHING…' }]),
         get: () => (this.rooms.length ? Math.min(this.roomSel ?? 0, this.rooms.length - 1) : -1), set: (v) => { this.roomSel = v; } },
-      { label: 'JOIN LAN GAME', disabled: () => !this.rooms.length, action: () => { const r = this.rooms[this.roomSel ?? 0]; if (r) this.join(r.address || r.roomCode); } },
+      { label: 'JOIN LAN GAME', disabled: () => !this.rooms.length, action: () => { const r = this.rooms[this.roomSel ?? 0]; if (r) this.join(r.address || r.roomCode); } }]),
       { label: 'ROOM CODE', type: 'input', maxLength: 12, placeholder: 'ABCD12', get: () => this.code, set: (v) => { this.code = v.trim().toUpperCase(); }, submit: () => this.join(this.code) },
       { label: 'JOIN BY CODE', action: () => this.join(this.code) },
-      { label: 'DIRECT IP', type: 'input', maxLength: 40, placeholder: '192.168.1.20:41234', get: () => this.ip, set: (v) => { this.ip = v.trim(); }, submit: () => this.join(this.ip) },
-      { label: 'CONNECT TO IP', action: () => this.join(this.ip) },
+      ...(IS_WEB ? [] : [{ label: 'DIRECT IP', type: 'input', maxLength: 40, placeholder: '192.168.1.20:41234', get: () => this.ip, set: (v) => { this.ip = v.trim(); }, submit: () => this.join(this.ip) },
+      { label: 'CONNECT TO IP', action: () => this.join(this.ip) }]),
       { label: 'GARAGE', cls: 'small', action: () => ui.show('garage', { from: 'multiplayer' }) },
       { label: 'BACK', cls: 'small', action: () => this.back() },
     ], { onBack: () => this.back() });
     col.appendChild(this.menu.el); this.el.appendChild(col);
     this.cardEl = this.card();
-    this.cardEl.innerHTML = `<div class="wk-tag" style="background:var(--c);color:var(--ink)">LAN ROOMS</div><div class="wk-list" style="margin-top:.8rem;min-height:8rem"></div>
+    this.cardEl.innerHTML = (IS_WEB
+      ? `<div class="wk-tag" style="background:var(--c);color:var(--ink)">ROOM CODE</div><div class="desc" style="margin-top:.8rem;min-height:8rem;font-size:1.45rem;line-height:1.3">HOST A GAME AND SHARE THE 5-LETTER CODE FROM THE LOBBY, OR TYPE A FRIEND'S CODE ABOVE. WORKS WITH THE PC VERSION TOO.</div>`
+      : `<div class="wk-tag" style="background:var(--c);color:var(--ink)">LAN ROOMS</div><div class="wk-list" style="margin-top:.8rem;min-height:8rem"></div>`) + `
       <div class="wk-hint" style="margin-top:1rem">PLAYING AS <b style="color:var(--y);font-weight:normal">${escapeHtml(String(settings.playerName).toUpperCase())}</b></div><div class="wk-hint st" style="margin-top:.4rem;color:var(--c)"></div>`;
     this.list = this.cardEl.querySelector('.wk-list'); this.status = this.cardEl.querySelector('.st');
     this.subs.on('net:status', ({ status, message } = {}) => { setText(this.status, String(message || status || '').toUpperCase()); });
@@ -415,7 +419,7 @@ export class MultiplayerScreen extends Screen {
   update(dt) {
     super.update(dt);
     this._acc += dt;
-    if (this._acc > 1) {
+    if (this._acc > 1 && this.list) {
       this._acc = 0;
       let rooms = [];
       try { rooms = this.game.net?.getLanRooms?.() || []; } catch {}
@@ -988,7 +992,7 @@ export class OptionsScreen extends Screen {
     this.menu = new Menu(ui, [
       vol('MASTER VOLUME', 'masterVolume'), vol('SFX VOLUME', 'sfxVolume'), vol('MUSIC VOLUME', 'musicVolume'), vol('ENGINE VOLUME', 'engineVolume'),
       { label: 'QUALITY', type: 'select', options: [{ value: 'low', label: 'LOW' }, { value: 'medium', label: 'MEDIUM' }, { value: 'high', label: 'HIGH' }], get: () => settings.quality, set: (v) => { settings.quality = v; apply(); } },
-      tog('FULLSCREEN', 'fullscreen'),
+      { ...tog('FULLSCREEN', 'fullscreen'), hidden: () => !canFullscreen() }, // iPhone: no Fullscreen API (home-screen app is fullscreen)
       { label: 'CAMERA', type: 'select', options: camNames.map((n, i) => ({ value: i, label: n })), get: () => settings.cameraMode | 0, set: (v) => { settings.cameraMode = v; } },
       tog('BLOOD MODE', 'bloodMode', () => {}), tog('GORE', 'gore', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
       { label: 'BACK', cls: 'small', action: () => this.back() },

@@ -13,3 +13,4 @@ music/*
 update-signing-key*
 electron/build-info.json
 update-manifest.json
+dist-web/

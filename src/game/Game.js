@@ -4,7 +4,7 @@ import { bus } from '../core/events.js';
 import { GameLoop } from '../core/loop.js';
 import { input } from '../core/input.js';
 import { settings } from '../core/settings.js';
-import { args, ipcSend, quitApp } from '../core/env.js';
+import { args, quitApp, setFullscreen, IS_WEB } from '../core/env.js';
 import { initPhysics, PhysicsWorld } from '../physics/physics.js';
 import { Renderer } from '../render/renderer.js';
 import { FX } from '../fx/FX.js';
@@ -76,10 +76,10 @@ export class Game {
     }
 
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'F11') { e.preventDefault(); settings.fullscreen = !settings.fullscreen; this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
+      if (e.code === 'F11') { e.preventDefault(); settings.fullscreen = !settings.fullscreen; this._fs = !!settings.fullscreen; setFullscreen(this._fs); }
     });
     this._fs = !!settings.fullscreen;
-    if (settings.fullscreen) ipcSend('set-fullscreen', true);
+    if (settings.fullscreen && !IS_WEB) setFullscreen(true); // browser: only from a user gesture (F11 / options)
 
     if (!this.debug.handleStartupArgs()) {
       this.ui.show('main');
@@ -92,7 +92,7 @@ export class Game {
   quickRace(opts = {}) {
     this.cup = null;
     this.session.startOffline({ aiCount: opts.aiCount ?? 7 });
-    this.session.startEvent({ kind: opts.kind || 'race', trackId: opts.trackId || 'downtown', laps: opts.laps || 3, stuntId: opts.stuntId, name: opts.name || 'Quick Race' });
+    this.session.startEvent({ kind: opts.kind || 'race', trackId: opts.trackId || 'downtown', laps: opts.laps || 3, stuntId: opts.stuntId, name: opts.name || 'Quick Race', ...(opts.seed ? { seed: opts.seed } : {}) });
   }
   /** Single-player WRECK CUP: an offline tournament (mixed playlist) vs CPU drivers, same Session machinery as online. */
   startCup(opts = {}) {
@@ -147,7 +147,7 @@ export class Game {
   applySettings() {
     this.audio.setVolumes({ master: settings.masterVolume, sfx: settings.sfxVolume, music: settings.musicVolume, engine: settings.engineVolume });
     try { if (this.renderer.quality !== settings.quality) this.renderer.applyQuality(settings.quality); } catch (e) { console.error('[game] quality', e); }
-    if (this._fs !== !!settings.fullscreen) { this._fs = !!settings.fullscreen; ipcSend('set-fullscreen', this._fs); }
+    if (this._fs !== !!settings.fullscreen) { this._fs = !!settings.fullscreen; setFullscreen(this._fs); }
   }
 
   // ---------------------------------------------------------------- event lifecycle

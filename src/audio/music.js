@@ -1,5 +1,7 @@
 // AUDIO: music. Plays the user's own files from env.musicDir (shuffled, crossfaded, re-scanned on every track change)
 // and falls back to "Wreckopolis Radio": a procedural 90s skate-punk generator, so the game is never silent.
+// Browser/PWA build (FIX-WEB): no folder to read -> env.musicList = the release's soundtrack as site-relative URLs
+// (music/playlist.json, fetched by src/platform/web.js before the game starts), streamed from the site.
 import { getEnv, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { noiseBuf, shaper, formantVoice } from './synth.js';
@@ -9,6 +11,7 @@ const XFADE = 2.0;
 
 export function titleFromFile(file) {
   let s = String(file).replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
+  if (getEnv().isWeb) { try { s = decodeURIComponent(s); } catch {} } // browser build: URL-encoded file names
   s = s.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
   s = s.replace(/^(\d{1,2}[-.]\s?)?\d{1,3}\s*(\.|-|–)?\s+(?=\S)/, ''); // "01 - ", "1-02 ", "07. "
   return s || 'Unknown Track';
@@ -69,6 +72,7 @@ export class MusicPlayer {
 
   scan() {
     try {
+      if (getEnv().isWeb) return (getEnv().musicList || []).slice();
       const dir = getEnv().musicDir;
       if (!dir) return [];
       const fs = nodeRequire('fs'), path = nodeRequire('path');
@@ -145,9 +149,9 @@ export class MusicPlayer {
       const prev = this.active;
       let deck = this.decks.find((d) => d !== prev);
       if (!deck) deck = this._makeDeck();
-      const { pathToFileURL } = nodeRequire('url');
       deck.file = file; deck.xfading = false;
-      deck.el.src = pathToFileURL(file).href; // encodes spaces, å/ä/ö, #, % correctly
+      // encodes spaces, å/ä/ö, #, % correctly (browser build: file is already a site-relative URL)
+      deck.el.src = getEnv().isWeb ? file : nodeRequire('url').pathToFileURL(file).href;
       deck.el.currentTime = 0;
       this.active = deck;
       const p = deck.el.play();

@@ -40,8 +40,13 @@ const PERSON_LOOKS = [
 const PERSON_TYPES = PERSON_LOOKS.length;
 const PART_KEYS = ['pelvis', 'torso', 'head', 'upperArm', 'lowerArm', 'upperLeg', 'lowerLeg'];
 const PAIRED = { upperArm: true, lowerArm: true, upperLeg: true, lowerLeg: true };
-const QUALITY = { high: { max: 84, side: 1 / 7 }, medium: { max: 56, side: 1 / 11 }, low: { max: 30, side: 1 / 22 } };
+// max = how many roster entries are instantiated (alive near the camera) at once: a render/CPU budget, the only thing
+// quality changes. The ROSTER (who exists, ids, schedules) is quality-independent (FIX-WEB cross-play audit): a phone
+// on low and a PC on high must agree on every individual, or kills/crowds differ between peers.
+const QUALITY = { high: { max: 84 }, medium: { max: 56 }, low: { max: 30 } };
+const SIDE_DENSITY = 1 / 7;   // sidewalk strollers per metre of track (same on every peer)
 const R_SPAWN = 130, R_DESPAWN = 150;
+const R_NEAR = 70;            // entries this close to the camera get a slot first (evicting far strollers when the pool is full)
 
 const S_WALK = 0, S_ALARM = 1, S_RUN = 2, S_DIVE = 3, S_DOWN = 4, S_GETUP = 5;
 export const WALKER_STATES = { S_WALK, S_ALARM, S_RUN, S_DIVE, S_DOWN, S_GETUP };
@@ -191,9 +196,9 @@ export class WalkerCrowd {
   }
 
   _buildSidewalk() {
-    // NOTE: slot i depends only on (seed, i), so a lower quality's (smaller N) roster is a subset of a higher one's and
-    // the ids (2*i, owner 2*i+1) mean the same individual on every peer.
-    const N = this.sw >= 2 ? Math.round(this.len * this.Q.side) : 0;
+    // NOTE: slot i depends only on (seed, i) and N only on the track (never on quality/platform), so the ids (2*i, owner
+    // 2*i+1) mean the same individual on every peer.
+    const N = this.sw >= 2 ? Math.round(this.len * SIDE_DENSITY) : 0;
     const L = [];
     for (let i = 0; i < N; i++) {
       const h = (k) => hash3(this.seed, 300 + i, k);
@@ -458,26 +463,33 @@ export class WalkerCrowd {
         this._spawnCross(e, T);
       }
     }
-    // sidewalk walkers (analytic positions)
-    const sxA = this.sx, szA = this.sz;
-    for (let i = 0; i < this.side.length; i++) {
-      const sp = this.side[i];
-      if (sp.walker || sp.dead || sp.out || sp.suppressUntil > T || this.count >= this.max) continue;
-      let s = (sp.s0 + sp.sdir * sp.speed * T) % this.len; if (s < 0) s += this.len;
-      const k = this._sampleIdx(s);
-      const dx = sxA[k] - cx, dz = szA[k] - cz;
-      if (dx * dx + dz * dz < R2) this._spawnSide(i, sp, T);
+    // sidewalk walkers (analytic positions): near ring first (a small low-quality pool still holds the people next to the
+    // camera/car: far strollers are evicted for them), then the rest of the spawn radius fills what is left
+    const sxA = this.sx, szA = this.sz, RN2 = R_NEAR * R_NEAR;
+    for (let pass = 0; pass < 2; pass++) {
+      const lim = pass ? R2 : RN2;
+      for (let i = 0; i < this.side.length; i++) {
+        const sp = this.side[i];
+        if (sp.walker || sp.dead || sp.out || sp.suppressUntil > T) continue;
+        let s = (sp.s0 + sp.sdir * sp.speed * T) % this.len; if (s < 0) s += this.len;
+        const k = this._sampleIdx(s);
+        const dx = sxA[k] - cx, dz = szA[k] - cz;
+        if (dx * dx + dz * dz >= lim) continue;
+        if (this.count >= this.max && !(pass === 0 && this._evictFarthestSide(cx, cz, RN2))) { if (pass) break; continue; }
+        this._spawnSide(i, sp, T);
+      }
     }
   }
 
-  _evictFarthestSide(cx, cz) {
-    let bi = -1, bd = -1;
+  _evictFarthestSide(cx, cz, minD2 = -1) {
+    let bi = -1, bd = minD2;
     for (let i = 0; i < this.count; i++) {
       const w = this.walkers[i]; if (w.mode !== 0) continue;
       const d = (w.x - cx) ** 2 + (w.z - cz) ** 2;
       if (d > bd) { bd = d; bi = i; }
     }
     if (bi >= 0) this._release(bi);
+    return bi >= 0;
   }
 
   // ------------------------------------------------------------------ behaviour
