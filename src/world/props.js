@@ -29,6 +29,7 @@ import { RAPIER, DEFAULT_GROUPS, G, groups } from '../physics/physics.js';
 import { bus } from '../core/events.js';
 import { args as cliArgs } from '../core/env.js';
 import { MeshBuilder, col, shade } from './geom.js';
+import { FOREST_PROP_TYPES } from './forestProps.js'; // FIX-FOREST
 
 const PLACE_TOL = 0.03;          // m of footprint interpenetration tolerated at placement (fence joints on curves)
 const NUDGE_MAX = 0.8;           // m: farther than that from where decor wanted it -> drop the prop instead
@@ -202,6 +203,7 @@ export const PROP_TYPES = {
   forklift: { geo: gForklift, shape: ['box', 0.62, 0.95, 1.1], mass: 1200, brk: Infinity, mat: 'metal', score: 40, nitro: 0.02 },
   tirewall: { geo: gTireWall, shape: ['box', 1.3, 0.32, 0.42], mass: 60, brk: Infinity, mat: 'rubber', score: 8, nitro: 0.005 },
   jersey: { geo: gJersey, shape: ['box', 1.0, 0.45, 0.3], mass: 500, brk: Infinity, mat: 'concrete', score: 10, nitro: 0.005 },
+  ...FOREST_PROP_TYPES, // FIX-FOREST: log, woodpile, picnic, outhouse, tent(2), trailsign, sapling, marker, cooler, canoe, roundbale, stump, fueldrum
 };
 
 const MAX_PIECES_PER_BREAK = { low: 5, medium: 9, high: 14 };

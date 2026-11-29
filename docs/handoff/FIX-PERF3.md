@@ -1,8 +1,215 @@
 # FIX-PERF3 — driving into ordinary props
 
 Owner: *"Ännu bättre prestanda när man kör på objekt, det laggar fortfarande lite"* (still lags a little when you drive
-into objects). FIX-HITCH / FIX-HITCH2 fixed explosions and chain reactions; this branch (`fix/perf3`) goes after hitting
+into objects). FIX-HITCH / FIX-HITCH2 fixed explosions and chain reactions. This branch (`fix/perf3`) goes after hitting
 ordinary props: cones, barriers, fences, benches, bus stops, newsboxes, mailboxes, hydrants, crates, pallets, tyres,
 barrels, lamp posts, signs, stands, gnomes, planters.
 
-(draft — numbers pending)
+**The main finding is not a frame-time problem.** On a quiet PC the frame rate during prop hits was already fine. The
+"lag" was the car itself: it **stopped dead for 1-3 physics steps at almost every prop it ploughed through** (a 0.3-0.7 m
+jerk at 80-160 km/h while the speedo stayed up). The cause was an exception that had been silently swallowed since
+FIX-HANDLING (section 1). The rest of the branch removes per-hit and per-step CPU and garbage costs.
+
+__RESULTS__
+
+## How to run it
+```
+node build.mjs
+npx electron . --quick=race --track=downtown --autodrive --propTest --spikeProf --quality=high --width=1600 --height=900 --exitAfter=50 --timeout=120
+#   + --motionLog   per-step log of what the local car touches when it is clamped, and smacks that could not kick
+#   + --wakeCheck   count props that move while their instance still shows the old pose (one WASM call per prop per frame)
+#   + --hitShots=8 --shotPrefix=scratch/hits/x   screenshots 0.1 / 0.35 / 0.7 s after each of the first 8 station hits
+#   + --allocProf --enable-precise-memory-info   JS heap growth per profiler label (MB/s)
+#   + --progCheck   three.js getProgram() re-evaluations per frame per material (and which objects share them)
+#   + --forceSinglePass   A/B: forceSinglePass on transparent DoubleSide materials (see "for FIX-CARS")
+```
+- `--propTest[=period]` (needs `--spikeProf`) is a **prop gauntlet**. At track build, stations of light and medium props
+  are placed **across the road** about every 70 m of the lap, on straight road and never on a jump. Downtown gets 8
+  stations and about 176 props. Seven themes cycle:
+  - cone rows plus a barrier row;
+  - a wood fence line plus a picket line;
+  - a bench row plus trash cans;
+  - two bus stops with newsboxes, mailboxes and hydrants;
+  - crates, pallets, tyre stacks, blue/yellow/green barrels, hay and carts;
+  - lamp posts, signs, traffic lights, a phone booth and potties;
+  - fruit stands, gnomes, planters, balls and cones.
+
+  Every `period` s (default 3), the local car is put 42 m before the next fresh station at 80 / 120 / 160 km/h (cycled,
+  three lateral lanes) and held at full throttle with the wheel straight. Even stations come first, so the AI pack
+  ploughs through the odd ones. Later passes hit what is left lying around.
+- Hook: `Track.build` calls `PropSystem.testHook(track)` right before `props.finalize` (one line). It is only set with
+  `--propTest`.
+- The summary adds these lines:
+  - prop event counts;
+  - SIM (work minus render) of frames with prop events versus frames without;
+  - outside-tick time of the frame after a prop event (HUD style/layout, compositor);
+  - local car motion: steps where the car moved less than 0.9 × |v|·dt;
+  - wake lag;
+  - JS heap allocation rate and GC drops;
+  - the frame cost of the **first hit or break of every prop type**;
+  - new labels: `props.carHit`, `props.smack`, `props.contact`, `props.unpin`, `props.sep`, `props.ghost`, `F.props`,
+    `car.sweep`, `fx.propBroken`, `fx.debrisBurst`, `phys.removeBody` and `phys.raycast`.
+- A/B scripts are in `scratch/` (git-ignored, in my worktree `C:\Git\wreck-wt\perf3\scratch`):
+  - `buildab.mjs base|new`. base = `main` at ccd4d32 plus this branch's profiler and gauntlet hook.
+  - `ab.sh <tag> <pairs>` runs the builds interleaved.
+  - `summ.mjs scratch/ab_<tag>_*.txt` prints the table and medians.
+  - `cdp_heap.mjs <port>` runs a V8 sampling heap profiler over CDP against `--remote-debugging-port=<port>`. It reports
+    the top allocation sites per source module and includes objects the GC has already collected.
+  - `bench_*.mjs`: node micro-benchmarks with the real Rapier build.
+
+## Causes found (evidence) and fixes
+### 1. The car hitched at every prop: the smack threw inside the sweep query (the "lag")
+How it was supposed to work:
+- FIX-NORESPAWN: a light prop smacked above 8 m/s gets kicked clear (1.1 × the car's velocity, plus sideways and up,
+  plus spin) and becomes car-transparent for 0.25 s. Otherwise the car's full CCD clamps the chassis against it (light
+  props have dominance -1, so the solver can't push the car, but CCD still stops it).
+- FIX-HANDLING later made the trigger a swept-body query: `Car.fixedUpdate` → `world.intersectionsWithShape(..., cb)` →
+  `PropSystem.carHit` → `_carSmack`.
+
+What actually happened: that callback runs **while Rapier's world is borrowed by the query**. Every body/collider
+mutation in it throws `recursive use of an object detected which would lead to unsafe aliasing in rust`, and
+`_carSmack`'s `catch { /* body gone */ }` swallowed it. The kick, the spin and the car-transparency never happened. The
+car's CCD then clamped it against the prop until the stall detector freed it two steps later.
+
+Evidence (`--motionLog`, base build):
+```
+[motion] t=34.27 ratio=0.00 v=119 km/h touching [cone popped smack-0.02s, static, ...]
+[motion] t=41.64 ratio=0.00 v=127 km/h touching [sign popped smack-0.08s, ...]
+[smack] cone popped WITHOUT ghost: car v=27.1 m/s        <- every sweep-triggered smack
+[dbg] smack threw recursive use of an object detected which would lead to unsafe aliasing in rust
+```
+- Local car steps moving less than 0.9 × v·dt: **29-95 per 45 s gauntlet run, 17-36 of them below 0.5 and many at 0.00**,
+  almost all within 0.15 s of the car's own prop hit.
+- With the fix: **0** in every run except one with 8 (none near props).
+
+Fix (`props.js`):
+- `carHit` only queues the prop. `_flushSmacks()` runs it at the start of `PropSystem.fixedUpdate`. Every mode calls that
+  after all cars' `fixedUpdate` (that is, after the sweeps) and before `physics.step`, so it lands in the same step as
+  intended. A post-step flush is a fallback for hosts that step props first.
+- `_carSmack` now logs a failed smack once instead of swallowing it.
+
+**Visual change (intended design, now working):** props flip up and fly ahead, tumbling, instead of being shoved along
+by the bumper. Screenshots: `scratch/hits2/{base,new}_*` in my worktree. Breaks, debris, score and nitro are unchanged
+(the break is rated before the kick).
+
+### 2. Broken prop bodies were removed mid-race
+- `physics.removeBody` cost **0.25 ms on average per break** in the race world (0.7 ms worst on a quiet PC; under load it
+  measured 0.4-0.7 ms per call), about a quarter of `props.break`.
+- Two reasons: Rapier's removal itself, plus rapier.js's `RigidBodySet.remove` re-scanning every collider handle
+  (`unmapRemovedColliders`, O(colliders)).
+- Fix: the body is disabled (`setEnabled(false)`, about 2 µs; out of the simulation, the broad phase and all queries),
+  its userData is unregistered, and it is parked. Parked bodies are removed in `dispose()`.
+
+### 3. rapier.js re-synced its handle maps after EVERY physics step (global, every mode)
+- `World.step()` in rapier.js 0.21 ends with `mapNewSoftBodies()`, which does:
+  - `forEachRigidBodyHandle` and `forEachColliderHandle`, i.e. one WASM→JS callback per body and per collider;
+  - `unmapRemovedBodies/Colliders/Joints`: `map.getAll()` (a temporary array) plus one `contains()` call per entry.
+- The sync is only needed when Rapier itself adds or removes objects (soft-body topology). Everything the game creates
+  or removes goes through the JS API, which updates the maps immediately.
+- Evidence:
+  - `--allocProf`: `F.rapier` allocated **26.9 MB/s** of JS heap (≈ 450 KB per step) in the gauntlet.
+  - V8 sampling heap profile: the top allocating stacks are `step < mapNewSoftBodies < mapNewBodies/mapNewColliders <
+    forEach*Handle`.
+  - Node bench with the real build (1700 bodies, 4200 colliders): step **2.16 → 1.01 ms**, JS garbage **1008 → 1 KB per
+    step**; `mapNewSoftBodies` alone costs 0.61 ms.
+- Fix (`src/physics/physics.js`, `cheapHandleSync`): the full sync only runs when a body, collider, joint or soft-body
+  count disagrees between the JS map and the WASM set. Otherwise it costs O(1). Any unknown rapier.js layout falls back
+  to the full sync.
+- In game, `F.rapier` allocation went from 26.9 to 0.10 MB/s, and the total JS heap allocation of the gauntlet from
+  about 40-45 to about 21-25 MB/s. GC drops went from 60-73 to 34-45 per run.
+
+### 4. Props woken by other props froze, then jumped
+- A prop that something other than a car or explosion woke (a kicked cone flying into the next row, a fence line whose
+  neighbour got hit, debris, a ragdoll) was only found by the round-robin `isSleeping()` scan in `update()`. That scan
+  covers 96 props per frame, a full pass every ~14 frames. Meanwhile its body moved but its instance still showed the old
+  pose, then it jumped.
+- Evidence: `--wakeCheck` found **178 of 1633 frames** with moving but unsynced props (232 prop-frames per 45 s).
+  With the fix: **1-3 frames**.
+- Two complementary fixes (`props.js`):
+  - prop colliders also send COLLISION_EVENTS: a collision start activates a resting prop the same step
+    (`_onCollide`, about 17 events/s in the gauntlet);
+  - each prop that wakes puts its resting neighbours (4.5 m, 4 m grid, 1.5 s, cap 320) on a watch list that is checked
+    every frame. This covers island wakes, i.e. touching fences or pallets woken without a new contact.
+
+  Each alone left 122-145 lag frames. The round-robin scan stays as a safety net with 48 instead of 96 calls per frame.
+
+### 5. Per-break and per-hit costs
+- `_break` spawned debris with 5 allocations and an array spread per piece (up to 14 per break). It now uses one scratch
+  argument object; `spawnBox` copies the values.
+- **Per-frame break time budget**: once 2 breaks are done in a rendered frame and they took more than 2.5 ms, the rest
+  waits for the next frame (≤ 16 ms later). A car through a fence line or bench row breaks 5-7 props in one step.
+  Explosive chains keep their FIX-HITCH pace (2 explosives per frame); only the 3rd and later items of an expensive
+  frame move on.
+- HUD minimap (`hud.js`): a scratch `[x, y]` instead of a new array per track point and car per frame (~1 MB/s of
+  garbage).
+
+### Checked and not a problem
+- First hit or break of every prop type: **no new shader programs, textures or geometry** after load in any run
+  (`newProgFrames=0`). First-use frames cost the same as later hits.
+- HUD after prop events: the outside-tick time of the frame after a prop event equals that of other frames (5.84 vs
+  5.49 ms on a loaded PC). The trick popup does not cause layout/paint spikes.
+- Contact-force event flood: `props.contact` costs about 3 µs per event, a few thousand per run.
+- The swept-body query (`car.sweep`) costs about 7 µs per car per step. The unpin/stall detector costs about 15 µs per
+  step and `_separate` about 55 µs every 2nd step.
+- No `console.log` in hot paths (only behind `--propScan` / `--stats`).
+
+__NUMBERS__
+
+## Files
+In scope:
+- `src/world/props.js`:
+  - smack queue (`carHit` / `_flushSmacks`);
+  - parked bodies;
+  - collision-start wake plus neighbour watch;
+  - scratch debris args;
+  - per-frame break time budget;
+  - round-robin 96 → 48.
+
+  **Not** touched: `PROP_TYPES` and the geometry builders (FIX-FOREST's area).
+- `src/game/spikeprof.js` (tooling): gauntlet, `--motionLog`, `--wakeCheck`, `--hitShots`, `--allocProf`,
+  `--progCheck`, `--forceSinglePass`, and the new summary lines and labels.
+- `src/ui/hud.js`: the minimap scratch pair (3 lines).
+
+Outside my scope (surgical, please review when merging):
+- **`src/physics/physics.js`** (LEAD): `cheapHandleSync(world)` (about 15 lines) plus one call in the `PhysicsWorld`
+  constructor. It affects every mode (race, derby, stunts, dev scenes); a cup flow (race → derby → stunt → podium →
+  attract) and `--uiTest` ran clean.
+- **`src/world/Track.js`** (WORLD): one line before `props.finalize`: `if (PropSystem.testHook) ...` (test hook, a no-op
+  without `--propTest`).
+- Not touched: `Car.js`, `src/cars/*`, `src/audio/*`, `src/blood/*`, `scoring.js`, `FX.js`, `debris.js`, `Game.js`,
+  `main.cjs`.
+
+## For other agents
+**For FIX-AUDIO** (audio work in the prop path, quiet-PC numbers from the gauntlet):
+- `h:prop:broken@audio/Audio`: about 0.18 ms per break. A break plays 1-3 sounds: metal = clang + crunch_light,
+  hydrant = water + clang, big glass adds tinkle.
+- `audio.play`: 0.08-0.13 ms per play.
+- `h:prop:hit@audio`: about 0.02 ms on average (only impulses ≥ 800 play), 1.2 ms in the worst frame.
+- `h:car:nitro@audio`: about 0.15 ms per nitro pickup (`nitro_burst`).
+
+Smashing a fence line, which can now happen once per frame, costs about 1 ms of audio.
+
+**For FIX-CARS** (render CPU and garbage, measured with `--progCheck`):
+- The car glass material (`glassF/B/SL/SR/DL/DR/T`, one shared `MeshStandardMaterial`) is `transparent` + `DoubleSide`.
+  three.js then renders every such object in two passes with `material.needsUpdate = true` before each
+  (`WebGLRenderer.renderObject`), which re-runs `getProgram()` (getParameters plus the program cache key) **twice per
+  glass mesh per frame**: 19-30 re-evaluations per frame and the largest single allocation site in the game
+  (`setProgram < getProgram < getParameters`, 2.9 MB/s plus 0.75 MB/s of cache-key joins).
+- Setting `glassMaterial.forceSinglePass = true` cut the count from 40 to 9 per frame (`--forceSinglePass`). It is
+  visually identical for flat panels. Alternatively, split each glass mesh into a BackSide and a FrontSide material.
+- I didn't change it, since `src/cars` is off limits.
+
+**For BLOOD / CARS**: `MeshStandardMaterial` #88 is shared by the drivers' bodies (Mesh) and the blood walkers
+(InstancedMesh). The `instancing` flag flips during the frame, so `getProgram` runs about 2 more times per frame. A
+separate material instance for the walkers fixes it.
+
+**For the LEAD**:
+- The shadow pass re-evaluates three's internal `MeshDepthMaterial` about 6 times per frame because instanced and
+  non-instanced casters alternate. A shared `customDepthMaterial` for InstancedMeshes would stop it. Not done; it is the
+  renderer's area.
+- Other large allocation sites in the game (V8 sampling over CDP, gauntlet, after this branch, ≈ 20 MB/s in total):
+  - `Car._castWheels` → `castRayAndGetNormal` (Rapier result objects): 1.1 MB/s;
+  - `RaceMode.postPhysics` → `TrackPath.getClosest` (4 `new Vector3` per call, per car per step): 1.25 MB/s;
+  - AIDriver `_plan/_steerTo/_sense/_scanTraffic`: 2.3 MB/s;
+  - blood walkers `_posePerson`: 0.5 MB/s;
+  - debris flyers (after explosions): 1.5 MB/s.

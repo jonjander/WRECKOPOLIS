@@ -23,6 +23,12 @@ const PRESETS = {
     hemiSky: 0xf0dcff, hemiGround: 0x8a7a70, hemiI: 1.35, fog: 0xf1d8d4, fogNear: 140, fogFar: 950, exposure: 1.05,
     cloud: 0xfff4f4, cloudShade: 0xe6b9c8, silhouette: 0xb9a7c4, envI: 0.75, glow: 0xffc4a0,
   },
+  // FIX-FOREST: autumn golden afternoon — warm key light but a high sun (no long shadows over forest roads), blue sky
+  autumn: {
+    top: 0x2470e0, mid: 0x86bcf4, horizon: 0xffe2b8, bottom: 0xf2dcc0, sun: 0xffdcaa, sunI: 3.7, sunEl: 40, sunAz: 225,
+    hemiSky: 0xd8e6ff, hemiGround: 0xa88454, hemiI: 1.45, fog: 0xf6e0bc, fogNear: 240, fogFar: 1350, exposure: 1.03,
+    cloud: 0xfff8ee, cloudShade: 0xf2cfa8, silhouette: 0xc0a888, envI: 0.8, glow: 0xffcc80, grade: { saturation: 1.12, contrast: 0.4 },
+  },
   overcast: {
     top: 0x8fa8c4, horizon: 0xe4eaf0, bottom: 0xe8ecf0, sun: 0xffffff, sunI: 1.6, sunEl: 60, sunAz: 30,
     hemiSky: 0xeef3fa, hemiGround: 0x8a8a80, hemiI: 2.1, fog: 0xdfe5ec, fogNear: 110, fogFar: 750, exposure: 1.08,
@@ -112,10 +118,28 @@ function buildSilhouettes(theme, p, rng) {
   };
   const R0 = 1250;
   const hillCol = base.clone().lerp(far, 0.45);
+  const forestHill = theme === 'forest' ? new THREE.Color(0x5a9a6a).lerp(far, 0.5) : null;
   for (let i = 0; i < 40; i++) {
     const a = (i / 40) * Math.PI * 2 + rng.range(-0.05, 0.05);
     const r = R0 + rng.range(80, 220);
-    pushHill(Math.cos(a) * r, Math.sin(a) * r, rng.range(150, 320), rng.range(60, theme === 'suburb' ? 190 : 140), hillCol);
+    pushHill(Math.cos(a) * r, Math.sin(a) * r, rng.range(150, 320), rng.range(60, theme === 'suburb' ? 190 : theme === 'forest' ? 230 : 140), forestHill || hillCol);
+  }
+  if (theme === 'forest') {
+    // FIX-FOREST: a ragged treeline of pine silhouettes in front of the hills (crossed triangles, hazed towards the horizon)
+    const pine = new THREE.Color(0x3f8a58);
+    const pushPine = (cx, cz, w, h, c) => {
+      for (const [ux, uz] of [[1, 0], [0, 1]]) {
+        const k = pos.length / 3;
+        pos.push(cx - ux * w, -20, cz - uz * w, cx + ux * w, -20, cz + uz * w, cx, h, cz);
+        for (let j = 0; j < 3; j++) colArr.push(c.r * (j === 2 ? 1.08 : 0.92), c.g * (j === 2 ? 1.08 : 0.92), c.b * (j === 2 ? 1.08 : 0.92));
+        idx.push(k, k + 1, k + 2, k, k + 2, k + 1);
+      }
+    };
+    for (let i = 0; i < 900; i++) {
+      const a = rng.next() * Math.PI * 2, r = rng.range(880, 1180);
+      const c = pine.clone().lerp(far, 0.25 + (r - 880) / 300 * 0.35 + rng.range(0, 0.1));
+      pushPine(Math.cos(a) * r, Math.sin(a) * r, rng.range(9, 16), rng.range(26, 58), c);
+    }
   }
   if (theme === 'downtown' || theme === 'beach' || theme === 'industrial') {
     const n = theme === 'downtown' ? 120 : 60;
