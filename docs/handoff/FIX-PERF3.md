@@ -13,7 +13,7 @@ FIX-HANDLING (section 1). The rest of the branch removes per-hit and per-step CP
 ## Results
 **The PC was saturated by other agents' game instances for the whole session.** Total CPU was 40-100 %. `cpuCal` was
 0.3-0.6 ms; on a quiet machine it is 0.20. Frame-time numbers therefore swing 2-3× from run to run. The rows below
-come from interleaved base/new runs; base = current `main` plus the same profiler.
+come from interleaved base/new runs; base = `main` at the time (ccd4d32; r3: 6e9a1c8) plus the same profiler.
 
 The machine-independent metrics:
 
@@ -40,9 +40,10 @@ Frame times, interleaved medians of 3 runs:
 Notes on the frame-time rows:
 - In r2, two of the three new runs had 51 and 55 explosions against 4-34 in base: AI cars set off the explosive
   clusters near the stations.
-- In r3, two new runs had 34-38 explosions against 4 in every base run. The props the car kicks now fly up and ahead as
-  designed (section 1), reach the road-works barrels further down the road and start chains (a gameplay side effect, see
-  "Visual change").
+- In r3, two new runs had 34-38 explosions against 4 in every base run. There are two reasons:
+  - the props the car kicks now fly up and ahead as designed (section 1) and reach road-works barrels further down the
+    road (a gameplay side effect, see "Visual change");
+  - the car is no longer held back by the props in front of a cluster (see the crash test below).
 
 So the new runs did more work in total, and frame-time medians mostly track the machine load.
 
