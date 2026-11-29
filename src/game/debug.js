@@ -22,7 +22,11 @@
 //   --shotScreen=podium:scratch/p.png     screenshot 1.5 s after a UI screen opens (first time only; comma-separate several)
 //   --spikeProf [--crashTest]             frame-spike profiler + scripted crash/explosion scenario (src/game/spikeprof.js)
 //   --noPrewarm / --noPhysWarm            skip the event-load GPU prewarm / physics settle (A/B tests, see FIX-HITCH.md)
-import { args, ipcSendSync, quitApp, nodeRequire } from '../core/env.js';
+//   --seed=N                              (with --quick) fixed event seed (same track/prop/crowd layout every run)
+//   --detDump[=file.json]                 after load: log a fingerprint of everything that must match across peers (props,
+//                                         crowd roster, crossings, players/AI, stunt layout) + write the full dump (FIX-WEB.md)
+//   Browser build: the same flags work as URL query parameters (?quick=race&autodrive&exitAfter=8), see FIX-WEB.md
+import { args, ipcSendSync, quitApp, nodeRequire, IS_WEB } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { DEV_SCENES } from './devscenes.js';
@@ -45,6 +49,7 @@ export class DebugTools {
         mode.ais.set(mode.localCar.id, this.autoAI);
       }
       if (this.a.spectate) game.cameraRig.setSpectator(true, { cars: mode.cars, track: mode.track, mode });
+      if (this.a.detDump && !game.attract) setTimeout(() => { try { this.detDump(mode); } catch (e) { console.error('[det] dump failed', e && e.stack || e); } }, 0);
       this._scheduleShots();
     });
   }
@@ -73,7 +78,7 @@ export class DebugTools {
       if (a.car) g.session.net && (this._car = a.car);
       import('../core/settings.js').then(({ settings }) => { if (a.car) settings.carId = a.car; if (a.color) settings.carColor = '#' + a.color; });
       setTimeout(() => {
-        g.quickRace({ kind, trackId: a.track, laps: a.laps ? parseInt(a.laps, 10) : undefined, aiCount: a.ai !== undefined ? parseInt(a.ai, 10) : (kind === 'stunt' ? 0 : 7), stuntId: a.stunt, name: `${kind} ${a.track || a.stunt || ''}` });
+        g.quickRace({ kind, trackId: a.track, laps: a.laps ? parseInt(a.laps, 10) : undefined, aiCount: a.ai !== undefined ? parseInt(a.ai, 10) : (kind === 'stunt' ? 0 : 7), stuntId: a.stunt, name: `${kind} ${a.track || a.stunt || ''}`, seed: a.seed !== undefined && a.seed !== true ? (parseInt(a.seed, 10) || undefined) : undefined });
       }, 50);
       return true;
     }
@@ -146,6 +151,42 @@ export class DebugTools {
     this._scheduleShots();
   }
 
+  /**
+   * Cross-play determinism fingerprint (FIX-WEB): everything that must be identical on every peer for the same event,
+   * whatever the device/quality/platform. Logs "[det] ..." hashes; writes the full canonical dump to --detDump=<file>
+   * when the runtime has a filesystem (exe). Compare runs with scripts/web-test/determinism.mjs.
+   */
+  detDump(mode) {
+    const r3 = (v) => Math.round((+v || 0) * 1000) / 1000;
+    const out = { def: { kind: mode.def?.kind, trackId: mode.def?.trackId || null, stuntId: mode.def?.stuntId || null, seed: mode.def?.seed } };
+    const ps = mode.track?.props || mode.stadium?.props || mode.arena?.props || null;
+    out.props = ps?.props ? ps.props.map((p, i) => [i, p.kind, r3(p.x), r3(p.y), r3(p.z), r3(p.yaw)]) : null;
+    out.propKey = ps?._evKey ?? null; // break-sync key (seed:track:count): must match on every peer or breaks aren't synced
+    const tr = mode.track;
+    if (tr?.path) out.path = { samples: tr.path.samples?.length || 0, length: r3(tr.path.length), jumps: (tr.jumps || []).map((j) => [r3(j.t0), r3(j.t1)]) };
+    try { mode.blood?._ensureCrowd?.(); } catch (e) { console.error('[det] crowd', e); }
+    const crowd = mode.blood?.crowd;
+    if (crowd) {
+      out.crossings = crowd.crossings.map((c) => [c.idx, c.jay ? 1 : 0, c.members.length]);
+      out.roster = [...crowd.byId.values()].sort((a, b) => a.id - b.id).map((e) => (e.cross ? [e.id, 'x', e.kind, e.type, r3(e.speed), r3(e.along), r3(e.phase)] : [e.id, 's', e.dog ? 'dog' : 'person', e.type, r3(e.s0), r3(e.lat), r3(e.speed), e.sdir]));
+    }
+    const st = mode.ctx?.session?.state;
+    if (st?.players) out.players = Object.values(st.players).sort((a, b) => String(a.id).localeCompare(String(b.id))).map((p) => [p.id, p.name, p.carId, p.color, p.isAI ? 1 : 0]);
+    if (mode.L?.origin) out.stunt = { id: mode.stunt?.id, origin: [r3(mode.L.origin.x), r3(mode.L.origin.y), r3(mode.L.origin.z)], dir: [r3(mode.L.dir.x), r3(mode.L.dir.z)] };
+    const fnv = (str) => { let h = 0x811c9dc5; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, '0'); };
+    const parts = {};
+    for (const k of ['props', 'roster', 'crossings', 'players', 'path', 'stunt']) if (out[k]) parts[k] = fnv(JSON.stringify(out[k]));
+    const all = fnv(JSON.stringify(out));
+    out.hashes = { all, ...parts };
+    const q = this.game.renderer?.quality;
+    const n = (k) => (out[k] ? out[k].length + ':' + parts[k] : '-');
+    console.log(`[det] all=${all} quality=${q} web=${IS_WEB ? 1 : 0} props=${n('props')} roster=${n('roster')} crossings=${n('crossings')} players=${n('players')} path=${parts.path || '-'} stunt=${parts.stunt || '-'} propKey=${out.propKey}`);
+    if (typeof this.a.detDump === 'string' && nodeRequire) {
+      try { const fs = nodeRequire('fs'), path = nodeRequire('path'); const file = path.resolve(this.a.detDump); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(out)); console.log('[det] wrote ' + file); } catch (e) { console.error('[det] write failed', e); }
+    }
+    return out;
+  }
+
   toggleOverlay() {
     if (this.overlay) { this.overlay.remove(); this.overlay = null; return; }
     this.overlay = document.createElement('div');
@@ -216,6 +257,11 @@ export class DebugTools {
 
   afterRender() {
     if (!this.pendingShots.length) return;
+    if (IS_WEB) { // browser build: no capture IPC, the test driver grabs frames over CDP
+      const due = this.pendingShots.filter((s) => this.t >= s.at);
+      if (due.length) { this.pendingShots = this.pendingShots.filter((s) => this.t < s.at); for (const s of due) console.log('[debug] screenshot due: ' + s.path); }
+      return;
+    }
     const due = this.pendingShots.filter((s) => this.t >= s.at);
     if (!due.length) return;
     this.pendingShots = this.pendingShots.filter((s) => this.t < s.at);

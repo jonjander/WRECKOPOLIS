@@ -1,13 +1,14 @@
 // Entry point (renderer process).
 import { loadSettings } from './core/settings.js';
-import { getEnv } from './core/env.js';
+import { getEnv, IS_WEB } from './core/env.js';
 import { Game } from './game/Game.js';
+import { initWebPlatform, attachWebGame } from './platform/web.js';
 
 function fatal(err) {
   const el = document.getElementById('fatal');
   const msg = (err && (err.stack || err.message)) || String(err);
   console.error('[fatal]', msg);
-  if (el) { el.style.display = 'block'; el.textContent = 'Wreckopolis crashed :(\n\n' + msg + '\n\nPress F5 to restart. (Ctrl+Shift+I for devtools)'; }
+  if (el) { el.style.display = 'block'; el.textContent = 'Wreckopolis crashed :(\n\n' + msg + (IS_WEB ? '\n\nReload the page to restart.' : '\n\nPress F5 to restart. (Ctrl+Shift+I for devtools)'); }
 }
 
 window.addEventListener('error', (e) => console.error('[uncaught]', e.error?.stack || e.message));
@@ -34,10 +35,12 @@ window.addEventListener('keydown', (e) => {
 (async () => {
   try {
     getEnv();
+    if (IS_WEB) await initWebPlatform(); // browser/PWA build: service worker, soundtrack playlist, iOS glue (FIX-WEB)
     loadSettings();
     const game = new Game(document.getElementById('game-canvas'));
     window.__game = game; // debugging handle
     await game.init();
+    if (IS_WEB) attachWebGame(game);
     document.getElementById('boot')?.remove();
   } catch (e) { fatal(e); }
 })();

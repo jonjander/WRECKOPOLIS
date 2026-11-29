@@ -12,9 +12,15 @@
 //   toast "NY VERSION från <name> — startar om…" and relaunch; the relaunched game rejoins the room automatically
 //   (--updRejoin=<code>, appended by the main process).
 // - Tells the main process "game ready" a few seconds after boot (resets the crash-fallback counter of an installed build).
-import { nodeRequire, args } from '../core/env.js';
+// - Browser/PWA build (FIX-WEB): no P2P self-update (the PWA updates through its service worker, src/platform/web.js).
+//   The agent still runs with a passive backend so the web client ADVERTISES its build (electron 'web', serves nothing):
+//   lobby rows show OLD/NEW both ways, an exe never tries to download from a browser, and a browser never downloads exe
+//   files (electron mismatch). A peer with a newer build makes the browser ask its host for a new version; an installed
+//   new version is applied with the same restart policy as the exe (menus/lobby/results only, rejoins the room).
+import { nodeRequire, args, IS_WEB, WEB_BUILD, GAME_VERSION } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { UpdateAgent } from './agent.js';
+import { sw } from '../platform/web.js';
 
 const RESTART_DELAY_MS = 2600;
 const READY_AFTER_MS = 4000;
@@ -29,6 +35,7 @@ export class Updater {
   }
 
   _init() {
+    if (IS_WEB) { this._initWeb(); return; }
     const ipc = nodeRequire ? nodeRequire('electron').ipcRenderer : null;
     if (!ipc) return;
     this.ipc = ipc;
@@ -72,9 +79,47 @@ export class Updater {
     if (code && !args().host && !args().join) setTimeout(() => this._rejoin(String(code)), 1200);
   }
 
+  /** Browser build: advertise our build (lobby OLD/NEW tags), never download or serve; apply service-worker updates. */
+  _initWeb() {
+    const a = args();
+    const build = WEB_BUILD || (a.updTest ? parseInt(a.fakeBuild, 10) || 0 : 0);
+    const no = async () => null, refuse = async () => ({ ok: false, reason: 'browser build: updates come from the website' });
+    const backend = {
+      info: () => ({ enabled: build > 0, build, have: 0, electron: 'web', version: GAME_VERSION, canServe: false, bad: [] }),
+      manifest: no, read: no, begin: refuse, chunk: refuse, fileDone: refuse, finish: refuse,
+    };
+    const net = this.game.net;
+    this.agent = new UpdateAgent({
+      net, backend,
+      phase: () => this._phase(),
+      log: (...x) => this._log(x.map((v) => (v && v.stack) || String(v)).join(' ')),
+      onStatus: (s) => {
+        // a peer runs a newer build (it can't be downloaded from an exe): ask our website whether it has it too
+        if (s.state === 'needs-full') { this._log(`${s.name} runs newer build ${s.build}: checking the website for a new version`); sw.check(true); return; }
+        this.status = s;
+      },
+      nameOf: (id) => this.game.session?.state?.players?.[id]?.name || net.peers?.get?.(id)?.name || String(id).slice(0, 12),
+      routeOf: (id) => net.peers?.get?.(id)?.via || 'rtc',
+    });
+    if (this.agent.info.enabled) {
+      this._log(`browser build ${build} (advertised to peers; updates via the service worker)`);
+      this.agent.start();
+      bus.on('net:peer-joined', ({ peerId } = {}) => this.agent.onPeerJoined(peerId));
+      bus.on('net:peer-reset', ({ peerId } = {}) => this.agent.onPeerJoined(peerId));
+      bus.on('net:peer-left', ({ peerId } = {}) => this.agent.onPeerLeft(peerId));
+    }
+    sw.onReady(() => { if (this.status.state !== 'installed') this.status = { state: 'installed', build: 0, name: '' }; });
+    this._timer = setInterval(() => this._tick(), 100);
+    const code = a.updRejoin;
+    if (code) {
+      try { const u = new URL(location.href); u.searchParams.delete('updRejoin'); history.replaceState(null, '', u.href); } catch {}
+      if (!a.host && !a.join) setTimeout(() => this._rejoin(String(code)), 1200);
+    }
+  }
+
   _log(text) {
     console.log('[upd] ' + text);
-    try { this.ipc.send('upd:log', text); } catch {}
+    try { this.ipc?.send('upd:log', text); } catch {}
   }
 
   _phase() {
@@ -118,6 +163,7 @@ export class Updater {
 
   _restart() {
     this._restarting = true;
+    if (IS_WEB) { this._restartWeb(); return; }
     let ok = false;
     try { ok = this.ipc.sendSync('upd:can-relaunch') === true; } catch {}
     if (!ok) { this._log(`build ${this.status.build} is not bootable here (main process says no): not restarting`); return; }
@@ -136,6 +182,20 @@ export class Updater {
       try { this.agent.dispose(); } catch {}
       try { net?.leaveRoom?.(); } catch {} // say bye: peers drop us instantly; our playerId reclaims the slot on rejoin
       try { this.ipc.send('upd:relaunch', { rejoin }); } catch (e) { console.error('[upd] relaunch', e); }
+    }, RESTART_DELAY_MS);
+  }
+
+  /** Browser build: a new version (service worker) is installed -> reload into it at a safe moment, rejoining the room. */
+  _restartWeb() {
+    this.game.ui?.toast?.('NY VERSION — startar om…', { type: 'good', ms: RESTART_DELAY_MS + 2000 });
+    this._log('new website version installed: reloading');
+    setTimeout(() => {
+      if (!this._canRestart()) { this._restarting = false; return; } // an event started meanwhile: try again later
+      const net = this.game.net;
+      const rejoin = this.game.session?.isOnline && net?.roomCode && net.roomCode !== '*' ? net.roomCode : null;
+      try { this.agent?.dispose(); } catch {}
+      try { net?.leaveRoom?.(); } catch {}
+      if (!sw.apply(rejoin)) this._restarting = false;
     }, RESTART_DELAY_MS);
   }
 

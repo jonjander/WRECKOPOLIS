@@ -43,7 +43,7 @@
 import { bus } from '../core/events.js';
 import { settings } from '../core/settings.js';
 import { makeRng } from '../core/rng.js';
-import { PROTOCOL_VERSION, GAME_VERSION, args } from '../core/env.js';
+import { PROTOCOL_VERSION, GAME_VERSION, args, IS_WEB, platform } from '../core/env.js';
 import { CAR_SPECS, CAR_COLORS } from '../vehicle/specs.js';
 import { TRACKS } from '../world/tracks.js';
 import * as MODES from '../modes/index.js';
@@ -68,6 +68,8 @@ export function eventCatalog() {
 /** Test runs: --host --ai=N sets the room's CPU driver count (default 7). */
 function testAiCount() {
   try { const a = args() || {}; if (a.host && a.ai !== undefined && Number.isFinite(parseInt(a.ai, 10))) return parseInt(a.ai, 10); } catch {}
+  // a phone hosting (browser build) simulates every CPU car itself: start the lobby with fewer (the host can raise it)
+  if (IS_WEB && platform.isMobile) return 5;
   return undefined;
 }
 
