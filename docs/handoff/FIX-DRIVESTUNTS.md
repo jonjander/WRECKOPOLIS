@@ -153,6 +153,13 @@ autopilot offsets within ±0.22 m (±0.04 m in the needle).
 - The joiner's camera (`--ghostFollow=20`) shows Hosty's translucent ghost with its HOSTY tag threading gate 9
   (`mpj_32.png`). The host frame shows the JOINETTE tag in the distance and Joinette on the live leaderboard (`mph_100.png`).
 
+Repeated after merging main with **hillclimb**:
+- Both sides summited 3 times with these instances' cars: Hosty 1690 / 1691 / 1691, Joinette 1690 / 1687 / 1685.
+- Each side received the other's three attempts. The event closed with Hosty as the winner.
+- Ghost rx was 15 Hz with a delay of ~131 ms. The ghost was seen on the hill at 48–50 m height next to the local car.
+- The joiner's camera followed Hosty's tagged ghost (`mpj2_50.png`), and the host glanced at Joinette's ghost after
+  finishing.
+
 **Lobby**: `--host --lobbyEvent=stunt:hillclimb` shows `PLAY: ONE EVENT · EVENT: STUNT · STUNT: MOUNT MAYHEM` and
 `NEXT UP · STUNT · MOUNT MAYHEM` (`lobby.png`). The stunt list comes from `EVENT_TYPES`, so TIGHT SQUEEZE is in it too.
 
