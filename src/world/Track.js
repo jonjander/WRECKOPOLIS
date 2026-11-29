@@ -33,6 +33,8 @@ import { PropSystem } from './props.js';
 import { decorateTrack, crossingIndices } from './decor.js';
 import { LifeSystem } from './life.js';
 import { buildArena } from './arena.js';
+import { forestMaterials, forestRoadSections, forestTerrainColor, forestBarrierSegment, forestSkirt, FOREST_SHADOWLESS } from './forest.js';
+import { makeWaterField } from './forestWater.js';
 
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
 const FWD = new THREE.Vector3(0, 0, 1);
@@ -241,7 +243,7 @@ class Track {
     } else {
       this._buildCircuit(rng);
     }
-    this.sets.buildInto(this.group, this.materials, { shadowless: ['road', 'sidewalk', 'terrain', 'decal', 'water', 'sign', 'crowd'] });
+    this.sets.buildInto(this.group, this.materials, { shadowless: ['road', 'sidewalk', 'terrain', 'decal', 'water', 'sign', 'crowd', ...FOREST_SHADOWLESS] });
     this.props.finalize(this.group);
     try { this.life = new LifeSystem(this, this.ctx); this.life.build(makeRng((def.seed || 1) * 7 + 3)); } catch (e) { console.error('[track] life failed', e); this.life = null; }
     this.group.updateMatrixWorld(true);
@@ -280,6 +282,7 @@ class Track {
     M.water = std({ map: getTex('water'), vertexColors: true, roughness: 0.15, metalness: 0.1, transparent: true, opacity: 0.9 });
     M.leaves = std({ vertexColors: true, roughness: 0.9 });
     M.crowdTex = M.crowd;
+    if (this.def.theme === 'forest') forestMaterials(this, std); // FIX-FOREST: shoulder gravel, foliage, bark ...
   }
 
   _staticBox(x, y, z, hx, hy, hz, yaw = 0, material = 'concrete', surface) {
@@ -354,7 +357,10 @@ class Track {
       bo.L[i] = base + (L.extraL || 0) + extraL; bo.R[i] = base + (L.extraR || 0) + extraR;
     }
     this.barrierOffset = bo;
-    if (L.water) { const W = L.water; this.waterLevel = W.level ?? -1.2; this.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c; }
+    if (L.water && (L.water.lakes || L.water.rivers)) { // FIX-FOREST: natural lakes / rivers (signed distance field)
+      this.waterField = makeWaterField(L.water); this.waterLevel = this.waterField.level; this.waterMask = this.waterField.mask;
+    } else if (L.water) { const W = L.water; this.waterLevel = W.level ?? -1.2; this.waterMask = (x, z) => (x * W.nx + z * W.nz) > W.c; }
+    if (def.theme === 'forest' || L.gravel) forestRoadSections(this); // FIX-FOREST: this.gravel (loose-surface sections) + this.bridge (road over water)
     this._buildField();
     this._planShortcuts();
     this._buildRoad();
@@ -526,11 +532,14 @@ class Track {
 
   _buildRoad() {
     const P = this.path, S = P.samples, n = S.length, hw = this.hw, sw = this.sw;
-    const road = this.sets.get('road'), side = this.sets.get('sidewalk'), curbB = this.sets.get('flat');
-    const phys = new MeshBuilder();
-    const white = [1, 1, 1];
-    const theme = this.def.theme;
-    const swCol = theme === 'industrial' ? col(0xd8d0c4) : theme === 'suburb' ? col(0xf2efe8) : col(0xf0ece4);
+    const theme = this.def.theme, forest = theme === 'forest';
+    // FIX-FOREST: forest shoulders are gravel footpaths; layout.gravel sections use the dirt road material + 'gravel' surface
+    const road = this.sets.get('road'), side = this.sets.get(forest ? 'shoulder' : 'sidewalk'), curbB = this.sets.get('flat');
+    const G = this.gravel || null, roadG = G ? this.sets.get('dirt') : null;
+    const phys = new MeshBuilder(), physG = G ? new MeshBuilder() : null;
+    const white = [1, 1, 1], gravelTint = forest ? col(0xfff6ea) : white;
+    const skirt = forest ? forestSkirt : 0.8;
+    const swCol = forest ? col(0xeadcb8) : theme === 'industrial' ? col(0xd8d0c4) : theme === 'suburb' ? col(0xf2efe8) : col(0xf0ece4);
     let s = 0;
     const cross = []; // per sample cross-section points
     for (let i = 0; i <= n; i++) {
@@ -542,21 +551,23 @@ class Track {
       cross.push({ s, kerb, pts: {
         Lo: off(-this.barrierOffset.L[k] + 0.0, 0.16), Ls: off(-hw - sw, 0.16), Lc: off(-hw - 0.35, 0.16), Le: off(-hw, 0.0),
         Re: off(hw, 0.0), Rc: off(hw + 0.35, 0.16), Rs: off(hw + sw, 0.16), Ro: off(this.barrierOffset.R[k], 0.16),
-        LsD: off(-hw - sw, -0.8), RsD: off(hw + sw, -0.8),
+        LsD: off(-hw - sw, -skirt), RsD: off(hw + sw, -skirt),
       } });
     }
     const upN = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < n; i++) {
       const A = cross[i], B = cross[i + 1];
       const v0 = A.s / 16, v1 = B.s / 16;
+      const loose = !!(G && G[i]);
+      const rb = loose ? roadG : road;
       // road surface (u: 0 at left edge -> 1 right edge)
-      road.quad(A.pts.Le, A.pts.Re, B.pts.Re, B.pts.Le, null, white, upN);
+      rb.quad(A.pts.Le, A.pts.Re, B.pts.Re, B.pts.Le, null, loose ? gravelTint : white, upN);
       // fix uvs of last quad (quad() maps u along p0->p1) => we want u across, v along
-      const uvBase = road.uv.length - 8;
-      road.uv[uvBase] = 0; road.uv[uvBase + 1] = v0; road.uv[uvBase + 2] = 1; road.uv[uvBase + 3] = v0;
-      road.uv[uvBase + 4] = 1; road.uv[uvBase + 5] = v1; road.uv[uvBase + 6] = 0; road.uv[uvBase + 7] = v1;
+      const uvBase = rb.uv.length - 8;
+      rb.uv[uvBase] = 0; rb.uv[uvBase + 1] = v0; rb.uv[uvBase + 2] = 1; rb.uv[uvBase + 3] = v0;
+      rb.uv[uvBase + 4] = 1; rb.uv[uvBase + 5] = v1; rb.uv[uvBase + 6] = 0; rb.uv[uvBase + 7] = v1;
       // kerbs (curb slope) colored
-      const kc = (A.kerb && B.kerb) ? ((Math.floor(A.s / 3) % 2) ? col(0xe8262a) : white) : shade(swCol, 0.85);
+      const kc = loose ? col(0xc8a878) : (A.kerb && B.kerb) ? ((Math.floor(A.s / 3) % 2) ? col(0xe8262a) : white) : shade(swCol, 0.85);
       curbB.quad(A.pts.Lc, A.pts.Le, B.pts.Le, B.pts.Lc, null, kc);
       curbB.quad(A.pts.Re, A.pts.Rc, B.pts.Rc, B.pts.Re, null, kc);
       // sidewalks (texture 2 m)
@@ -570,12 +581,14 @@ class Track {
       // physics strip: Ls..Rs (+ skirts not needed)
       const pa = [A.pts.Ls, A.pts.Lc, A.pts.Le, A.pts.Re, A.pts.Rc, A.pts.Rs];
       const pb = [B.pts.Ls, B.pts.Lc, B.pts.Le, B.pts.Re, B.pts.Rc, B.pts.Rs];
-      const base = phys.pos.length / 3;
-      for (const q of pa) phys.pos.push(q.x, q.y, q.z);
-      for (const q of pb) phys.pos.push(q.x, q.y, q.z);
-      for (let j = 0; j < 5; j++) phys.idx.push(base + j, base + 6 + j, base + j + 1, base + j + 1, base + 6 + j, base + 6 + j + 1);
+      const ph = loose ? physG : phys;
+      const base = ph.pos.length / 3;
+      for (const q of pa) ph.pos.push(q.x, q.y, q.z);
+      for (const q of pb) ph.pos.push(q.x, q.y, q.z);
+      for (let j = 0; j < 5; j++) ph.idx.push(base + j, base + 6 + j, base + j + 1, base + j + 1, base + 6 + j, base + 6 + j + 1);
     }
     this._trimesh(phys, 'asphalt', 'concrete', 1.0);
+    if (physG && physG.idx.length) this._trimesh(physG, 'gravel', 'concrete', 1.0);
     this.cross = cross;
   }
 
@@ -621,8 +634,9 @@ class Track {
       let c = (tm.paved === 'all' || (d < edge + 30 && tm.paved !== false)) ? (tm.paved === 'all' && d > edge + 30 ? shade(paved, 0.9 + nz0 * 0.12) : paved) : (nz1 > 0.55 ? grass2 : grass);
       if (tm.paved === 'near' && d > edge + 30) c = nz1 > 0.55 ? grass2 : grass;
       if (rc && d > edge + 0.5) { const bo2 = rc.lat < 0 ? this.barrierOffset.L[rc.i] : this.barrierOffset.R[rc.i]; if (bo2 > edge + 4 && d < bo2 + 1 && this.def.theme !== 'suburb') c = this.def.theme === 'beach' ? dirt : lotC; }
-      if (this.waterMask && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 7; c = sand; }
+      if (this.waterMask && !this.waterField && this.waterMask(x, z) && d > edge + 3) { y = (this.waterLevel ?? -2) - 7; c = sand; }
       if (tm.sandy) c = d < edge + 22 ? paved : nz0 > 0.74 ? (nz1 > 0.5 ? grass2 : grass) : shade(sand, 0.94 + nz1 * 0.1);
+      if (theme === 'forest' || this.waterField) { const o = forestTerrainColor(this, x, z, rc, d, edge, y, c, nz0, nz1); y = o.y; c = o.c; } // FIX-FOREST: forest floor + lake/river banks
       h[k] = y;
       const j = 0.92 + nz1 * 0.16;
       colors[k * 3] = c[0] * j; colors[k * 3 + 1] = c[1] * j; colors[k * 3 + 2] = c[2] * j;
@@ -660,7 +674,11 @@ class Track {
       const W = 1400;
       const cx = (this.field.x0 + (this.field.nx * this.field.cell) / 2), cz = (this.field.z0 + (this.field.nz * this.field.cell) / 2);
       const y = this.waterLevel;
-      wb.quad(new THREE.Vector3(cx - W, y, cz + W), new THREE.Vector3(cx + W, y, cz + W), new THREE.Vector3(cx + W, y, cz - W), new THREE.Vector3(cx - W, y, cz - W), [0, 0, W / 12, W / 12], [1, 1, 1]);
+      if (this.waterField) { // FIX-FOREST: lakes/rivers: only over the water bodies, never past the terrain edge (no endless sea)
+        const b = this.waterField.bounds(30), tx1 = x0 + (nx - 1) * cell, tz1 = z0 + (nz - 1) * cell;
+        const ax = Math.max(b.x0, x0), bx = Math.min(b.x1, tx1), az = Math.max(b.z0, z0), bz = Math.min(b.z1, tz1);
+        if (bx > ax && bz > az) wb.quad(new THREE.Vector3(ax, y, bz), new THREE.Vector3(bx, y, bz), new THREE.Vector3(bx, y, az), new THREE.Vector3(ax, y, az), [ax / 12, az / 12, bx / 12, bz / 12], [1, 1, 1]);
+      } else wb.quad(new THREE.Vector3(cx - W, y, cz + W), new THREE.Vector3(cx + W, y, cz + W), new THREE.Vector3(cx + W, y, cz - W), new THREE.Vector3(cx - W, y, cz - W), [0, 0, W / 12, W / 12], [1, 1, 1]);
     }
   }
 
@@ -682,7 +700,7 @@ class Track {
         const yaw = Math.atan2(b.x - a.x, b.z - a.z);
         const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2, my = Math.min(a.y, b.y);
         if (this._nearShortcut(mx, mz, 2.5) || this._nearShortcut(a.x, a.z, 1.0) || this._nearShortcut(b.x, b.z, 1.0)) continue;
-        this._staticBox(mx, my + 1.6, mz, 0.4, 2.2, len / 2 + 0.25, yaw, 'concrete');
+        this._staticBox(mx, my + 1.6, mz, 0.4, 2.2, len / 2 + 0.25, yaw, style === 'timber' ? 'wood' : 'concrete');
         // visible barrier (follows the slope a->b)
         const yA = a.y + 0.16, yB = b.y + 0.16;
         const nrm = new THREE.Vector3(-sg * Math.cos(yaw), 0, sg * Math.sin(yaw)); // facing the road
@@ -711,6 +729,8 @@ class Track {
           const hb = this.sets.get('leaves');
           const c0 = col(0x3f9e38), c1 = col(0x56b848);
           hb.box(mx, my + 0.7, mz, 1.3, 1.8, len + 0.3, yaw, { color: (i / step) % 2 ? c0 : c1, colors: { py: c1 } });
+        } else if (style === 'timber') { // FIX-FOREST: log-rail fence on wooden posts (bridge spans: painted railing)
+          forestBarrierSegment(this, { a, b, A0, B0, yA, yB, yaw, sg, i, off, len });
         } else if (style === 'guardrail') {
           const fA = off(A0, 0.2), fB = off(B0, 0.2);
           const fm = (p, y) => new THREE.Vector3(p.x, y, p.z);
@@ -811,7 +831,7 @@ class Track {
   _buildJumpWings() {
     const S = this.path.samples, n = S.length, hw = this.hw, sw = this.sw;
     const theme = this.def.theme;
-    const verge = theme === 'suburb' ? col(0x5cc44a) : theme === 'beach' ? col(0xf0dca0) : col(0xd8d2c8);
+    const verge = theme === 'suburb' ? col(0x5cc44a) : theme === 'beach' ? col(0xf0dca0) : theme === 'forest' ? col(0x74c454) : col(0xd8d2c8);
     const fl = this.sets.get('flat');
     const phys = new MeshBuilder();
     const quadUp = (a, b, c, d, color) => {
@@ -880,7 +900,7 @@ class Track {
         }
       }
     }
-    if (phys.idx.length) this._trimesh(phys, theme === 'suburb' ? 'grass' : 'asphalt', 'concrete', 0.9);
+    if (phys.idx.length) this._trimesh(phys, theme === 'suburb' || theme === 'forest' ? 'grass' : 'asphalt', 'concrete', 0.9);
   }
 
   _buildShortcuts() {
