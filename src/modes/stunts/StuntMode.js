@@ -32,6 +32,7 @@ import { makeLabelSprite, Disposer } from './art.js';
 import { StuntGhosts } from './ghosts.js';
 import { getFormat, nextShot, total as fmtTotal, maxShots, scoreLabel, isComplete, tieState, compareRows, bowlScores, frameMarks, shotCall } from './format.js';
 import { pickRunway, runwayCpuK, RunwayLine, ObstacleCourse, CrashBarrier, BARRIER_FACE_S } from './runway.js';
+import { stuntCpuSkill, StuntCpuAdapter } from '../../ai/difficulty.js';
 
 const ATTEMPT_TIME = 25;        // s of run-up; never reached the barrier by then -> "TIME!" (0 points)
 const AIM_SWEEP = 1.45;         // s (real time) for the angle meter to sweep min -> max (then back: ping-pong)
@@ -218,7 +219,9 @@ export class StuntMode extends Mode {
   }
 
   _newRow(id, name, color, isAI, house = false) {
-    return { id, name: name || 'Player', color: color || '#ffffff', isAI, isLocal: id === this.localId, house, shots: [], tb: [], total: null, best: null };
+    const shots = [];
+    // (scores = the same array: src/ai/difficulty.js StuntCpuAdapter reads the humans' rows as `scores`)
+    return { id, name: name || 'Player', color: color || '#ffffff', isAI, isLocal: id === this.localId, house, shots, scores: shots, tb: [], total: null, best: null };
   }
 
   /** Recompute a row's series total + best single shot (format.js). */
@@ -252,7 +255,7 @@ export class StuntMode extends Mode {
     const forced = args().cpuScore !== undefined ? Number(args().cpuScore) : null; // test hook: every CPU shot scores this
     for (const p of ais) {
       const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${p.id}`);
-      const skill = 0.35 + rng.next() * 0.6;
+      const skill = stuntCpuSkill(0.35 + rng.next() * 0.6, this.cpuSkill); // CPU level (FIX-AIGHOST, src/ai/difficulty.js)
       const c = { skill, shots: [], tb: {}, scores: [] };
       for (let k = 0; k < 40; k++) {
         const info = nextShot(this.fmt, c.scores);
@@ -262,10 +265,37 @@ export class StuntMode extends Mode {
         c.scores.push(a.score);
         const at = 12 + k * 20 + rng.next() * 8;
         const w = this.toWorld(a.s, a.lat, 0, new THREE.Vector3());
-        c.shots.push({ at, attempt: k + 1, score: a.score, landing: [w.x, w.z], done: false });
+        c.shots.push({ at, attempt: k + 1, score: a.score, base: a.score, landing: [w.x, w.z], done: false, s: a.s, lat: a.lat });
       }
       c.total = fmtTotal(this.fmt, c.scores);
       this.cpu.set(p.id, c);
+    }
+    // ADAPTIVE CPU level (FIX-AIGHOST): CPU shot k is pulled toward the humans' best of their shots < k (deterministic,
+    // see StuntCpuAdapter). Not for bowling: its frames (fresh rack / pins left) were generated from the seeded shots.
+    this.cpuAdapt = this.fmt.type === 'bowling' ? null : new StuntCpuAdapter(this.cpuSkill, `${this.def.seed || 1}:${this.stunt.id}`);
+  }
+
+  /** A CPU shot's score now (seeded base, or adapted to the humans' earlier shots); null = the adapter still waits. */
+  _cpuScore(id, sh, all) {
+    if (!this.cpuAdapt) return sh.base ?? sh.score;
+    return this.cpuAdapt.score({ playerId: id, attempt: sh.attempt, score: sh.base ?? sh.score, at: sh.at, s: sh.s, lat: sh.lat }, this.leader.values(), all, this.elapsed);
+  }
+
+  /** Every human's regular series is complete: settle the (adaptive) CPU scores with the full data, the same on every
+   *  peer, so the tie-break decision uses identical totals everywhere. */
+  _settleCpu() {
+    if (!this.cpuAdapt || this._cpuSettled) return;
+    this._cpuSettled = true;
+    for (const [id, c] of this.cpu) {
+      const row = this.leader.get(id);
+      c.shots.forEach((sh, k) => {
+        const sc = this._cpuScore(id, sh, true);
+        if (sc === null || sc === undefined) return;
+        if (sc !== sh.score && Math.abs((sh.s ?? 0) - sh.score) < 1) { const w = this.toWorld(sc, sh.lat ?? 0, 0, new THREE.Vector3()); sh.landing = [w.x, w.z]; }
+        sh.score = sc; c.scores[k] = sc;
+        if (sh.done && row) this._recordShot(row, sc, sh.attempt, 0);
+      });
+      c.total = fmtTotal(this.fmt, c.scores);
     }
   }
 
@@ -811,6 +841,12 @@ export class StuntMode extends Mode {
       if (!row) continue;
       for (const sh of c.shots) {
         if (sh.done || (!all && sh.at > this.elapsed)) continue;
+        if (!this._cpuSettled) {
+          const sc = this._cpuScore(id, sh, all);
+          if (sc === null || sc === undefined) continue; // adaptive: waits for the humans' earlier shots
+          if (sc !== sh.score && Math.abs((sh.s ?? 0) - sh.score) < 1) { const w = this.toWorld(sc, sh.lat ?? 0, 0, new THREE.Vector3()); sh.landing = [w.x, w.z]; }
+          sh.score = sc;
+        }
         sh.done = true;
         this._recordShot(row, sh.score, sh.attempt, 0);
         this._addMarker(row.name, row.color, sh.score, sh.landing[0], sh.landing[1], false);
@@ -871,6 +907,7 @@ export class StuntMode extends Mode {
     if (this.elapsed > this.timeLimit - 3) { this._finalize('time limit'); return; }
     const { rows, waiting } = this._contenders();
     if (waiting) { if (this.phase === 'done' && !this._glance) this.setMessage('Waiting for the other stuntmen...', 9999); return; }
+    if (this.cpuAdapt && !this._cpuSettled) { this._settleCpu(); this._contenders(); } // rows[] hold the settled CPU totals
     this._revealAI(true);
     let ts = this.fmt.tiebreak ? tieState(rows) : { state: 'none', group: [], need: [] };
     const humansIn = (t) => t.group.some((id) => { const r = this.leader.get(id); return r && !r.isAI; });

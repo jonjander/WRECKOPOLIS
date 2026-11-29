@@ -357,6 +357,7 @@ export class ScoreKeeper {
     for (const other of this.mode.cars.values()) {
       if (other === car) continue;
       const p = this._pair(e, other);
+      if (this.mode.isGhost?.(other) || this.mode.isGhost?.(car)) { p.close = false; continue; } // passing through a respawn ghost is no near miss
       const dx = other.position.x - car.position.x, dz = other.position.z - car.position.z, dy = other.position.y - car.position.y;
       if (Math.abs(dy) > 3) { p.close = false; continue; }
       const d = Math.sqrt(dx * dx + dz * dz);

@@ -6,6 +6,10 @@
 //   E eject/launch driver (stunts), Esc pause, Enter confirm, Tab scoreboard.
 // Gamepad: RT throttle, LT brake, left stick steer, A nitro, X handbrake, B look back,
 //   Y reset, RB eject, Back/View camera, R-stick click scoreboard, Start pause, LB/RB also used in menus.
+// Touch (FIX-TOUCH, src/ui/touchControls.js): the on-screen controls write into input.touch -> same actions / drive input:
+//   touch.throttle / touch.brake (0..1), touch.steer (-1..1, used while touch.steerOn), touchHold(action, on) for held
+//   buttons (nitro = stunt eject, handbrake, lookBack...), touchTap(action) for one-frame presses (reset, camera, pause,
+//   back, confirm). input.usingTouch = the player is on the touch screen (cleared again by keyboard / gamepad use).
 
 import { settings } from './settings.js';
 
@@ -65,6 +69,9 @@ class Input {
     this.driveEnabled = true;  // Game sets false while a menu is open (online the sim keeps running)
     this._steerSmooth = 0;
     this.lastActivity = performance.now();
+    // touch source (FIX-TOUCH): held = buttons down, taps = latched presses (a tap shorter than one frame still counts)
+    this.touch = { steer: 0, steerOn: false, throttle: 0, brake: 0, held: new Set(), taps: new Set() };
+    this.usingTouch = false;
     window.addEventListener('keydown', (e) => {
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') return; // let text fields work
@@ -74,6 +81,7 @@ class Input {
       if (e.ctrlKey && !(e.shiftKey && e.code === 'KeyI')) e.preventDefault();
       this.keys.add(e.code);
       this.usingPad = false;
+      this.usingTouch = false;
       this.lastActivity = performance.now();
     });
     window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
@@ -94,7 +102,7 @@ class Input {
       st.lt = Math.max(st.lt, b[PAD.LT] ? b[PAD.LT].value : 0);
       st.rt = Math.max(st.rt, b[PAD.RT] ? b[PAD.RT].value : 0);
       for (let i = 0; i < b.length; i++) st.buttons[i] = st.buttons[i] || b[i].pressed;
-      if (b.some((x) => x.pressed) || Math.abs(st.lx) > 0.3) { this.usingPad = true; this.lastActivity = performance.now(); }
+      if (b.some((x) => x.pressed) || Math.abs(st.lx) > 0.3) { this.usingPad = true; this.usingTouch = false; this.lastActivity = performance.now(); }
     }
     this.padState = st;
   }
@@ -116,6 +124,23 @@ class Input {
     if (this.padState.ly > 0.6) this.actions.add('down');
     if (this.padState.lx < -0.6) this.actions.add('menuLeft');
     if (this.padState.lx > 0.6) this.actions.add('menuRight');
+    // touch buttons (held) + latched taps (each tap counts for exactly one frame)
+    const t = this.touch;
+    if (t.held.size) for (const a of t.held) this.actions.add(a);
+    if (t.taps.size) { for (const a of t.taps) this.actions.add(a); t.taps.clear(); }
+  }
+
+  /** Touch button down / up (held actions: nitro (= stunt eject), handbrake, lookBack...). */
+  touchHold(action, on) {
+    if (on) { this.touch.held.add(action); this.touch.taps.add(action); this.usingTouch = true; this.lastActivity = performance.now(); }
+    else this.touch.held.delete(action);
+  }
+  /** One-frame press from the touch screen (reset, camera, pause, back, confirm...). */
+  touchTap(action) { this.touch.taps.add(action); this.usingTouch = true; this.lastActivity = performance.now(); }
+  /** Drop every touch input (overlay hidden, touch cancelled, app sent to the background). */
+  touchClear() {
+    const t = this.touch;
+    t.held.clear(); t.throttle = 0; t.brake = 0; t.steerOn = false; t.steer = 0;
   }
 
   held(action) { return this.actions.has(action); }
@@ -132,11 +157,15 @@ class Input {
     const p = this.padState;
     let throttle = k('throttle') ? 1 : 0;
     let brake = k('brake') ? 1 : 0;
-    throttle = Math.max(throttle, p.rt);
-    brake = Math.max(brake, p.lt);
-    // keyboard steering is smoothed so it is not twitchy; pad is direct
+    const t = this.touch;
+    throttle = Math.max(throttle, p.rt, t.throttle);
+    brake = Math.max(brake, p.lt, t.brake);
+    // keyboard steering is smoothed so it is not twitchy; pad is direct; touch / tilt comes pre-smoothed from the overlay
+    // (when the thumb lets go, the keyboard smoother brings the wheel back to centre from wherever it was)
     const keySteer = (k('right') ? 1 : 0) - (k('left') ? 1 : 0);
-    if (keySteer !== 0 || Math.abs(p.lx) < 0.01) {
+    if (t.steerOn && keySteer === 0) {
+      this._steerSmooth = Math.max(-1, Math.min(1, t.steer));
+    } else if (keySteer !== 0 || Math.abs(p.lx) < 0.01) {
       this._steerSmooth = smoothKeySteer(this._steerSmooth, keySteer, dt);
     } else {
       this._steerSmooth = p.lx;

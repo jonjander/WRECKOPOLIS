@@ -33,6 +33,9 @@ export const TIMING = {
 const clampInt = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
 const str = (v, max = 32, d = '') => (typeof v === 'string' ? v.slice(0, max) : d);
 const isColor = (v) => typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v);
+// CPU driver level (FIX-AIGHOST; src/ai/difficulty.js). Older builds ignore the unknown option.
+export const CPU_SKILLS = ['easy', 'normal', 'hard', 'adaptive'];
+const cpuSkillOf = (v, d = 'adaptive') => (CPU_SKILLS.includes(v) ? v : d);
 
 /** Points for a finishing position, scaled by field size. DNF = 0. */
 export function pointsFor(rank, n, dnf) {
@@ -94,7 +97,8 @@ export class SessionCore {
       id: rid, v: 0, leaderId: this.localId, phase: 'lobby', online: this.isOnline, roomCode: this.net.roomCode || null,
       players: {}, playlist: [], eventIndex: -1, event: null, results: null, standings: {},
       // format 'cup' = mixed tournament playlist; 'single' = the one event in options.single {kind, trackId, stuntId, laps}
-      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'], format: 'cup', single: null },
+      // cpuSkill = CPU driver level 'easy'|'normal'|'hard'|'adaptive' (starts from the player's last pick, settings.cpuSkill)
+      options: { aiCount: clampInt(this.deps.defaultAiCount ?? 7, 0, 19, 7), fillTo: 0, laps: 3, maxPlayers: 20, tournamentLength: 5, allowedKinds: ['race', 'derby', 'stunt'], format: 'cup', single: null, cpuSkill: cpuSkillOf(this.deps.settings?.cpuSkill) },
       deadline: null, deadlineKind: null, autoStartAt: null, lastFinal: false,
     };
   }
@@ -257,7 +261,7 @@ export class SessionCore {
     }
   }
 
-  /** Leader: change options (aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds, format, single). */
+  /** Leader: change options (aiCount, fillTo, laps, maxPlayers, tournamentLength, allowedKinds, format, single, cpuSkill). */
   setOptions(o = {}) {
     try {
       const s = this.state; if (!s || !this.isLeader) return false;
@@ -273,6 +277,7 @@ export class SessionCore {
         };
       }
       if (o.aiCount !== undefined) op.aiCount = clampInt(o.aiCount, 0, 19, op.aiCount);
+      if (o.cpuSkill !== undefined) op.cpuSkill = cpuSkillOf(o.cpuSkill, cpuSkillOf(op.cpuSkill));
       if (o.fillTo !== undefined) op.fillTo = clampInt(o.fillTo, 0, 20, op.fillTo);
       if (o.laps !== undefined) op.laps = clampInt(o.laps, 1, 20, op.laps);
       if (o.maxPlayers !== undefined) op.maxPlayers = clampInt(o.maxPlayers, 2, 20, op.maxPlayers);

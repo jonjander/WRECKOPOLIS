@@ -192,6 +192,7 @@ export class Car {
     this.detachedParts = new Set();
     this.lastAttacker = null;
     this.damageTakenScale = 1;   // per-car damage multiplier (modes set < 1 for the local human player in races)
+    this.ghost = false;          // respawn ghost (setGhost, driven by Mode): no car-car collisions, no damage
     this.wheels = [];
 
     // ---- physics body: compound rounded chassis (lower body + cabin), explicit low CoM & tuned inertia ----
@@ -575,8 +576,10 @@ export class Car {
       // touch looser for fun (was: front load ×0.85 / grip ×0.9 and rear grip ×0.72 = heavy understeer, then snap)
       if (nitroOn) { if (wh.front) latMul *= 1.06; else latMul *= 0.93; }
       if (hand && rear) latMul *= DZ ? DZ.handRearLat : 0.85;
+      // derby (FIX-DERBY2): planted — a bit more side grip, most of all on the rear axle (no tail-happy slides off the handbrake)
+      if (DZ) latMul *= wh.front ? DZ.frontLat : DZ.rearLat;
       // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides; halved on nitro)
-      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
+      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (DZ ? DZ.powerSlideMul : 1) * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
       // lift-off oversteer on FWD: off throttle while turning lightens the rear
       if (rear && T.drive === 'FWD') latMul *= 1 - 0.15 * (1 - driveIn) * Math.abs(steerIn) * clamp((speedAbs - 10) / 15, 0, 1);
       // ---- wheel spin (implicit in the grip regime, explicit when sliding) ----
@@ -614,6 +617,13 @@ export class Car {
         const minOm = (vLong - Math.max(wh.front ? 0.2 : 0.35, -vLong * REV_SLIP * (wh.front ? 0.5 : 1))) / R;
         if (om < minOm) om = minOm;
       }
+      // derby (FIX-DERBY2): traction control on the driven wheels (not with the handbrake): full-throttle turns spun the rear
+      // tyres past the peak, which killed their side grip — the car kept sliding for seconds after the wheel was straight
+      if (DZ && wh.driven && this.gear > 0 && !hand && vLong > -0.5) {
+        const vl = vLong > 0 ? vLong : 0;
+        const maxOm = (vl + Math.max(DZ.tcsMin, vl * DZ.tcsSlip)) / R;
+        if (om > maxOm) om = maxOm;
+      }
       // derby: steering at low speed keeps front driven wheels near peak slip (FWD/AWD launch turns used to plough straight on)
       if (DZ && wh.front && wh.driven && this.gear > 0 && Math.abs(steerIn) > 0.3 && speedAbs < 15 && vLong > -0.5) {
         const maxOm = (Math.max(0, vLong) + Math.max(0.35, Math.max(0, vLong) * DZ.launchSlip)) / R;
@@ -639,7 +649,9 @@ export class Car {
         if (Math.abs(fx) > maxFx) fx = Math.sign(fx) * maxFx;
       }
       // rolling resistance + soft-surface drag
-      let frr = (surf.roll + surf.drag * Math.min(1, Math.abs(vLong) / 12)) * Fz;
+      const sRoll = DZ && DZ.surfaceRoll[wh.surface] !== undefined ? DZ.surfaceRoll[wh.surface] : surf.roll;
+      const sDrag = DZ && DZ.surfaceDrag[wh.surface] !== undefined ? DZ.surfaceDrag[wh.surface] : surf.drag;
+      let frr = (sRoll + sDrag * Math.min(1, Math.abs(vLong) / 12)) * Fz;
       const frrMax = Math.abs(vLong) * mw / dt;
       if (frr > frrMax) frr = frrMax;
       fx -= Math.sign(vLong) * frr;
@@ -680,7 +692,7 @@ export class Car {
 
     // ---------------- aero / nitro / downforce ----------------
     const vv = vel.length();
-    const dragK = T.dragK * (nitroOn ? 1 / (T.nitroTop * T.nitroTop) : 1) * (this.wrecked ? 1.5 : 1);
+    const dragK = T.dragK * (nitroOn ? 1 / (T.nitroTop * T.nitroTop) : 1) * (this.wrecked ? 1.5 : 1) * (DZ ? DZ.dragMul : 1);
     imp.addScaledVector(vel, -dragK * vv * dt);
     if (nContact > 0) imp.addScaledVector(up, -T.downforce * speed * speed * dt);
     if (nitroOn) {
@@ -704,8 +716,14 @@ export class Car {
       // back in full as a slide develops
       const dBase = DZ ? 0.5 * DZ.yawDampMul : 0.5;
       let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1) * (dBase + (1 - dBase) * clamp(ba / 0.18, 0, 1));
-      if (!hand && ba > 0.3 && yawRate * beta > 0) damp += (ba - 0.3) * 14;
+      const spinB0 = DZ ? DZ.spinB0 : 0.3;
+      if (!hand && ba > spinB0 && yawRate * beta > 0) damp += (ba - spinB0) * 14;
       tq.addScaledVector(up, -I.y * damp * yawRate * dt);
+      // derby (FIX-DERBY2): slide catch — off the handbrake a slide past slideB0 is yawed back toward the direction of travel
+      // (the tyres bite again instead of the car skating on), stronger the deeper it gets
+      if (DZ && !hand && speedAbs > 3 && this.gear > 0 && ba > DZ.slideB0) {
+        tq.addScaledVector(up, -I.y * DZ.slideCatch * Math.sign(beta) * (ba - DZ.slideB0) * clamp(speedAbs / 10, 0, 1) * dt);
+      }
       // rotation assist: steering at speed adds a yaw torque so the car rotates into slides (FlatOut-style)
       // (derby: stronger and from walking pace — most derby turning happens at 20-50 km/h)
       const rv0 = DZ ? DZ.rotAssistV0 : 5, rv1 = DZ ? DZ.rotAssistV1 : 20;
@@ -882,6 +900,7 @@ export class Car {
         if (this._limiterT <= 0) {
           te = T.peakTorque * torqueCurve(rpm / T.redline) * driveIn;
           te *= (0.4 + 0.6 * this.engineHealth) * (this.nitroActive ? 1.2 : 1);
+          if (this.ctx.derby && gear > 0) te *= DERBY.torqueMul; // (FIX-DERBY2: punchier in the arena)
           if (gear < 0 && speedAbs > REV_VMAX * 0.8) te *= clamp((REV_VMAX - speedAbs) / (REV_VMAX * 0.2), 0, 1); // reverse speed cap
         }
       }
@@ -1217,7 +1236,7 @@ export class Car {
   /** Internal damage application. lp/dirLocal: car-local contact point & push direction (for dents). */
   _damage(amount, zone, lp, dirLocal, source, dentStrength = 0, silent = false, kind = 'other') {
     const info = this._dmgInfo; this._dmgInfo = null; // (set by _impact just before this call)
-    if (!(amount > 0) || !this.isLocal) return;
+    if (!(amount > 0) || !this.isLocal || this.ghost) return; // respawn ghosts take no damage
     amount *= this.damageTakenScale; // modes protect the local human player a little (race: ordinary contact never wrecks you)
     if (this.wrecked) {
       if (lp && dirLocal && dentStrength > 0) { this._dent(lp, dirLocal, dentStrength); }
@@ -1363,6 +1382,7 @@ export class Car {
     const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (dist > r * 1.15) return;
     if (!this.isLocal) return; // owners apply blasts to their own cars
+    if (this.ghost) return;    // respawn ghost: blasts pass through it
     const force = Number(e.force) || 20;
     const dv0 = clamp(force <= 120 ? force : force / 1500, 0, 45);
     const fall = Math.pow(clamp(1 - dist / (r * 1.15), 0, 1), 0.8);
@@ -1451,6 +1471,37 @@ export class Car {
   // =====================================================================================================================
   // PUBLIC API
   // =====================================================================================================================
+  /**
+   * Respawn ghost (FIX-AIGHOST; Mode decides when): no collisions with other cars or ragdolls and other cars' wheels can't
+   * ride on it (static world, props and triggers still collide, so it can't fall through anything), no damage, no blasts,
+   * no crash ejection. Restores exactly the collision groups it replaced. Replicated as the net-state extra `gh`
+   * (1 while ghost, 0 for 2.5 s afterwards so the peers' sticky extras clear; no wire-format change).
+   */
+  setGhost(on) {
+    on = !!on;
+    if (on === this.ghost) return;
+    this.ghost = on;
+    const b = this.body;
+    try {
+      if (on) {
+        const saved = this._ghostSaved = [];
+        for (let i = 0, n = b.numColliders(); i < n; i++) {
+          const c = b.collider(i), g = c.collisionGroups();
+          saved.push(c, g);
+          c.setCollisionGroups(groups((g >>> 16) & 0xffff, (g & 0xffff) & ~(G.CAR | G.RAGDOLL | G.WHEELRAY)));
+        }
+      } else {
+        const s = this._ghostSaved || [];
+        for (let i = 0; i < s.length; i += 2) { try { s[i].setCollisionGroups(s[i + 1]); } catch {} }
+        this._ghostSaved = null;
+        this._ghostOffT = this._time;
+      }
+    } catch (e) { console.error('[car] setGhost', e); }
+  }
+
+  /** Remote car: the owner's ghost flag from the net state (true/false); null = never sent (owner on an older build). */
+  get netGhost() { const t = this._netTarget; return t && t.gh !== undefined && t.gh !== null ? !!t.gh : null; }
+
   /** Teleport/reset (respawn). Clears velocities; keeps damage unless repair=true. Restores the driver unless keepRagdoll. */
   reset(position, quaternion, { repair = false, keepRagdoll = false } = {}) {
     const b = this.body;
@@ -1503,6 +1554,7 @@ export class Car {
   ejectDriver(launchVelocity = null, crashVelocity = null) {
     if (this.driverEjected && this.ragdoll) return this.ragdoll;
     if (this.driverEjected) return null;
+    if (this.ghost && !launchVelocity && !crashVelocity) return null; // no crash ejection while a respawn ghost
     const q = this._curQuat;
     const fwd = _v1.set(0, 0, 1).applyQuaternion(q), up = _v2.set(0, 1, 0).applyQuaternion(q);
     const d = this.spec.dims;
@@ -1567,13 +1619,16 @@ export class Car {
     const b = this.body;
     const t = b.translation(), r = b.rotation(), v = b.linvel(), w = b.angvel();
     const c = this.controls, z = this.damage;
-    return {
+    const s = {
       p: [r3(t.x), r3(t.y), r3(t.z)], q: [r4(r.x), r4(r.y), r4(r.z), r4(r.w)], v: [r2(v.x), r2(v.y), r2(v.z)], w: [r2(w.x), r2(w.y), r2(w.z)],
       c: [r2(c.throttle || 0), r2(c.brake || 0), r2(c.steer || 0), c.handbrake ? 1 : 0, this.nitroActive ? 1 : 0],
       h: r3(this.health), n: r3(this.nitro), rpm: this.rpm | 0, g: this.gear, wr: this.wrecked ? 1 : 0, ex: this.exploded ? 1 : 0,
       dm: this._detachedMask, de: this.driverEjected ? 1 : 0, sc: Math.round(this.scraping * 10) / 10, eh: r2(this.engineHealth),
       dz: [r2(z.front), r2(z.rear), r2(z.left), r2(z.right)],
     };
+    // respawn ghost flag (unknown to the snapshot codec -> travels as a JSON extra, only on change + 1 s keyframes)
+    if (this.ghost) s.gh = 1; else if (this._time - (this._ghostOffT ?? -99) < 2.5) s.gh = 0;
+    return s;
   }
 
   /** Called by the Replicator each fixed step for REMOTE cars with an interpolated target state (same shape as getNetState()). */

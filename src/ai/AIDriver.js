@@ -1,7 +1,8 @@
 // Computer-controlled driver (owned by AI). Writes car.controls each fixed step.
 //
 // Contract:
-//   const ai = new AIDriver(car, { track, mode, skill: 0..1, aggression: 0..1, personality?, rng })
+//   const ai = new AIDriver(car, { track, mode, skill: 0..1, aggression: 0..1, personality?, rng, difficulty? })
+//      difficulty: explicit CPU level ('easy'|'normal'|'hard'|'adaptive'); default = mode.cpuSkill for CPU players
 //   ai.fixedUpdate(dt, { cars, raceState })   only called when car.isLocal (owner simulates AI)
 //      raceState (race): { progress: Map<carId, totalProgress>, leaderProgress }  -> rubber banding
 //      (falls back to mode.progress.get(id).total when raceState is absent)
@@ -10,6 +11,9 @@
 //   ai.wantsReset  (bool) — set when stuck/flipped for a while; the mode performs the respawn
 //   ai.personality {name, skill, aggression, ...}  (see personalities.js) ; ai.skill / ai.aggression mirror it
 //   ai.rubberBand = true   set false to disable rubber banding (e.g. time trials)
+//   ai.diff / ai.cpuLevel  CPU difficulty preset (difficulty.js) from mode.cpuSkill; only for CPU players (session isAI),
+//                          an AI driving a human's car (autodrive, dropped player, autopilot) stays NEUTRAL (= HARD)
+//   ai._adapt              ADAPTIVE race term (-0.14..+0.08 grip use), smoothed; 0 on fixed levels
 //   ai.dispose()
 //
 // Design (all allocation-free per step):
@@ -24,6 +28,10 @@
 //     (static + heavy props; light props are driven through).
 //   * Recovery: reverse-out when stuck, wantsReset when flipped / no progress / far off track / long wrong-way.
 //   * Derby: target scoring (distance, health, grudges), predictive ramming, facing incoming attackers, nitro hits.
+//     FIX-DERBY2: arenas may expose track.derbyNav {edgeDist(x,z), clampAim(x,z,out,margin?), reachable(x0,z0,x1,z1),
+//     center, drop, follow}: aim points are kept inside, the Figure 8 is driven around (follow: corner speeds from the line,
+//     only targets reachable in a straight line inside the corridor), the Sky Deck's drop-offs are avoided by an edge guard
+//     (drop) while cars near the edge become favourite targets and get pushed outward.
 import { bus, Subscriptions } from '../core/events.js';
 import { G, groups } from '../physics/physics.js';
 import { makeRng } from '../core/rng.js';
@@ -31,6 +39,7 @@ import { getRacingLine } from './racingLine.js';
 import { resolvePersonality } from './personalities.js';
 import { telemetry } from './telemetry.js';
 import { args as cliArgs } from '../core/env.js';
+import { presetFor, NEUTRAL, raceAdapt, derbyTargetBias, derbyAim, normCpuSkill } from './difficulty.js';
 
 const GRAV = 9.81 * 1.25;
 const PLOW_TEST = (() => { try { const a = cliArgs(); return a.aiPlow !== undefined ? (parseFloat(a.aiPlow) || 2) : null; } catch { return null; } })();
@@ -42,6 +51,7 @@ const _p = { i: 0, f: 0, lat: 0, dist2: 0, dy: 0, s: 0 };
 const _p2 = { i: 0, f: 0, lat: 0, dist2: 0, dy: 0, s: 0 };
 const _adv = { i: 0, f: 0 };
 const _ro = { x: 0, y: 0, z: 0 }, _rd = { x: 0, y: 0, z: 0 };
+const _aim = { x: 0, z: 0 };
 
 // ---- per-step track-space state of every car (shared by all AIs; computed once per car per physics step) ----
 const STATE = new WeakMap(); // Car -> entry
@@ -76,12 +86,19 @@ function sgn(x) { return x < 0 ? -1 : 1; }
 let _instances = 0;
 
 export class AIDriver {
-  constructor(car, { track, mode = null, skill, aggression, personality = null, rng = null } = {}) {
+  constructor(car, { track, mode = null, skill, aggression, personality = null, rng = null, difficulty = null } = {}) {
     telemetry.init();
     this.car = car; this.track = track; this.mode = mode;
     this.rng = rng || makeRng('ai:' + (car?.id ?? _instances));
     this.personality = resolvePersonality(personality, rng, skill, aggression);
-    this.skill = this.personality.skill; this.aggression = this.personality.aggression;
+    // CPU difficulty (FIX-AIGHOST): CPU players get the session level (mode.cpuSkill); humans' cars driven by an AI stay neutral
+    const pl = mode?.ctx?.session?.state?.players?.[car?.playerId];
+    this.cpuLevel = difficulty ? normCpuSkill(difficulty) : (pl && pl.isAI && mode?.cpuSkill ? mode.cpuSkill : null);
+    const D = this.diff = this.cpuLevel ? presetFor(this.cpuLevel) : NEUTRAL;
+    this.skill = clamp(this.personality.skill + D.skill, 0.15, 1); this.aggression = clamp(this.personality.aggression * D.aggr, 0, 1);
+    this._mist = this.personality.mistakes * D.mistakes;     // blunder rate multiplier
+    this._nitroHappy = this.personality.nitroHappy * D.nitro;
+    this._adapt = 0; this._adaptInit = false;
     this.behavior = (track?.isArena || mode?.kind === 'derby') ? 'derby' : 'race';
     this.wantsReset = false;
     this.rubberBand = true;
@@ -92,8 +109,8 @@ export class AIDriver {
 
     const P = this.personality, s = this.skill;
     // ---- tuning derived from personality ----
-    this.cornerFrac = 0.8 + 0.18 * s + P.brakeRisk;            // fraction of the measured grip used in corners
-    this.brakeFrac = 0.7 + 0.22 * s + P.brakeRisk * 0.5;       // fraction of measured braking decel used for planning
+    this.cornerFrac = (0.8 + 0.18 * s + P.brakeRisk) * D.pace; // fraction of the measured grip used in corners
+    this.brakeFrac = (0.7 + 0.22 * s + P.brakeRisk * 0.5) * D.brake; // fraction of measured braking decel used for planning
     this.lineScale = 0.78 + 0.22 * s;                          // how much of the racing line width is used
     this.steerRate = 3.5 + 4.5 * s;                            // steer units per second
     this.trafficEvery = s > 0.8 ? 2 : s > 0.55 ? 3 : 4;        // traffic scan interval (reaction time)
@@ -210,6 +227,7 @@ export class AIDriver {
     else { c.throttle = 0.4; c.brake = 0; c.steer = 0; }
 
     if (beh !== 'stunt-runup') this._recovery(dt, me, !this._sc);
+    if (beh === 'derby' && this.track?.derbyNav?.drop) this._edgeGuard(dt, me);
     if (car.airborne) this._airborne(dt);
 
     // steering rate limit (applied last so recovery/airborne also stay smooth)
@@ -326,7 +344,7 @@ export class AIDriver {
 
     // rubber banding (cheap, ~2 Hz)
     this._rbT -= dt;
-    if (this._rbT <= 0) { this._rbT = 0.5; this._rb = (this.rubberBand && !autopilot) ? this._rubberBand(world) : 0; }
+    if (this._rbT <= 0) { this._rbT = 0.5; this._rb = (this.rubberBand && !autopilot) ? this._rubberBand(world) : 0; this._updateAdapt(world, autopilot); }
 
     // traffic + obstacles
     if ((this._steps + this._idx) % this.trafficEvery === 0) this._scanTraffic(world, me, elapsed, autopilot, dt * this.trafficEvery);
@@ -379,6 +397,10 @@ export class AIDriver {
 
     // ---- target speed ----
     let vt = this._plan(me, v, autopilot);
+    // CPU difficulty: cap the target speed at a share of the car's top speed (ADAPTIVE: lower while easing off, back up
+    // to the full top speed while catching up). HARD has no cap.
+    const topF = this.diff.top * (1 + this._adapt);
+    if (topF < 1 && !autopilot) { const cap = (this.car.tune?.topSpeed || 190) / 3.6 * topF; if (vt > cap) vt = cap; }
     if (this._follow < vt) vt = Math.max(0, this._follow);
     const angAhead = this._angToTarget;
     if (Math.abs(angAhead) > 1.6) vt = Math.min(vt, 9); // target behind us: turn around slowly
@@ -444,7 +466,7 @@ export class AIDriver {
     steer += this._steerI;
     // human-ish wobble for low skill
     this._noiseT -= dt;
-    if (this._noiseT <= 0) { this._noiseT = 0.4 + this.rng.next() * 0.6; this._noiseTarget = (this.rng.next() - 0.5) * 2 * (1 - this.skill) * 0.08 * this.personality.mistakes; }
+    if (this._noiseT <= 0) { this._noiseT = 0.4 + this.rng.next() * 0.6; this._noiseTarget = (this.rng.next() - 0.5) * 2 * (1 - this.skill) * 0.08 * this._mist; }
     this._noise += ((this._noiseTarget || 0) - this._noise) * Math.min(1, dt * 3);
     c.steer = clamp(steer + this._noise, -1, 1);
   }
@@ -455,8 +477,9 @@ export class AIDriver {
     const rb = this._rb;
     // first ~12 s: whole field bunched up -> a bit of first-corner caution (no permanent pileups)
     const early = (this.mode?.elapsed ?? this.time) < 12 ? 0.92 : 1;
-    const aLat = this.aLat * this.gripScale * this.cornerFrac * (1 + rb) * (autopilot ? 0.92 : 1) * early;
-    const aBr = Math.max(2.5, this.aBrake * this.brakeFrac);
+    const ad = this._adapt;
+    const aLat = this.aLat * this.gripScale * this.cornerFrac * (1 + rb + ad) * (autopilot ? 0.92 : 1) * early;
+    const aBr = Math.max(2.5, this.aBrake * this.brakeFrac * (1 + ad * 0.6));
     const horizon = Math.min(rl.length * 0.5, v * v / (2 * aBr) + v * 0.5 + 25);
     const nitroH = v * 2.2 + 30;
     let best2 = Infinity, bindI = me.i, nitro2 = Infinity, bindVc2 = 0, bindD = 0;
@@ -488,7 +511,7 @@ export class AIDriver {
     if (bseg !== this._lastBindSeg && this._bindR < 150) {
       this._lastBindSeg = bseg;
       if (this._mistakeSeg >= 0 && rl.deltaS(me.s, rl.sc[this._mistakeSeg * segLen]) < -30) this._mistakeSeg = -1;
-      const p = 0.1 * this.personality.mistakes * (1.15 - this.skill);
+      const p = 0.1 * this._mist * (1.15 - this.skill);
       if (this._mistakeSeg < 0 && !autopilot && this.rng.next() < p) {
         this._mistakeSeg = bseg;
         this._mistakeType = this.rng.next() < 0.6 ? 1 : 2;
@@ -530,6 +553,9 @@ export class AIDriver {
     } else if (this._tc) this._tc = Math.max(0, this._tc - dt * 2.5);
     // leader rubber band: ease off throttle a touch
     if (this._rb < 0 && c.throttle > 0) c.throttle *= 1 + this._rb * 1.5;
+    // CPU difficulty: throttle cap (acceleration + top speed); ADAPTIVE easing off lowers it a little more
+    const tcap = this.diff.throttle * (this._adapt < 0 ? 1 + this._adapt * 0.5 : 1);
+    if (c.throttle > tcap && this.behavior !== 'stunt-runup') c.throttle = tcap;
     if (this.car.speed < -1 && this.state === 'drive') { c.brake = 0; c.throttle = Math.max(c.throttle, 0.6); }
     // pedal smoothing (kills throttle/brake chatter on the limit curve); releases are faster than applies
     const kb = Math.min(1, dt * (c.brake > pb ? 14 : 20)), kt = Math.min(1, dt * (c.throttle > pt ? 10 : 20));
@@ -549,11 +575,12 @@ export class AIDriver {
     }
     c.nitro = false;
     if (v < 10 || Math.abs(c.steer) > 0.25 || c.brake > 0 || this.mode?.elapsed < 1.5) return;
-    const comeback = this._rb > 0.02 ? 1 : 0;
-    const margin = 1.35 - 0.25 * P.nitroHappy - 0.1 * comeback;
-    const reserve = (1 - P.nitroHappy) * 0.35 * (1 - comeback);
+    const comeback = this._rb > 0.02 || this._adapt > 0.02 ? 1 : 0;
+    const nh = this._nitroHappy;
+    const margin = 1.35 - 0.25 * nh - 0.1 * comeback;
+    const reserve = (1 - nh) * 0.35 * (1 - comeback);
     if (this._nitroClear > v * margin + 6 && tank > reserve + 0.05 && Math.abs(this._angToTarget) < 0.2) {
-      c.nitro = true; this._nitroUntil = this.time + 0.8 + P.nitroHappy * 1.5;
+      c.nitro = true; this._nitroUntil = this.time + 0.8 + nh * 1.5;
     } else if (this._ramCar && this.aggression > 0.7 && tank > 0.2 && Math.abs(this._angToTarget) < 0.25) {
       c.nitro = true; this._nitroUntil = this.time + 0.6;
     }
@@ -582,11 +609,13 @@ export class AIDriver {
       }
     } else if (this._cornerSeg >= 0) {
       // corner finished
-      if (!this._cornerOvershoot && this._cornerMaxDev < 0.7 && this._cornerMaxSteer < 0.92 && this.time - this._lastColl > 1.5) {
-        const cap = 1.15 + 0.15 * this.aggression + this.personality.brakeRisk;
+      // (ADAPTIVE easing off: no upward learning, or the learner would simply drive the easing back out)
+      if (!this._cornerOvershoot && this._cornerMaxDev < 0.7 && this._cornerMaxSteer < 0.92 && this.time - this._lastColl > 1.5 && this._adapt > -0.02) {
+        const L = this.diff.learn; // CPU difficulty: share of the learned speed-up this driver may use
+        const cap = 1 + (0.15 + 0.15 * this.aggression + this.personality.brakeRisk) * L;
         this._adjustSegs(this._cornerStart, i, 1.035, cap);
         // probe upwards quickly while nothing has gone wrong for a while, slowly otherwise
-        this.gripScale = Math.min(1.5, this.gripScale * (this.time - this._lastOver > 15 ? 1.015 : 1.004));
+        this.gripScale = Math.min(1 + 0.5 * L, this.gripScale * (this.time - this._lastOver > 15 ? 1.015 : 1.004));
       }
       this._cornerSeg = -1;
     }
@@ -601,6 +630,19 @@ export class AIDriver {
       const q = ((s % ns) + ns) % ns;
       this.segF[q] = clamp(this.segF[q] * mul, 0.45, cap);
     }
+  }
+
+  /** ADAPTIVE CPU level: ease off well ahead of the best human / catch up far behind the last human (difficulty.js). */
+  _updateAdapt(world, autopilot) {
+    if (!this.diff.adaptive || autopilot || !this.rl) { this._adapt = 0; return; }
+    const mode = this.mode;
+    const progress = world.raceState?.progress || mode?.progress;
+    const players = mode?.ctx?.session?.state?.players;
+    const tgt = raceAdapt(this.car.id, progress, players, this.rl.length, mode?.elapsed ?? this.time) * (0.6 + 0.4 * this.personality.rubber);
+    // smoothed (max 0.03 per second) so it never shows as a sudden change of pace; the first sample (also right after an
+    // ownership change: a fresh AIDriver on the new owner) starts at the target
+    if (!this._adaptInit) { this._adaptInit = true; this._adapt = tgt; return; }
+    this._adapt += clamp(tgt - this._adapt, -0.015, 0.015);
   }
 
   _rubberBand(world) {
@@ -625,7 +667,7 @@ export class AIDriver {
       const lead = (mine - second) * L;
       if (lead > 40) rb = -Math.min(0.04, (lead - 40) / 400 * 0.04);
     }
-    if (bestHuman > -Infinity) {
+    if (bestHuman > -Infinity && !this.diff.adaptive) { // (ADAPTIVE: _updateAdapt handles the humans)
       const ahead = (mine - bestHuman) * L;
       if (ahead > 120) rb -= Math.min(0.04, (ahead - 120) / 400 * 0.04);
       else if (ahead < -120) rb += Math.min(0.03, (-ahead - 120) / 400 * 0.03);
@@ -648,8 +690,9 @@ export class AIDriver {
     const near = this._near; near.length = 0;
     let block = null, blockT = Infinity, blockDS = 0, draft = null, draftDS = Infinity;
     const myPlanLat = (i) => clamp(rl.off[i] * this.lineScale + this.laneOff, -this._limAt(i), this._limAt(i));
+    const ghostMe = this._ghostCar(car);
     for (const o of cars.values()) {
-      if (o === car || !o) continue;
+      if (o === car || !o || this._ghostCar(o)) continue; // respawn ghosts don't collide: no blocking, no ramming
       const e = carState(o, rl, stamp);
       const dS = rl.deltaS(me.s, e.s);
       if (dS < -15 || dS > look + 10) continue;
@@ -663,7 +706,7 @@ export class AIDriver {
         this._lastSideBySide = this.time;
         if (o !== this._ramCar) this._sidePush += -sgn(dLat) * (gapW + 0.6 - Math.abs(dLat)) * (1 - 0.6 * this.aggression);
         // aggressive nudge into the wall: rival between us and the edge
-        if (!autopilot && !this._ramCar && this._ramCooldown <= 0 && elapsed > 10) {
+        if (!autopilot && !ghostMe && !this._ramCar && this._ramCooldown <= 0 && elapsed > 10) {
           const edge = this._limAt(e.i) + 1.2 - sgn(dLat) * e.lat;
           const grudge = this._grudgeCar === o && this._grudgeUntil > time ? 3 * this.personality.grudge : 0;
           const rate = this.aggression > 0.45 ? this.aggression * this.aggression * (edge < 3 ? 0.3 : 0.08) * (1 + grudge) : 0; // rams per second alongside
@@ -677,7 +720,7 @@ export class AIDriver {
       const closing = me.vAlong - e.vAlong;
       // spun/perpendicular car ahead: wreckers T-bone it, everyone else avoids
       const crossways = Math.abs(e.hx * rl.tx[e.i] + e.hz * rl.tz[e.i]) < 0.5 && e.speed < 15;
-      if (crossways && !autopilot && !this._ramCar && this._ramCooldown <= 0 && dS < 30 && elapsed > 6 && this.aggression > 0.6 && this.rng.next() < this.aggression * 0.5 * dtScan) { this._startRam(o); continue; }
+      if (crossways && !autopilot && !ghostMe && !this._ramCar && this._ramCooldown <= 0 && dS < 30 && elapsed > 6 && this.aggression > 0.6 && this.rng.next() < this.aggression * 0.5 * dtScan) { this._startRam(o); continue; }
       // slipstream candidate: a fast car straight ahead we're not (yet) closing on
       if (dS > 6 && dS < 30 && dS < draftDS && e.speed > 15 && Math.abs(dLat) < 3 && closing > -2 && closing < 3) { draft = e; draftDS = dS; }
       if (Math.abs(e.lat - pl) < gapW) {
@@ -701,7 +744,7 @@ export class AIDriver {
     if (this._ramCar) {
       const e = carState(this._ramCar, rl, stamp);
       const dS = rl.deltaS(me.s, e.s);
-      if (dS > 14 || dS < -8 || v < 6 || this._ramCar.wrecked) { this._ramUntil = 0; }
+      if (dS > 14 || dS < -8 || v < 6 || this._ramCar.wrecked || ghostMe || this._ghostCar(this._ramCar)) { this._ramUntil = 0; }
       else {
         // aim through them
         const i = e.i;
@@ -1008,6 +1051,8 @@ export class AIDriver {
   // ------------------------------------------------------------------ derby
   /** Knocked-out (wrecked / driver ejected / mode says out) cars are no longer derby targets. */
   _isOut(o) { return o.wrecked || o.driverEjected || !!this.mode?.carState?.get?.(o.id)?.out; }
+  /** Respawn ghost (Mode.isGhost): passes through cars, takes no damage -> not a target, not a threat, not an obstacle. */
+  _ghostCar(o) { return !!(o && this.mode?.isGhost?.(o)); }
 
   _derby(dt, world, me) {
     const car = this.car, c = car.controls, rl = this.rl, P = this.personality;
@@ -1018,26 +1063,42 @@ export class AIDriver {
     const v = car.speed;
     // (re)select target
     this._targetT -= dt;
-    if (this._targetT <= 0 || !this._target || this._isOut(this._target)) {
+    const nav = this.track?.derbyNav || null;
+    // a respawn ghost itself cruises instead of hunting: driving through its target would keep it a ghost forever
+    const ghostMe = this._ghostCar(car);
+    if (ghostMe) { this._target = null; this._targetT = 0; }
+    else if (this._targetT <= 0 || !this._target || this._isOut(this._target) || this._ghostCar(this._target)) {
       this._targetT = 0.6 + this.rng.next() * 0.6;
       let best = null, bestScore = Infinity;
       if (cars) for (const o of cars.values()) {
-        if (o === car || !o || this._isOut(o)) continue;
+        if (o === car || !o || this._isOut(o) || this._ghostCar(o)) continue;
         const e = carState(o, rl, stamp);
         const dx = e.x - me.x, dz = e.z - me.z;
         const dist = Math.hypot(dx, dz);
         const ang = Math.acos(clamp((dx * me.hx + dz * me.hz) / (dist || 1), -1, 1));
         let score = dist / 25 + ang * 0.6 + (o.health ?? 1) * 1.5 * P.bullyWeak;
+        if (nav) {
+          if (nav.drop && nav.edgeDist(e.x, e.z) < -0.5) continue;              // already going over the edge
+          if (nav.follow) {                                                       // figure 8: only what we can reach
+            if (dist > 14 && !nav.reachable(me.x, me.z, e.x, e.z, 3)) continue;
+            if (rl && rl.deltaS(me.s, e.s) < -12 && dist > 16) continue;          // behind us: it comes round again
+          }
+          if (nav.drop) score -= 1.4 * this.aggression * clamp((16 - nav.edgeDist(e.x, e.z)) / 16, 0, 1); // push it off
+        }
         if (o === this._target) score -= 0.6; // stickiness
         if (o === this._lastAttacker && this._grudgeUntil > time) score -= 2.5 * P.grudge;
+        score += derbyTargetBias(this, o, this.mode); // CPU difficulty: humans less / no ganging up (0 on HARD)
         if (score < bestScore) { bestScore = score; best = o; }
       }
       this._target = best;
+      // aim accuracy vs this target (CPU difficulty); a miss offset that changes with every target pick for imperfect aim
+      this._aim = best ? derbyAim(this, best, this.mode) : 1;
+      this._aimErr = this._aim < 1 ? (this.rng.next() * 2 - 1) * (1 - this._aim) * 3 : 0;
     }
     // incoming attacker? (face it so the hit lands on our nose, not our door)
     let threat = null, threatT = Infinity;
     if (cars) for (const o of cars.values()) {
-      if (o === car || !o || o.wrecked) continue;
+      if (o === car || !o || o.wrecked || this._ghostCar(o)) continue;
       const e = carState(o, rl, stamp);
       const dx = me.x - e.x, dz = me.z - e.z, dist = Math.hypot(dx, dz);
       if (dist > 30 || e.speed < 8) continue;
@@ -1062,18 +1123,28 @@ export class AIDriver {
       this._targetDist = dist;
       // predictive intercept
       const closing = Math.max(8, Math.max(0, v) + 4);
-      const tHit = clamp(dist / closing, 0, 1.5) * (0.5 + 0.5 * this.skill);
+      const aim = this._aim ?? 1;
+      const tHit = clamp(dist / closing, 0, 1.5) * (0.5 + 0.5 * this.skill) * (0.4 + 0.6 * aim);
       ax = e.x + e.vx * tHit; az = e.z + e.vz * tHit;
+      if (this._aimErr) { const sp = e.speed || 1; ax += (e.vz / sp) * this._aimErr; az -= (e.vx / sp) * this._aimErr; } // lateral miss
+      if (nav?.drop && dist < 30) { // aim through it, away from the middle of the deck: the hit shoves it toward the edge
+        const ox = e.x - nav.center.x, oz = e.z - nav.center.z, ol = Math.hypot(ox, oz) || 1;
+        ax += ox / ol * 2; az += oz / ol * 2;
+      }
       const ang = Math.atan2((ax - me.x) * -me.hz + (az - me.z) * me.hx, (ax - me.x) * me.hx + (az - me.z) * me.hz);
       wantNitro = Math.abs(ang) < 0.18 && dist < 35 && dist > 6 && v > 8;
     }
+    let cruise = false;
+    if (ax !== undefined && nav?.follow && !nav.reachable(me.x, me.z, ax, az, 2.5)) ax = undefined; // around a bend: follow the 8
     if (ax === undefined) {
       // nobody to hit: cruise the arena loop
-      if (rl) { rl.advance(me.i, me.f, 15, _adv); ax = rl.lx[_adv.i]; az = rl.lz[_adv.i]; }
+      cruise = true;
+      if (rl) { rl.advance(me.i, me.f, nav?.follow ? clamp(8 + Math.max(0, v) * 0.6, 10, 30) : 15, _adv); ax = rl.lx[_adv.i]; az = rl.lz[_adv.i]; }
       else { ax = me.x + me.hx * 10; az = me.z + me.hz * 10; }
     }
     // keep inside the arena: pull the aim back towards the centre near the bounds
-    if (rl) {
+    if (nav) { nav.clampAim(ax, az, _aim, nav.drop && !cruise ? 2 : undefined); ax = _aim.x; az = _aim.z; }
+    else if (rl) {
       const cxA = rl.centerX, czA = rl.centerZ, R = rl.meanRadius + rl.halfW[0];
       const dc = Math.hypot(me.x - cxA, me.z - czA);
       if (dc > R * 0.95) { const w = clamp((dc - R * 0.95) / (R * 0.2), 0, 1); ax = ax * (1 - w) + cxA * w; az = az * (1 - w) + czA * w; }
@@ -1095,9 +1166,65 @@ export class AIDriver {
     this._derbyBack = (this._derbyBack || 0) - dt;
     if (this._derbyBack > 0) { c.throttle = 0; c.brake = 1; c.steer = -sgn(ang) * 0.5; c.nitro = false; c.handbrake = false; return; }
     const hairpin = Math.abs(ang) > 1.2;
-    c.throttle = hairpin ? 0.7 : 1; c.brake = 0;
+    c.throttle = (hairpin ? 0.7 : 1) * this.diff.throttle; c.brake = 0; // (CPU difficulty: softer hits on EASY/NORMAL)
     c.handbrake = hairpin && v > 10 && this.aggression > 0.4;
-    c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < 0.5 + 0.5 * P.nitroHappy;
+    if (nav?.follow && rl) { // corner speeds round the 8 (a little over them when going for a hit)
+      const vt = this._plan(me, Math.max(0, v), false) * (cruise ? 1 : 1.2) + (cruise ? 0 : 2);
+      this._vt = vt;
+      if (cruise || v > vt) this._speedControl(vt, v, dt);
+      c.handbrake = false; // (no handbrake flicks in the narrow corridor: they ended in the wall)
+    }
+    if (nav && !nav.drop && !nav.follow && v > 14 && me.speed > 1) {
+      // open lots (flat walls, no banking to bleed speed): don't arrive at the fence at 100+ km/h unless a car is in the way
+      const look = v * 0.4 + v * v / 18;
+      if (nav.edgeDist(me.x + me.vx / me.speed * look, me.z + me.vz / me.speed * look) < 0 && !(this._targetDist < look && Math.abs(ang) < 0.4)) {
+        c.throttle = 0; c.brake = clamp((v - 12) / 10, 0.3, 1); c.handbrake = false; wantNitro = false;
+      }
+    }
+    c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < (0.5 + 0.5 * P.nitroHappy) * this.diff.nitro;
+  }
+
+  /**
+   * Drop-off arenas (Sky Deck): where would we stop if we braked now? If that point (or where we are) is near the edge,
+   * brake (or drive against a backward roll) and steer for the middle. Still lets a car finish a shove when its own wheels
+   * are well clear of the edge.
+   */
+  _edgeGuard(dt, me) {
+    const nav = this.track.derbyNav, car = this.car, c = car.controls;
+    const sp = me.speed, fwdMove = car.speed >= 0, hx = me.hx, hz = me.hz;
+    const dx = sp > 0.6 ? me.vx / sp : hx * (fwdMove ? 1 : -1), dz = sp > 0.6 ? me.vz / sp : hz * (fwdMove ? 1 : -1);
+    let stop = sp * 0.3 + sp * sp / (2 * 8) + this.halfL + 1.5;
+    // ramming a car that stands between us and the edge: the hit takes about half our speed, so we stop sooner
+    if (this._target && this._targetDist < 16 && Math.abs(this._angToTarget) < 0.45) stop = Math.min(stop, this._targetDist + (sp * sp * 0.25) / 16 + 1.5);
+    const sx = me.x + dx * stop, sz = me.z + dz * stop;
+    const dHere = nav.edgeDist(me.x, me.z), dSolid = nav.edgeDist(me.x, me.z, true); // (warning sectors count as gone / as solid)
+    const dStop = nav.edgeDist(sx, sz), dStopSolid = nav.edgeDist(sx, sz, true);
+    const cx = nav.center.x - me.x, cz = nav.center.z - me.z, cl = Math.hypot(cx, cz) || 1;
+    const outward = -(dx * cx + dz * cz) / cl;          // > 0: moving away from the middle
+    const facingIn = (hx * cx + hz * cz) / cl;           // > 0: nose toward the middle
+    const margin = this.halfL + 1.2;
+    const shoving = this._targetDist < this.halfL * 2 + 2 && dSolid > margin + 1 + sp * sp / 40;
+    const onWarn = dHere < 0.5 && dSolid > 0.5;          // standing on a sector that is about to fall
+    const danger = onWarn || dHere < margin || (dStop < 3 && outward > -0.2 && !shoving);
+    if (dHere > 0.3 && me.y > -0.4) { // (diagnostics for --stats: the last state while still on the deck)
+      const le = this._lastEdge || (this._lastEdge = {}); le.dHere = dHere; le.dSolid = dSolid; le.dStop = dStop; le.sp = sp; le.out = outward; le.shove = shoving; le.danger = danger; le.state = this.state; le.t = this.time; le.th = c.throttle; le.br = c.brake;
+    }
+    this._edgeT = danger ? 0.5 : Math.max(0, (this._edgeT || 0) - dt);
+    if (this._edgeT <= 0) return;
+    const ang = Math.atan2(cx * -hz + cz * hx, cx * hx + cz * hz); // nose -> middle (+ = to the right)
+    const steerIn = clamp(ang * 2, -1, 1);
+    if (onWarn && dStopSolid > 2) {
+      // get off the falling sector fast: drive for the middle (or reverse toward it when facing away)
+      if (Math.abs(ang) < 2.2) { c.throttle = 1; c.brake = 0; c.steer = steerIn; } else { c.throttle = 0; c.brake = 1; c.steer = -steerIn; }
+    } else if (sp > 1.2 && outward > -0.3) {
+      // heading for the edge: stop (rolling forward -> brake, rolling backward -> throttle)
+      if (car.speed > 0.4) { c.throttle = 0; c.brake = 1; } else if (car.speed < -0.4) { c.brake = 0; c.throttle = 1; }
+      c.steer = car.speed < -0.5 ? -steerIn : steerIn;
+    } else if (facingIn > 0.1) { c.brake = 0; c.throttle = 0.8; c.steer = steerIn; }   // nose to the middle: drive back in
+    else { c.throttle = 0; c.brake = 1; c.steer = -steerIn; }                          // nose to the edge: reverse away, swinging round
+    c.handbrake = false; c.nitro = false;
+    if (this.state === 'reverse') { this.state = 'drive'; this._graceT = 1; } // the guard owns the pedals near the edge
+    this._derbyRev = 0; this._derbyBack = 0;
   }
 
   // ------------------------------------------------------------------ stunt run-up
