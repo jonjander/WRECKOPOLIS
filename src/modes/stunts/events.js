@@ -282,7 +282,7 @@ function createBowling(mode) {
     aiAttempt(rng, skill, idx, info) {
       const up = info && info.standing !== undefined ? info.standing : 10;
       const fresh = !info || info.fresh !== false;
-      const n = fresh ? clamp(Math.round(skill * 9.2 + rng.gauss() * 3.5), 0, 10) : clamp(Math.round(up * (0.25 + skill * 0.6) + rng.gauss() * 1.6), 0, up);
+      const n = fresh ? clamp(Math.round(skill * 9.6 + rng.gauss() * 3.2), 0, 10) : clamp(Math.round(up * (0.35 + skill * 0.6) + rng.gauss() * 1.6), 0, up);
       return { score: Math.min(up, n), s: S_PINS + rng.gauss() * 6, lat: rng.gauss() * 4 };
     },
     aimTarget() { return { s: S_PINS - 1.5, y: 2.2 }; },
@@ -379,7 +379,7 @@ function createDarts(mode) {
       return { score: d.score, text: d.score ? d.label : 'MISS!', sub: d.score >= 50 ? 'Pub legend status!' : d.score ? `${d.score} points` : 'The board says no', landing: landingOf(R), great: d.score >= 40 };
     },
     aiAttempt(rng, skill) {
-      const sig = 10 - skill * 6;
+      const sig = 9.5 - skill * 6; // (FIX-STUNTFLOW: hops let humans correct the line a little)
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
       return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
     },
@@ -460,7 +460,8 @@ function createHoops(mode) {
       return { score, text: 'AIR BALL!', sub: `Missed by ${Math.max(0, st.minD - RIM_R).toFixed(1)} m`, landing: landingOf(R), great: false };
     },
     aiAttempt(rng, skill) {
-      if (rng.next() < 0.22 + skill * 0.38) { const d = rng.next() * RIM_R * 0.9; return { score: 100 + Math.round((1 - d / RIM_R) * 50), s: S_H + rng.range(-3, 3), lat: rng.gauss() * 2 }; }
+      // (FIX-STUNTFLOW: a bit more dunks — humans can now hop up to the rim)
+      if (rng.next() < 0.28 + skill * 0.4) { const d = rng.next() * RIM_R * 0.9; return { score: 100 + Math.round((1 - d / RIM_R) * 50), s: S_H + rng.range(-3, 3), lat: rng.gauss() * 2 }; }
       const md = rng.range(4, 20);
       return { score: Math.max(0, Math.round(40 - md * 2.5)), s: S_H + rng.gauss() * 18, lat: rng.gauss() * 6 };
     },
