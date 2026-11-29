@@ -3,7 +3,8 @@
 //   await initWebPlatform()     before the game exists: <html> platform classes, iOS gesture hygiene, Safari polyfills,
 //                               service worker registration, soundtrack playlist (env.musicList), audio session
 //   attachWebGame(game)         after Game.init: iOS audio unlock on tap (and after interruptions), background pause,
-//                               "bye" on pagehide, screen wake lock while an event runs, periodic update checks
+//                               "bye" on pagehide, screen wake lock while an event runs, periodic update checks,
+//                               phones: one-time adaptive quality step-down if races run slowly (settings.autoQualityDone)
 //   sw.onReady(fn)              a new version is installed and waiting (service worker)
 //   sw.apply(rejoinCode?)       activate it and reload (optionally rejoining the room: ?updRejoin=<code>)
 //   sw.check()                  ask the host for a newer version now (rate-limited)
@@ -11,6 +12,8 @@
 // <html> classes for CSS (FIX-TOUCH / HUD): wk-web always, wk-touch, wk-mobile, wk-ios, wk-standalone. Safe-area insets
 // are exposed as CSS vars --sa-t/--sa-r/--sa-b/--sa-l (index.html of the web build); #ui-root is inset by them.
 import { getEnv, platform, IS_WEB, WEB_BUILD, GAME_VERSION } from '../core/env.js';
+import { settings } from '../core/settings.js';
+import { bus } from '../core/events.js';
 
 const MIME = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg; codecs=opus', wav: 'audio/wav', flac: 'audio/flac', webm: 'audio/webm' };
 const CHECK_EVERY_MS = 30 * 60 * 1000;
@@ -154,7 +157,40 @@ export function attachWebGame(game) {
     window.addEventListener('pagehide', () => { try { game.net?.leaveRoom?.(); } catch {} });
     // keep the screen on while an event loads/runs or while in an online session
     setInterval(() => wake(game), 2000);
+    autoQuality(game);
   } catch (e) { console.error('[web] attach failed', e && e.stack || e); }
+}
+
+/**
+ * Phones only: we can't know the GPU in advance (iOS reports "Apple GPU"), so the default preset (medium) is checked
+ * during the first races: if the median frame rate over 20 s of racing is below 36, step one preset down (resolution,
+ * MSAA, bloom, shadows: cosmetic only) and tell the player. Decided once; a quality the player picks in OPTIONS wins.
+ */
+function autoQuality(game) {
+  const a = getEnv().args;
+  if (!platform.isMobile || a.noAutoQuality || typeof a.quality === 'string' || settings.autoQualityDone) return;
+  bus.on('settings:changed', ({ key } = {}) => { if (key === 'quality' && !autoQuality.changing) settings.autoQualityDone = true; });
+  const fps = [];
+  const timer = setInterval(() => {
+    try {
+      if (settings.autoQualityDone) { clearInterval(timer); return; }
+      const m = game.mode;
+      if (game.ui?.screen !== 'hud' || !m || game.attract || !m.started || game.paused || document.hidden) return;
+      fps.push(parseFloat(a.autoQualityTest) || game.loop?.fps || 60); // ?autoQualityTest=20: pretend 20 fps (test)
+      if (fps.length < 20) return;
+      const med = [...fps].sort((x, y) => x - y)[fps.length >> 1];
+      fps.length = 0;
+      const next = { high: 'medium', medium: 'low' }[settings.quality];
+      if (med >= 36 || !next) { settings.autoQualityDone = true; console.log(`[web] auto quality: ${settings.quality} keeps ${med.toFixed(0)} fps`); return; }
+      console.log(`[web] auto quality: ${settings.quality} -> ${next} (median ${med.toFixed(0)} fps)`);
+      autoQuality.changing = true;
+      settings.quality = next;
+      autoQuality.changing = false;
+      game.applySettings();
+      game.ui?.toast?.(`GRAPHICS ${next.toUpperCase()} - smoother on this device (OPTIONS to change)`, { type: 'warn', ms: 4500 });
+      if (next === 'low') settings.autoQualityDone = true;
+    } catch (e) { console.error('[web] auto quality', e); clearInterval(timer); }
+  }, 1000);
 }
 
 let wakeLock = null, wakeBusy = false;

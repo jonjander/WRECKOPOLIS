@@ -5,7 +5,7 @@ import {
 } from './data.js';
 import { SessionCore } from '../net/SessionCore.js';
 import { settings } from '../core/settings.js';
-import { nodeRequire, GAME_VERSION, IS_WEB, canFullscreen } from '../core/env.js';
+import { nodeRequire, GAME_VERSION, IS_WEB, canFullscreen, platform } from '../core/env.js';
 import { bus, Subscriptions } from '../core/events.js';
 import { CAR_SPECS, CAR_COLORS, getSpec } from '../vehicle/specs.js';
 import { localSessionColor } from './playerColors.js';
@@ -55,6 +55,9 @@ class Screen {
     p.appendChild(u); c.appendChild(p); this.el.appendChild(c); return u;
   }
 }
+
+// phones/tablets (browser build) default to fewer CPU cars (each one is physics + AI on the device's CPU)
+const DEFAULT_AI = IS_WEB && platform.isMobile ? 5 : 7;
 
 // ================================================================== MAIN
 export class MainScreen extends Screen {
@@ -152,7 +155,7 @@ export class QuickRaceScreen extends Screen {
       trackId: last.trackId && trackList(kind).some((t) => t.id === last.trackId) ? last.trackId : trackList(kind)[0]?.id,
       stuntId: last.stuntId || stuntList()[0]?.stuntId,
       laps: last.laps || 3,
-      aiCount: last.aiCount ?? 7,
+      aiCount: last.aiCount ?? DEFAULT_AI,
     };
     this.title(kind === 'stunt' && !this.online ? 'STUNT SHOW' : this.online ? 'QUICK EVENT' : 'QUICK RACE', this.online ? 'ONLINE' : 'SINGLE PLAYER');
     const col = h('div', 'wk-col-left'); col.style.width = '40rem';
@@ -197,7 +200,7 @@ export class QuickRaceScreen extends Screen {
       s.trackId = pick(trackList(s.kind)).id;
       s.stuntId = pick(stuntList()).stuntId;
       s.laps = pick([2, 3, 3, 4, 5]);
-      s.aiCount = this.online ? s.aiCount : pick([5, 7, 9, 11, 15, 19]);
+      s.aiCount = this.online ? s.aiCount : pick(IS_WEB && platform.isMobile ? [3, 5, 5, 7, 9] : [5, 7, 9, 11, 15, 19]);
       this.refreshCard();
     };
     // slot-machine spin: fast rolls that slow down, then lock in and go
@@ -257,7 +260,7 @@ export class CupScreen extends Screen {
   constructor(ui, data) {
     super(ui, data);
     const last = ui.lastCup || {};
-    this.s = { events: last.events || 5, aiCount: last.aiCount ?? 7, laps: last.laps || 2, mix: last.mix || 'all', seed: Math.floor(Math.random() * 1e9) };
+    this.s = { events: last.events || 5, aiCount: last.aiCount ?? DEFAULT_AI, laps: last.laps || 2, mix: last.mix || 'all', seed: Math.floor(Math.random() * 1e9) };
     const s = this.s;
     this.title('WRECK CUP', 'SINGLE PLAYER TOURNAMENT');
     const col = h('div', 'wk-col-left'); col.style.width = '40rem';
