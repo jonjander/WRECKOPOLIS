@@ -8,8 +8,14 @@
 //
 // Attempt flow: runup (drive; NO NITRO in stunts — only the throttle moves the car, so each car's own speed counts) -> HOLD the eject key (the NITRO key: Ctrl / N / pad A, or
 // E / pad RB) in the eject zone = slow-mo + the angle meter ping-pongs min<->max -> RELEASE = launch at the angle shown
-// (held through the lip = auto-launch at the current angle; never pressed = short automatic aim at the lip, tap to launch)
-// -> flight (steer = body english) -> scored (message, crowd, confetti, flag) -> next attempt / done.
+// -> flight (steer = body english; TAP the eject key = a small upward HOP, NUDGE_MAX per flight) -> scored (message,
+// crowd, confetti, flag) -> next shot / done.
+// FIX-STUNTFLOW: there is NO automatic launch any more. A solid crash barrier ("stopräcke", ./runway.js CrashBarrier)
+// sits on the kicker lip: a car that still has its driver when its nose reaches it stops dead and the driver is thrown
+// out by the crash (CRASH_ANGLE, CRASH_SPEED_K of a normal launch: always clearly worse than a good release). A run-up
+// that never reaches the barrier ends with "TIME!" after ATTEMPT_TIME (0 points). The run-up itself can be straight, an
+// S-curve or an obstacle slalom (seeded per event, ./runway.js). Scoring formats + sudden-death tie-breaks: ./format.js
+// (best of 3 / sum of rounds / bowling frames); tied leaders play extra rounds while the others watch their ghosts.
 import * as THREE from 'three';
 import { Mode } from '../Mode.js';
 import { bus } from '../../core/events.js';
@@ -24,12 +30,18 @@ import { getStunt } from './events.js';
 import { makeChaseCam, makeOrbitCam } from '../cams.js';
 import { makeLabelSprite, Disposer } from './art.js';
 import { StuntGhosts } from './ghosts.js';
+import { getFormat, nextShot, total as fmtTotal, maxShots, scoreLabel, isComplete, tieState, compareRows, bowlScores, frameMarks, shotCall } from './format.js';
+import { pickRunway, runwayCpuK, RunwayLine, ObstacleCourse, CrashBarrier, BARRIER_FACE_S } from './runway.js';
 
-const ATTEMPTS = 3;
-const ATTEMPT_TIME = 25;        // s of run-up before an automatic launch
+const ATTEMPT_TIME = 25;        // s of run-up; never reached the barrier by then -> "TIME!" (0 points)
 const AIM_SWEEP = 1.45;         // s (real time) for the angle meter to sweep min -> max (then back: ping-pong)
-const AIM_AUTO_TIME = 1.8;      // s (real time) of automatic aiming when the player never pressed (lip / time limit)
 const AIM_HOLD_MAX = 9;         // s (real time) safety: held that long (car stuck?) -> launch at the current angle
+const NUDGE_MAX = 2;            // mid-air hops per flight (tap the eject key while the driver flies)
+const NUDGE_DV = 3.5;           // m/s added straight up to the flyer's centre of mass per hop
+const NUDGE_GAP = 0.3;          // s minimum between two hops
+const CRASH_ANGLE = 24;         // deg: the barrier throws the driver out at this angle (+-3)...
+const CRASH_SPEED_K = 0.8;      // ...with this fraction of the launch speed a release would have had (no PERFECT bonus)
+const TB_ANNOUNCE = 2.6;        // s between "TIE-BREAK!" and the tie-break run-up
 const EJECT_ZONE = 90;          // m before the lip where holding the eject key starts the slow-mo aim
 const PERFECT_BONUS = 2.5;      // m/s extra launch speed for a PERFECT TIMING release
 const AIM_SLOWMO = 0.25;
@@ -37,9 +49,11 @@ const FLIGHT_TIMEOUT = 14;
 const SCORED_HOLD = 2.9;
 const PERFECT_EJECT = 14;      // m before the lip: ejecting inside this window = PERFECT TIMING speed bonus
 const CARRY_STEER = 6;         // m/s^2 body-english acceleration
+const CRASH_CALLS = ['CRASH LAUNCH!', 'BUFFER STOP BUFFET!', 'SEATBELT? NEVER HEARD OF IT', 'HUMAN SLINGSHOT!', 'WALL SAYS NO!'];
+const HOP_CALLS = ['HOP!', 'BOING!', 'AIR JUMP!', 'DOUBLE JUMP!', 'NUDGE!'];
 const PAIN = ['OUCH!', "THAT'S GONNA LEAVE A MARK", 'CHIROPRACTOR ON LINE 2', 'FACE, MEET GRASS', 'WALK IT OFF!', 'INSURANCE DENIED', 'HE FELT THAT ONE', 'TOTAL YARD SALE', 'SPINE? OPTIONAL', 'SOMEBODY CALL HIS MOM'];
 const HEAD = ['HEADBUTT!', 'BRAIN FREEZE', 'HELMET? WHAT HELMET?', 'CONCUSSION COMBO'];
-const EVENT_TIME_LIMIT = 190;
+const EVENT_TIME_LIMIT = 190;   // s after GO for a 3-shot event; longer series get more (load(): max 232 < session 240)
 const CAR_FLIGHT_GROUPS = groups(G.CAR, G.STATIC | G.PROP);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
 const _rayO = { x: 0, y: 0, z: 0 }, _DOWN = { x: 0, y: -1, z: 0 }, GROUND_RAY = groups(G.WHEELRAY, G.STATIC);
@@ -61,7 +75,6 @@ export class StuntMode extends Mode {
     this.R = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), prev: new THREE.Vector3(), t: 0, touchdown: null, touchdownT: 0, restT: 0 };
     this._touch = new THREE.Vector3();
     this.leader = new Map();   // playerId -> {id, name, color, isAI, isLocal, scores:[], best}
-    this.aiPlans = [];         // {playerId, at, attempt, score, landing}
     this.markers = [];
     this.lastResult = null;
     this.D = new Disposer();
@@ -80,6 +93,16 @@ export class StuntMode extends Mode {
     this._popups = [];
     this._camTarget = new THREE.Vector3();
     this._perfect = false;
+    // FIX-STUNTFLOW
+    this.fmt = getFormat(this.stunt);
+    this.shot = null;           // current shot info (format.nextShot or a tie-break descriptor)
+    this.tbRound = 0;           // > 0 while the local player plays / has played tie-break round N
+    this.timeLimit = EVENT_TIME_LIMIT;
+    this.cpu = new Map();       // CPU playerId -> {skill, shots:[{at, score, landing, attempt}], tb:{round: {score, at, landing}}}
+    this._nudges = NUDGE_MAX; this._nudgeT = -9; this._nudgeCount = 0;
+    this._crash = null;         // {at} after a crash launch (HUD/log)
+    this._tbAnnounced = 0; this._tbStartAt = null; this._tbDone = null;
+    this._puff = null;
   }
 
   // ------------------------------------------------------------------ frame helpers (landing frame)
@@ -105,7 +128,9 @@ export class StuntMode extends Mode {
 
   async load() {
     const build = getStadiumBuilder();
-    this.stadium = await build(this.ctx, { seed: this.def.seed || 1, timeOfDay: this.def.timeOfDay || 'day', variant: this.stunt.variant });
+    // run-up variant (seeded per event: same on every peer and for every attempt)
+    this.rw = pickRunway(this.def, this.stunt);
+    this.stadium = await build(this.ctx, { seed: this.def.seed || 1, timeOfDay: this.def.timeOfDay || 'day', variant: this.stunt.variant, runway: this.rw.kind === 'scurve' ? { kind: 'scurve', amp: this.rw.amp, dir: this.rw.dir } : null });
     const st = this.stadium;
     const dir = st.landing.direction.clone().setY(0).normalize();
     this.L = { origin: st.landing.origin.clone(), dir, right: new THREE.Vector3(-dir.z, 0, dir.x) };
@@ -113,6 +138,7 @@ export class StuntMode extends Mode {
     this.runDir = dir.clone();
     this.startPos = st.start.position.clone();
     this.startQuat = st.start.quaternion.clone();
+    this._buildRunway();
     // only the local player's car exists physically
     const players = this.ctx.session?.state?.players || {};
     const me = players[this.localId];
@@ -130,11 +156,14 @@ export class StuntMode extends Mode {
       this.ctx.cameraRig.setOverride(makeOrbitCam(this.toWorld(70, 0, 0, new THREE.Vector3()), { radius: 90, height: 40, speed: 0.06 }));
     }
     this.event = this.stunt.create(this);
+    this._makePuff();
     // leaderboard rows for every player
     for (const p of Object.values(players)) {
       if (!p || p.spectator) continue;
-      this.leader.set(p.id, { id: p.id, name: p.name, color: p.color || '#ffffff', isAI: !!p.isAI, isLocal: p.id === this.localId, scores: [], best: null });
+      this.leader.set(p.id, this._newRow(p.id, p.name, p.color, !!p.isAI));
     }
+    // longer series (bowling frames) get more time; the session's own hard limit for stunts is 240 s
+    this.timeLimit = Math.max(EVENT_TIME_LIMIT, Math.min(232, 60 + maxShots(this.fmt) * 24));
     this._planAI(players);
     try { this.ghosts = new StuntGhosts(this); } catch (e) { console.error('[stunt] ghosts init failed', e); this.ghosts = null; }
     this._offAttempt = this.ctx.replicator?.onEvent?.('stunt:attempt', (d) => this._safe(() => this._onRemoteAttempt(d))) || null;
@@ -144,28 +173,106 @@ export class StuntMode extends Mode {
     try { this.stadium.show?.setScreen?.([this.stunt.name, 'STUNT SHOW', String(this.stunt.hint || '').toUpperCase()]); } catch {}
     this.attempt = 1;
     this._beginAttempt(true);
-    console.log(`[mode] stunt: ${this.stunt.id} (${this.stunt.name}) loaded, players=${this.leader.size}, autoplay=${this.autoplay}`);
+    console.log(`[mode] stunt: ${this.stunt.id} (${this.stunt.name}) loaded, players=${this.leader.size}, autoplay=${this.autoplay}, runway=${this.runway.kind}, format=${this.fmt.type}${this.fmt.type === 'bowling' ? ' frames=' + this.fmt.frames : ' rounds=' + this.fmt.rounds}, timeLimit=${this.timeLimit}s, barrier=${!!this.barrier}`);
   }
 
+  /** Run-up variant (S-curve built by the stadium / obstacle course / straight), the autopilot line and the crash barrier. */
+  _buildRunway() {
+    const st = this.stadium, sr = st.runway || null;
+    const hw = sr && sr.halfWidth > 0 ? sr.halfWidth : 8;
+    let kind = this.rw.kind;
+    if (kind === 'scurve' && !(sr && sr.kind === 'scurve')) kind = 'straight'; // stadium without S-curve support
+    this.runway = { kind, halfWidth: hw, line: new RunwayLine(), hint: '' };
+    try {
+      if (kind === 'scurve') {
+        this.runway.line.setCurve((s) => sr.center(s), sr.amp, hw);
+        this.runway.hint = 'S-CURVE RUN-UP! HOLD A CLEAN LINE';
+      } else if (kind === 'obstacles') {
+        this.obstacles = new ObstacleCourse(this, this.rw, hw, (s, lat, w) => this._heightAt(w));
+        this.runway.line.setPoints(this.obstacles.line);
+        this.runway.hint = 'OBSTACLES! WEAVE THROUGH THE GAPS';
+      }
+    } catch (e) { console.error('[stunt] runway variant failed, straight run-up', e && e.stack || e); this.runway.kind = 'straight'; this.obstacles = null; }
+    if (this.stunt.barrier !== false) {
+      try {
+        const w = this.toWorld(BARRIER_FACE_S - 0.15, 0, 0, new THREE.Vector3());
+        const y = this._heightAt(w, st.rampTop?.position?.y ?? 6);
+        this.barrier = new CrashBarrier(this, y, hw);
+      } catch (e) { console.error('[stunt] crash barrier failed', e && e.stack || e); this.barrier = null; }
+    }
+  }
+
+  /** Surface height under a world point at load time. Scene queries (raycasts) only see colliders after the first
+   *  physics step, so the stadium's own height function is preferred; then a raycast; then `fallback`. */
+  _heightAt(w, fallback = 0) {
+    const st = this.stadium;
+    if (typeof st.groundHeightAt === 'function') { try { const h = st.groundHeightAt(w.x, w.z); if (Number.isFinite(h)) return h; } catch {} }
+    _rayO.x = w.x; _rayO.y = 80; _rayO.z = w.z;
+    const hit = this.ctx.physics.raycast(_rayO, _DOWN, 160, GROUND_RAY);
+    return hit ? hit.point.y : fallback;
+  }
+
+  _newRow(id, name, color, isAI, house = false) {
+    return { id, name: name || 'Player', color: color || '#ffffff', isAI, isLocal: id === this.localId, house, shots: [], tb: [], total: null, best: null };
+  }
+
+  /** Recompute a row's series total + best single shot (format.js). */
+  _rowUpdate(row) {
+    row.total = fmtTotal(this.fmt, row.shots);
+    let b = null; for (const s of row.shots) b = b === null ? s : Math.max(b, s);
+    row.best = b;
+    this._rankFrame = -1;
+  }
+
+  /** Store one scored shot (regular attempt number `attempt`, or tie-break round `tb`). */
+  _recordShot(row, score, attempt, tb = 0) {
+    if (!row) return;
+    const sc = Math.max(0, Number(score) || 0);
+    if (tb > 0) { if (tb <= 12) row.tb[tb - 1] = sc; this._rankFrame = -1; return; }
+    const i = Math.max(0, Math.min(40, (attempt | 0) - 1));
+    while (row.shots.length < i) row.shots.push(0);
+    row.shots[i] = sc;
+    this._rowUpdate(row);
+  }
+
+  /** CPU stuntmen: every regular shot is decided now from the seed (same on every peer) and revealed over time. */
   _planAI(players) {
     let ais = Object.values(players).filter((p) => p && p.isAI && !p.spectator).sort((a, b) => String(a.id).localeCompare(String(b.id)));
     if (!ais.length && !this.ctx.session?.isOnline) {
       // solo stunt with no CPU players in the session: invite the house stunt crew (leaderboard only, not session results)
       const crew = [['Daredevil Dale', '#ff9500'], ['Kamikaze Kate', '#ff2d92'], ['Barrel Roll Bob', '#34c759'], ['Hang-Time Hannah', '#00c7be'], ['Ramp Champ Rick', '#af52de']];
       ais = crew.map(([name, color], i) => ({ id: 'house' + i, name, color, isAI: true, house: true }));
-      for (const p of ais) this.leader.set(p.id, { id: p.id, name: p.name, color: p.color, isAI: true, isLocal: false, house: true, scores: [], best: null });
+      for (const p of ais) this.leader.set(p.id, this._newRow(p.id, p.name, p.color, true, true));
     }
+    const forced = args().cpuScore !== undefined ? Number(args().cpuScore) : null; // test hook: every CPU shot scores this
     for (const p of ais) {
       const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${p.id}`);
       const skill = 0.35 + rng.next() * 0.6;
-      for (let i = 0; i < ATTEMPTS; i++) {
-        const a = this.event.aiAttempt(rng, skill, i);
-        const at = 14 + i * 30 + rng.next() * 16;
+      const c = { skill, shots: [], tb: {}, scores: [] };
+      for (let k = 0; k < 40; k++) {
+        const info = nextShot(this.fmt, c.scores);
+        if (!info) break;
+        const a = this._cpuShot(rng, skill, k, info);
+        if (forced !== null && Number.isFinite(forced)) a.score = forced;
+        c.scores.push(a.score);
+        const at = 12 + k * 20 + rng.next() * 8;
         const w = this.toWorld(a.s, a.lat, 0, new THREE.Vector3());
-        this.aiPlans.push({ playerId: p.id, at, attempt: i + 1, score: a.score, landing: [w.x, w.z], done: false });
+        c.shots.push({ at, attempt: k + 1, score: a.score, landing: [w.x, w.z], done: false });
       }
+      c.total = fmtTotal(this.fmt, c.scores);
+      this.cpu.set(p.id, c);
     }
-    this.aiPlans.sort((a, b) => a.at - b.at);
+  }
+
+  /** One seeded CPU shot via the event's aiAttempt (info: format shot info + the run-up variant). */
+  _cpuShot(rng, skill, idx, info) {
+    const inf = { ...info, runway: this.runway.kind, runwayK: runwayCpuK(this.runway.kind), nudge: true };
+    let a = null;
+    try { a = this.event.aiAttempt(rng, skill, idx, inf); } catch (e) { console.error('[stunt] aiAttempt', e); }
+    if (!a) a = { score: 0, s: 60, lat: 0 };
+    a.score = Math.max(0, Number(a.score) || 0);
+    if (info && info.standing !== undefined && this.fmt.type === 'bowling') a.score = Math.min(info.standing, Math.round(a.score));
+    return a;
   }
 
   // ------------------------------------------------------------------ attempts
@@ -176,18 +283,29 @@ export class StuntMode extends Mode {
     this._aimHeld = false; this._aimRealT = 0; this._meterT = 0; this._aimReason = null;
     this._needRelease = this._holdPrev; // still holding from the last attempt: let go first
     this._autoAngle = this.stunt.autoAngle[0] + Math.random() * (this.stunt.autoAngle[1] - this.stunt.autoAngle[0]);
-    // autoplay: where it presses, how sloppy its release is, and now and then it holds straight through the lip
+    // autoplay: where it presses, how sloppy its release is, and now and then it holds straight into the barrier
+    // (crash launch) or never presses at all (crash at full speed) — every path gets exercised through the real flow
     this._autoKey = false;
     this._autoHoldAt = 25 + Math.random() * 55;
     this._autoErr = (Math.random() - 0.5) * (Math.random() < 0.3 ? 5 : 2.5);
-    this._autoToLip = Math.random() < 0.15;
-    this._autoRelD = 8 + Math.random() * 30; // only lets go (on a meter crossing) once this close to the lip
-
+    // --autoCrash: every attempt holds into the barrier; --autoCrash=never: never presses (crash at full speed)
+    const ac = args().autoCrash, ar = ac === 'never' ? 0.12 : ac !== undefined ? 0 : Math.random();
+    this._autoToLip = ar < 0.1;                 // holds through: crash in slow-mo
+    this._autoNever = ar >= 0.1 && ar < 0.17;   // never presses: crash at full speed
+    this._autoRelD = 8 + Math.random() * 30; // only lets go (on a meter crossing) once this close to the barrier
     this._autoTgt = null;
+    this._autoNudgeAt = null;
     this._disposeRagdoll();
     this._clearPopups();
     this._carry = null; this._flightCam = null; this._ghost = false;
-    try { this.event.reset(this.attempt - 1); } catch (e) { console.error('[stunt] reset', e); }
+    this._nudges = NUDGE_MAX; this._nudgeT = -9; this._crash = null;
+    // what this shot is: the next regular shot of the format (bowling: frame/ball, leftover pins) or a tie-break round
+    const me = this.leader.get(this.localId);
+    this.shot = this.tbRound > 0
+      ? { tb: this.tbRound, round: 0, ball: 1, fresh: true, standing: 10, label: `TIE-BREAK ${this.tbRound} · SUDDEN DEATH` }
+      : (nextShot(this.fmt, me ? me.shots : []) || { round: this.attempt, ball: 1, fresh: true, standing: 10, label: `ATTEMPT ${this.attempt}` });
+    try { this.event.reset(this.attempt - 1, this.shot); } catch (e) { console.error('[stunt] reset', e); }
+    try { this.obstacles?.reset(); } catch (e) { console.error('[stunt] obstacles reset', e); }
     const car = this.localCar;
     if (car) {
       this._restoreCarGroups();
@@ -199,15 +317,19 @@ export class StuntMode extends Mode {
       car.nitro = 0; // stunts: no nitro (owner 2026-11-28: no push without throttle, no extra speed; the nitro key = eject)
       this.ctx.cameraRig.setOverride(null);
       this.ctx.cameraRig.setTarget(car);
-      if (!first) { this.flash(`ATTEMPT ${this.attempt}/${ATTEMPTS}`, this.stunt.hint, 'big', 1600); bus.emit('car:respawn', { car }); }
+      if (!first) {
+        const sub = this.shot.tb ? 'HIGHEST SCORE WINS · ONE SHOT' : this.shot.fresh === false ? `${this.shot.standing} PIN${this.shot.standing === 1 ? '' : 'S'} LEFT · GO FOR THE SPARE!` : this.stunt.hint;
+        this.flash(this.shot.tb ? 'TIE-BREAK!' : this.shot.label, sub, 'big', 1700);
+        bus.emit('car:respawn', { car });
+      }
     }
-    console.log(`[mode] stunt: attempt ${this.attempt} runup`);
+    console.log(`[mode] stunt: attempt ${this.attempt} runup (${this.shot.label}) t=${this.elapsed.toFixed(1)}`);
   }
 
   /** Name of the eject key for prompts (the NITRO key: there is no nitro in stunts). */
   _keyName() { return this.ctx.input?.usingPad ? 'A' : 'CTRL'; }
 
-  /** reason: 'hold' (player holds the eject key) | 'lip' | 'time' | 'fell' (automatic: tap to launch, else auto). */
+  /** reason: 'hold' (player holds the eject key; the only way in since FIX-STUNTFLOW — no automatic aim/launch). */
   _enterAim(reason) {
     if (this.phase !== 'runup') return;
     this.phase = 'aim'; this.phaseT = 0;
@@ -218,9 +340,6 @@ export class StuntMode extends Mode {
     this.aimAngle = this.stunt.aim.min;
     this._ejectLipD = this.localCar ? -this.frameOf(this.localCar.position).s : 99;
     this._setSlowmo(AIM_SLOWMO);
-    const key = this._keyName();
-    if (reason === 'time') this.flash('TIME!', `TAP ${key} to launch!`, 'warn', 1000);
-    else if (reason === 'lip' || reason === 'fell') this.flash('AUTO-EJECT!', `Next time: HOLD ${key} in the EJECT ZONE`, 'small', 1400);
     if (this.autoplay && !this._autoTgt) { try { this._autoTgt = this.event.aimTarget?.() || null; } catch { this._autoTgt = null; } }
     this._aimCam = this._makeAimCam();
     this.ctx.cameraRig.setOverride(this._aimCam);
@@ -269,16 +388,20 @@ export class StuntMode extends Mode {
     return o;
   }
 
-  /** how: 'release' (player let go) | 'lip' (held through the lip) | 'auto' (never pressed) | 'timeout'. */
-  _launch(how = 'auto') {
-    if (this.phase !== 'aim') return;
+  /** how: 'release' (player let go) | 'crash' (the car hit the barrier with the driver still in it: opt.angle/speed)
+   *  | 'timeout' (held for AIM_HOLD_MAX real seconds) | 'fell' (dropped off the runway while aiming). */
+  _launch(how = 'release', opt = null) {
+    if (this.phase !== 'aim' && !(how === 'crash' && this.phase === 'runup')) return;
     const car = this.localCar;
     this._perfect = how === 'release' && this._perfectNow();
     const P = this._launchParams(car, this._perfect);
-    const speed = P.speed, carSpeed = P.carSpeed;
+    let speed = P.speed;
+    const carSpeed = P.carSpeed;
+    if (opt && opt.speed !== undefined) speed = opt.speed;
+    if (opt && opt.angle !== undefined) this.aimAngle = opt.angle;
     _v.set(P.dx, 0, P.dz);
+    if (opt && opt.dir) _v.set(opt.dir.x, 0, opt.dir.z).normalize();
     this._autoKey = false;
-    if (how === 'lip') this.flash('LIP! AUTO-LAUNCH', `Release ${this._keyName()} before the lip for PERFECT TIMING`, 'small', 1300);
     const a = THREE.MathUtils.degToRad(this.aimAngle);
     const vel = new THREE.Vector3(_v.x * Math.cos(a) * speed, Math.sin(a) * speed, _v.z * Math.cos(a) * speed);
     let rag = null;
@@ -299,12 +422,15 @@ export class StuntMode extends Mode {
       this.ctx.audio.play('glass', { position: _v2, volume: 1 });
       bus.emit('camera:shake', { intensity: 0.45, duration: 0.35 });
     } catch {}
-    // the car slams on the brakes as the driver leaves; it no longer collides with the ragdoll / targets' flyer
+    // the car slams on the brakes as the driver leaves (a crashed car already stands at the barrier); it no longer
+    // collides with the ragdoll / targets' flyer
     this._setCarGroups(car);
-    try {
-      const lv = car.body.linvel();
-      car.body.setLinvel({ x: lv.x * 0.45, y: Math.min(lv.y, 2), z: lv.z * 0.45 }, true);
-    } catch {}
+    if (how !== 'crash') {
+      try {
+        const lv = car.body.linvel();
+        car.body.setLinvel({ x: lv.x * 0.45, y: Math.min(lv.y, 2), z: lv.z * 0.45 }, true);
+      } catch {}
+    }
     car.controls.throttle = 0; car.controls.brake = 1; car.controls.handbrake = true; car.controls.nitro = false;
     this._setSlowmo(1);
     const R = this.R;
@@ -318,6 +444,7 @@ export class StuntMode extends Mode {
     try { this.event.onLaunch(); } catch (e) { console.error(e); }
     this.phase = 'flight'; this.phaseT = 0;
     this._maxImpact = 0; this._headHits = 0;
+    this._nudges = NUDGE_MAX; this._nudgeT = -9; this._nudgeCount = 0;
     // flight carrier: keeps the ragdoll's centre of mass on the exact ballistic arc the preview showed (flailing limbs and
     // joint solving otherwise bleed ~20% of the distance) until the first real impact / ground approach.
     this._carry = null;
@@ -337,7 +464,173 @@ export class StuntMode extends Mode {
     this.ctx.cameraRig.setOverride(this._flightCam);
     if (this._perfect) this.flash('PERFECT TIMING!', '+SPEED BONUS', 'good', 1100);
     try { this.ctx.audio.play('crowd_cheer', { volume: 0.5 }); this.ctx.audio.play('whoosh', { volume: 0.8 }); } catch {}
-    console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} (hud showed ${(this._hudShownAngle ?? NaN).toFixed(1)}) how=${how} perfect=${this._perfect} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) lipD=${(-this.frameOf(car.position).s).toFixed(1)} aimReal=${this._aimRealT.toFixed(2)}s fallbackRagdoll=${this.ragOwned}`);
+    console.log(`[mode] stunt: launch angle=${this.aimAngle.toFixed(1)} (hud showed ${(this._hudShownAngle ?? NaN).toFixed(1)}) how=${how} perfect=${this._perfect} speed=${speed.toFixed(1)} (car ${carSpeed.toFixed(1)} m/s) lipD=${(-this.frameOf(car.position).s).toFixed(1)} aimReal=${this._aimRealT.toFixed(2)}s fallbackRagdoll=${this.ragOwned} t=${this.elapsed.toFixed(1)}`);
+  }
+
+  /** Front of the local car in the landing frame (s of its nose). */
+  _noseS(car) {
+    const f = this.frameOf(car.position);
+    const hl = car.halfExtents ? car.halfExtents.z : (car.spec?.dims?.length || 4.4) / 2;
+    const fwd = car.forward ? car.forward.x * this.L.dir.x + car.forward.z * this.L.dir.z : 1;
+    return f.s + hl * Math.max(0.3, fwd);
+  }
+
+  /** Crash barrier check (fixed step, BEFORE the physics step): the nose would reach the barrier face this step -> crash. */
+  _checkBarrier(car, dt) {
+    if (!this.barrier || !car || car.driverEjected) return false;
+    const vAlong = car.velocity.x * this.L.dir.x + car.velocity.z * this.L.dir.z;
+    const nose = this._noseS(car);
+    const face = this.barrier.faceS;
+    // the solid collider stops the car anyway; this catches it one step early so the stop + throw are scripted
+    if (nose + Math.max(0, vAlong) * dt * 1.05 >= face - 0.06 || this.frameOf(car.position).s > face) { this._crashLaunch(car, vAlong); return true; }
+    return false;
+  }
+
+  /** The car hit the stopräcke with the driver still inside: dead stop, big crash, the driver is thrown out over it. */
+  _crashLaunch(car, vAlong) {
+    const v0 = Math.max(0, vAlong);
+    const wasAim = this.phase === 'aim';
+    this._needRelease = this._holdPrev; // a key still held must be released before it can hop
+    this._setSlowmo(1);
+    // driver: CRASH_ANGLE (+-3), CRASH_SPEED_K of what a release would have given, scaled down for slow bumps
+    const P = this._launchParams(car, false);
+    const k = THREE.MathUtils.clamp(v0 / 20, 0.25, 1);
+    const ang = (this.stunt.crashAngle ?? CRASH_ANGLE) + (Math.random() - 0.5) * 6;
+    const speed = P.speed * (this.stunt.crashSpeedK ?? CRASH_SPEED_K) * k;
+    this._crash = { at: this.time, v0, wasAim };
+    this._launch('crash', { angle: ang, speed, dir: this.runDir });
+    // the car stops dead against the barrier: tiny bounce back, rear kicks up a little
+    try {
+      const d = this.runDir, r = this.L.right, back = Math.min(3, v0 * 0.06);
+      car.body.setLinvel({ x: -d.x * back, y: Math.min(2, 0.5 + v0 * 0.03), z: -d.z * back }, true);
+      const w = Math.min(2.2, v0 * 0.05);
+      car.body.setAngvel({ x: r.x * w, y: 0, z: r.z * w }, true);
+      car.velocity?.set?.(-d.x * back, 0, -d.z * back);
+    } catch {}
+    // crumple the nose (no wreck: the car is repaired every attempt anyway)
+    try {
+      const fp = new THREE.Vector3().copy(car.position).addScaledVector(this.runDir, 2); fp.y += 0.6;
+      if (v0 > 6) car.applyDamage?.(Math.min(0.32, 0.05 + v0 * 0.0065), { point: fp, dir: this.runDir.clone().negate() });
+    } catch (e) { console.error('[stunt] crash damage', e); }
+    // big crash: sparks along the barrier, dust, foam chunks, sound, camera shake, cushions squash
+    try {
+      const fx = this.ctx.fx, gy = this.barrier ? this.barrier.rampH : car.position.y, lat = this.frameOf(car.position).lat;
+      const k2 = THREE.MathUtils.clamp(v0 / 35, 0.3, 1.3);
+      for (let i = -1; i <= 1; i++) {
+        const p = this.toWorld(this.barrier.faceS - 0.2, lat + i * 1.1, gy + 0.9, new THREE.Vector3());
+        fx?.sparks?.(p, new THREE.Vector3(-this.runDir.x, 0.4, -this.runDir.z), 0.8 + k2);
+      }
+      const pc = this.toWorld(this.barrier.faceS - 0.6, lat, gy + 0.6, new THREE.Vector3());
+      fx?.dust?.(pc, 1.4 * k2, '#e8dcc0');
+      fx?.debrisBurst?.(pc.clone().setY(gy + 1.2), 0xffd21a, Math.round(10 + 14 * k2));
+      fx?.debrisBurst?.(pc.clone().setY(gy + 0.8), 0x9aa0a8, Math.round(6 + 8 * k2));
+      const au = this.ctx.audio;
+      au.play('crunch_heavy', { position: pc, volume: 1 });
+      au.play('clang', { position: pc, volume: 0.9 });
+      if (v0 > 18) au.play('wrecked', { position: pc, volume: 0.7 });
+      au.play('crowd_ooh', { volume: 0.8 });
+      bus.emit('camera:shake', { intensity: Math.min(0.9, 0.35 + v0 * 0.014), duration: 0.6 });
+      this.barrier.hit(k2);
+      this.stadium.show?.cheer?.(0.6);
+    } catch (e) { console.error('[stunt] crash fx', e); }
+    this.flash(CRASH_CALLS[Math.floor(Math.random() * CRASH_CALLS.length)], `RELEASE ${this._keyName()} BEFORE THE WALL = WAY FARTHER`, 'warn', 1700);
+    // a beat of slow motion on the impact (the flight cam already frames the flyer)
+    this._setSlowmo(0.35, 0.45);
+    this._debugShot('crash', [0.05, 0.3, 0.7, 1.4]);
+    console.log(`[mode] stunt: CRASH into the barrier at ${v0.toFixed(1)} m/s (${wasAim ? 'held through' : 'never pressed'}) -> thrown at ${ang.toFixed(1)} deg ${speed.toFixed(1)} m/s t=${this.elapsed.toFixed(1)}`);
+  }
+
+  /** --stuntShots=<prefix>: screenshots of the FIX-STUNTFLOW moments (crash, hop, tie-break, scorecard) at real-time
+   *  delays after they happen: <prefix>_<tag>_<n>.png. Test tooling only. */
+  _debugShot(tag, delays = [0]) {
+    const pre = args().stuntShots;
+    if (!pre || typeof pre !== 'string') return;
+    this._shotTags = this._shotTags || {};
+    const n = (this._shotTags[tag] = (this._shotTags[tag] || 0) + 1);
+    if (n > 3) return;
+    for (const d of delays) {
+      setTimeout(() => {
+        try { const p = `${pre}_${tag}${n}_${Math.round(d * 1000)}.png`; const r = ipcSendSync('capture', p); console.log(`[stuntshot] ${tag} #${n} +${d}s ${r === true ? 'saved' : 'FAILED ' + r}: ${p}`); } catch (e) { console.error(e); }
+      }, d * 1000);
+    }
+  }
+
+  /** Run-up never reached the barrier in ATTEMPT_TIME: the attempt scores 0 ("TIME!"). */
+  _timeUp() {
+    if (this.phase !== 'runup' && this.phase !== 'aim') return;
+    this._setSlowmo(1);
+    const car = this.localCar;
+    const p = car ? car.position : this.toWorld(-50, 0, 0, new THREE.Vector3());
+    this.phase = 'flight'; // _finishAttempt only scores from flight
+    this.R.touchdown = null; this.R.pos.copy(p);
+    this._forcedResult = { score: 0, text: 'TIME!', sub: 'Floor it to the ramp next time', landing: { x: p.x, z: p.z }, great: false };
+    this._finishAttempt('time');
+    if (car) { car.controls.throttle = 0; car.controls.brake = 1; }
+    this.ctx.cameraRig.setOverride(null);
+  }
+
+  /** Mid-air hop: +NUDGE_DV straight up on the flyer's centre of mass (NUDGE_MAX per flight). */
+  _nudge(auto = false) {
+    const R = this.R, rag = this.ragdoll;
+    if (this.phase !== 'flight' || !rag || R.touchdown || this._nudges <= 0 || R.t < 0.12 || this.time - this._nudgeT < NUDGE_GAP) return false;
+    this._nudges--; this._nudgeT = this.time; this._nudgeCount++;
+    const vyBefore = R.vel.y;
+    const K = this._carry;
+    if (K && K.on) K.V.y += NUDGE_DV;   // the carrier owns the arc: shift the arc (it moves the bodies next step)
+    else for (const b of this.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x, y: v.y + NUDGE_DV, z: v.z }, true); } catch {} }
+    // whoosh + white puff ring under the flyer
+    try {
+      const p = R.pos.clone(); p.y -= 0.7;
+      this.ctx.fx?.dust?.(p, 0.7, '#ffffff');
+      this._puffAt(p);
+      this.ctx.audio.play('whoosh', { position: R.pos, volume: 0.9 });
+      this.ctx.audio.play('nitro_burst', { position: R.pos, volume: 0.35 });
+      bus.emit('camera:shake', { intensity: 0.12, duration: 0.15 });
+    } catch {}
+    this.flashSmall(`${HOP_CALLS[(this._nudgeCount - 1 + this.attempt) % HOP_CALLS.length]} ${'●'.repeat(this._nudges)}${'○'.repeat(NUDGE_MAX - this._nudges)}`);
+    this._debugShot('hop', [0.05, 0.25]);
+    console.log(`[mode] stunt: nudge #${this._nudgeCount}${auto ? ' (auto)' : ''} at t=${R.t.toFixed(2)} y=${R.pos.y.toFixed(1)} s=${this.frameOf(R.pos).s.toFixed(1)} vy ${vyBefore.toFixed(1)} -> ${(vyBefore + NUDGE_DV).toFixed(1)} carrier=${!!(K && K.on)} left=${this._nudges}`);
+    return true;
+  }
+
+  /** Expanding white ring for the hop (one reused mesh, created at load so the prewarm compiles it). */
+  _makePuff() {
+    const g = this.D.add(new THREE.RingGeometry(0.42, 0.62, 28)); g.rotateX(-Math.PI / 2);
+    const m = this.D.add(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    const mesh = new THREE.Mesh(g, m);
+    mesh.frustumCulled = false; mesh.renderOrder = 6; mesh.position.set(0, -5000, 0);
+    this.ctx.scene.add(mesh);
+    this._puff = { mesh, t: 9 };
+  }
+  _puffAt(p) { if (!this._puff) return; this._puff.mesh.position.copy(p); this._puff.t = 0; }
+  _updatePuff(dt) {
+    const P = this._puff; if (!P || P.t > 0.5) return;
+    P.t += Math.min(0.05, dt);
+    const k = Math.min(1, P.t / 0.35), sc = 1 + k * 3.2;
+    P.mesh.scale.set(sc, 1, sc);
+    // rides along under the flyer (a "jump pad" burst), sinking a little as it spreads
+    if (this.R && this.R.pos && this.ragdoll) P.mesh.position.set(this.R.pos.x, this.R.pos.y - 0.8 - k * 0.6, this.R.pos.z);
+    P.mesh.material.opacity = Math.max(0, 0.75 * (1 - k * k));
+    if (P.t > 0.35) { P.mesh.position.y = -5000; P.mesh.material.opacity = 0; P.t = 9; }
+  }
+
+  /** Autoplay hops: short of the target (or a distance event past the apex) -> hop, like a decent human would. */
+  _autoNudgeStep() {
+    if (!this.autoplay || this.phase !== 'flight' || this._nudges <= 0 || this.R.touchdown || this.R.t < 0.4) return;
+    const R = this.R;
+    let want = false;
+    const tgt = this._autoTgt;
+    if (tgt) {
+      // ballistic landing estimate at the target's height vs the target distance
+      const g = -(this.ctx.physics.gravityY || -12.26), dy = R.pos.y - tgt.y;
+      if (dy > 0) {
+        const t = (R.vel.y + Math.sqrt(R.vel.y * R.vel.y + 2 * g * dy)) / g;
+        const sNow = this.frameOf(R.pos).s, vS = R.vel.x * this.L.dir.x + R.vel.z * this.L.dir.z;
+        want = sNow + vS * t < tgt.s - 2.5 && R.vel.y < 4;
+      }
+    } else if (this.stunt.unit === 'm') want = R.vel.y < 1;
+    if (want && this._autoNudgeAt === null) this._autoNudgeAt = this.time + 0.05 + Math.random() * 0.25;
+    if (this._autoNudgeAt !== null && this.time >= this._autoNudgeAt) { this._autoNudgeAt = null; this._nudge(true); }
   }
 
   /** A slow, loose somersault (0.5-1.1 rad/s, mostly head-over-heels, a little roll) so the calmer ragdoll tumbles through
@@ -377,7 +670,7 @@ export class StuntMode extends Mode {
       this._setSlowmo(1);
       this.phase = 'scored'; this.phaseT = 0;
       this.lastResult = { score: 0, text: 'NO LAUNCH', sub: '', landing: { x: 0, z: 0 } };
-      const row = this.leader.get(this.localId); if (row) { row.scores.push(0); if (row.best === null) row.best = 0; }
+      this._recordShot(this.leader.get(this.localId), 0, this.attempt, this.shot && this.shot.tb ? this.shot.tb : 0);
       this.ctx.cameraRig.setOverride(null);
     }
   }
@@ -416,17 +709,29 @@ export class StuntMode extends Mode {
   _finishAttempt(reason) {
     if (this.phase !== 'flight') return;
     let res;
-    try { res = this.event.result(this.R); } catch (e) { console.error('[stunt] result', e); res = { score: 0, text: 'OOPS', sub: '', landing: { x: this.R.pos.x, z: this.R.pos.z } }; }
+    if (this._forcedResult) { res = this._forcedResult; this._forcedResult = null; }
+    else { try { res = this.event.result(this.R); } catch (e) { console.error('[stunt] result', e); res = { score: 0, text: 'OOPS', sub: '', landing: { x: this.R.pos.x, z: this.R.pos.z } }; } }
     res.score = Math.max(0, Number(res.score) || 0);
+    const tb = this.shot && this.shot.tb ? this.shot.tb : 0;
+    // test hook (tie-break tests): --stuntScore=N makes every REGULAR shot score N (the run itself is played for real)
+    const forced = args().stuntScore;
+    if (!tb && forced !== undefined && Number.isFinite(Number(forced))) { res.score = Number(forced); res.text = `${res.text} -> ${forced} (TEST)`; }
+    if (this.fmt.type === 'bowling' && this.shot) res.score = Math.min(this.shot.standing ?? 10, Math.round(res.score));
     this.lastResult = res;
     this.phase = 'scored'; this.phaseT = 0;
     const row = this.leader.get(this.localId);
     const prevBest = row ? row.best : null;
-    if (row) { row.scores.push(res.score); row.best = row.best === null ? res.score : Math.max(row.best, res.score); }
-    this._rankFrame = -1;
-    const pb = prevBest !== null && res.score > prevBest;
+    // bowling: STRIKE! / SPARE! in the context of the frame
+    const call = !tb && row ? shotCall(this.fmt, row.shots, res.score) : null;
+    if (call) { res.text = call; res.great = true; res.sub = call === 'STRIKE!' ? 'All ten! Bonus: your next two balls' : 'Cleaned up! Bonus: your next ball'; }
+    if (tb && this.fmt.type === 'bowling' && res.score >= 10) { res.text = 'STRIKE!'; res.great = true; }
+    this._recordShot(row, res.score, this.attempt, tb);
+    const pb = !tb && this.fmt.type === 'best' && prevBest !== null && res.score > prevBest;
     const title = this._funnyTitle(res);
-    this.flash(res.text, (pb ? 'NEW PERSONAL BEST!  ' : '') + (title ? title + '  ' : '') + (res.sub || ''), res.great || pb ? 'good' : 'big', 2800);
+    let sub = (pb ? 'NEW PERSONAL BEST!  ' : '') + (title ? title + '  ' : '') + (res.sub || '');
+    if (tb) sub = `TIE-BREAK ${tb} · ${title || res.sub || ''}`;
+    else if (this.fmt.type !== 'best' && row && row.total !== null) sub = `${this.fmt.type === 'bowling' ? 'PINS' : 'TOTAL'} ${Math.round(row.total)}  ·  ${title || res.sub || ''}`;
+    this.flash(res.text, sub, res.great || pb ? 'good' : 'big', 2800);
     try { this.ctx.audio.play(res.great ? 'crowd_cheer' : res.score > 0 ? 'score' : 'crowd_groan', { volume: 0.9 }); } catch {}
     if (res.great) {
       try { const gy = (this.stadium.groundY ?? 0); for (let i = 0; i < 3; i++) this.ctx.fx?.confetti?.(new THREE.Vector3(res.landing.x + (i - 1) * 3, gy + 1 + i, res.landing.z)); } catch {}
@@ -444,9 +749,10 @@ export class StuntMode extends Mode {
     if (this._flightCam) { this._flightCam.state.mode = 'replay'; this._flightCam.state.orbitSpeed = 0.45; }
     const me = this.leader.get(this.localId);
     this._addMarker(me ? me.name : 'YOU', me ? me.color : '#ffffff', res.score, res.landing.x, res.landing.z, true);
-    const payload = { playerId: this.localId, name: me ? me.name : 'Player', color: me ? me.color : '#fff', attempt: this.attempt, score: res.score, landing: [res.landing.x, res.landing.z] };
+    // (tb / total: extra fields, older builds ignore them)
+    const payload = { playerId: this.localId, name: me ? me.name : 'Player', color: me ? me.color : '#fff', attempt: this.attempt, score: res.score, landing: [res.landing.x, res.landing.z], tb, total: me ? me.total : null };
     try { this.ctx.replicator?.sendEvent?.('stunt:attempt', payload); } catch (e) { console.error(e); }
-    console.log(`[mode] stunt: attempt ${this.attempt} scored ${res.score} (${res.text}) [${reason}]`);
+    console.log(`[mode] stunt: attempt ${this.attempt} scored ${res.score} (${res.text}) [${reason}] ${tb ? 'tiebreak=' + tb : (this.shot?.label || '')} total=${me ? me.total : '-'} shots=[${me ? me.shots.join(',') : ''}] nudges=${this._nudgeCount} t=${this.elapsed.toFixed(1)}`);
   }
 
   _addMarker(name, color, score, x, z, isLocal) {
@@ -478,29 +784,144 @@ export class StuntMode extends Mode {
   _onRemoteAttempt(d) {
     if (!d || d.playerId === this.localId) return;
     let row = this.leader.get(d.playerId);
-    if (!row) { row = { id: d.playerId, name: d.name || 'Player', color: d.color || '#ffffff', isAI: false, isLocal: false, scores: [], best: null }; this.leader.set(d.playerId, row); }
+    if (!row) { row = this._newRow(d.playerId, d.name, d.color, false); this.leader.set(d.playerId, row); }
     const sc = Math.max(0, Number(d.score) || 0);
-    if (row.scores.length < ATTEMPTS + 2) row.scores.push(sc);
-    row.best = row.best === null ? sc : Math.max(row.best, sc);
-    this._rankFrame = -1;
+    const tb = Math.max(0, Math.min(12, d.tb | 0));
+    this._recordShot(row, sc, d.attempt | 0 || row.shots.length + 1, tb);
     if (Array.isArray(d.landing)) this._addMarker(row.name, row.color, sc, +d.landing[0] || 0, +d.landing[1] || 0, false);
     if (this.localCar && this.phase !== 'flight' && this.time - (this._lastFeedAt ?? -9) > 2) {
       this._lastFeedAt = this.time;
-      this.flashSmall(`${row.name}: ${fmtScore(sc, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
+      this.flashSmall(`${tb ? 'TIE-BREAK · ' : ''}${row.name}: ${fmtScore(sc, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
     }
   }
 
+  /** CPU shots whose time has come (all=true: every regular shot now) + revealed tie-break shots. */
   _revealAI(all = false) {
-    for (const plan of this.aiPlans) {
-      if (plan.done || (!all && plan.at > this.elapsed)) continue;
-      plan.done = true;
-      const row = this.leader.get(plan.playerId);
+    for (const [id, c] of this.cpu) {
+      const row = this.leader.get(id);
       if (!row) continue;
-      row.scores.push(plan.score);
-      row.best = row.best === null ? plan.score : Math.max(row.best, plan.score);
-      this._rankFrame = -1;
-      this._addMarker(row.name, row.color, plan.score, plan.landing[0], plan.landing[1], false);
+      for (const sh of c.shots) {
+        if (sh.done || (!all && sh.at > this.elapsed)) continue;
+        sh.done = true;
+        this._recordShot(row, sh.score, sh.attempt, 0);
+        this._addMarker(row.name, row.color, sh.score, sh.landing[0], sh.landing[1], false);
+      }
+      for (const k in c.tb) {
+        const t = c.tb[k];
+        if (t.done || (t.at > this.elapsed && !t.now)) continue;
+        t.done = true;
+        this._recordShot(row, t.score, 0, +k);
+        this._addMarker(row.name, row.color, t.score, t.landing[0], t.landing[1], false);
+        if (this.localCar && this.phase !== 'flight') this.flashSmall(`TIE-BREAK · ${row.name}: ${fmtScore(t.score, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
+        console.log(`[mode] stunt: tie-break ${k} CPU ${row.name} scored ${t.score}`);
+      }
     }
+  }
+
+  /** Seeded CPU tie-break shot for round k (same on every peer); revealed after `delay` s (0 = now). */
+  _planCpuTb(id, k, delay) {
+    const c = this.cpu.get(id); if (!c || c.tb[k]) return;
+    const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${id}:tb:${k}`);
+    const a = this._cpuShot(rng, c.skill, 50 + k, { tb: k, round: 0, ball: 1, fresh: true, standing: 10 });
+    const fc = args().cpuTbScore; if (fc !== undefined && Number.isFinite(Number(fc))) a.score = Number(fc); // test hook
+    const w = this.toWorld(a.s, a.lat, 0, new THREE.Vector3());
+    c.tb[k] = { score: a.score, landing: [w.x, w.z], at: this.elapsed + delay, now: delay <= 0, done: false };
+  }
+
+  /** Contenders for the win: every non-spectator player still connected (CPUs always), with complete regular series. */
+  _contenders() {
+    const players = this.ctx.session?.state?.players || {};
+    const out = this._cont || (this._cont = []);
+    out.length = 0;
+    let waiting = 0;
+    for (const row of this.leader.values()) {
+      const p = players[row.id];
+      let eligible = true, totalV = row.total;
+      if (row.isAI) {
+        const c = this.cpu.get(row.id);
+        if (c) totalV = c.total;                       // full seeded series (revealed or not)
+      } else if (row.isLocal) {
+        eligible = !!this.localCar && isComplete(this.fmt, row.shots);
+        if (this.localCar && !eligible) waiting++;
+      } else {
+        if (!p || p.spectator || p.connected === false) eligible = false;
+        else if (!isComplete(this.fmt, row.shots)) { eligible = false; waiting++; }
+      }
+      out.push({ id: row.id, total: totalV, tb: row.tb, eligible, best: row.best, isAI: row.isAI, isLocal: row.isLocal, name: row.name });
+    }
+    return { rows: out, waiting };
+  }
+
+  /** Series bookkeeping while the local player has nothing to shoot: wait for the others, start tie-breaks, finish. */
+  _updateSeries() {
+    if (!this.started || this.localFinished) return;
+    if (this.localCar && this.phase !== 'done') return;
+    if (this.elapsed > this.timeLimit - 3) { this._finalize('time limit'); return; }
+    const { rows, waiting } = this._contenders();
+    if (waiting) { if (this.phase === 'done' && !this._glance) this.setMessage('Waiting for the other stuntmen...', 9999); return; }
+    this._revealAI(true);
+    const ts = this.fmt.tiebreak ? tieState(rows) : { state: 'none', group: [], need: [] };
+    this._ts = ts;
+    if (ts.state === 'pending') {
+      const k = ts.round;
+      const humansIn = ts.group.some((id) => { const r = this.leader.get(id); return r && !r.isAI; });
+      for (const id of ts.need) if (this.cpu.has(id)) this._planCpuTb(id, k, humansIn ? 8 + Math.random() * 9 : 0);
+      if (this._tbAnnounced !== k) {
+        this._tbAnnounced = k;
+        const names = ts.group.map((id) => (id === this.localId ? 'YOU' : String(this.leader.get(id)?.name || '?').toUpperCase()));
+        const vs = names.length > 3 ? `${names.slice(0, 3).join(' vs ')} +${names.length - 3}` : names.join(' vs ');
+        if (humansIn) {
+          this.flash(k === 1 ? 'TIE-BREAK!' : `STILL TIED! TIE-BREAK ${k}`, `SUDDEN DEATH: ${vs}`, 'warn', 2600);
+          try { this.ctx.audio.play('crowd_ooh', { volume: 0.8 }); this.stadium.show?.cheer?.(0.7); this.stadium.show?.setScreen?.(['TIE-BREAK!', `ROUND ${k}`, vs]); } catch {}
+        }
+        console.log(`[mode] stunt: TIE-BREAK round ${k}: group=[${ts.group.join(',')}] need=[${ts.need.join(',')}] t=${this.elapsed.toFixed(1)}`);
+      }
+      this._revealAI(false);
+      if (ts.need.includes(this.localId) && this.localCar) {
+        if (this._tbStartAt === null) this._tbStartAt = this.time + TB_ANNOUNCE;
+        this.setMessage(`TIE-BREAK ${k}! GET READY...`, 9999);
+        if (this.time >= this._tbStartAt) {
+          this._tbStartAt = null;
+          this.tbRound = k;
+          this.attempt++;
+          this.setMessage(null, 0);
+          try { this._beginAttempt(); } catch (e) { console.error('[stunt] tie-break attempt failed', e && e.stack || e); this._finalize('tb error'); }
+        }
+        return;
+      }
+      if (ts.group.includes(this.localId)) {
+        if (!this._glance) this.setMessage(`TIE-BREAK ${k} · WAITING FOR ${ts.need.map((id) => String(this.leader.get(id)?.name || '?').toUpperCase()).join(', ')}`, 9999);
+        return;
+      }
+      this._finalize('not in the tie-break');
+      return;
+    }
+    if (ts.state === 'done' && this._tbDone !== ts.round) {
+      this._tbDone = ts.round;
+      const w = ts.winner ? this.leader.get(ts.winner) : null;
+      const mine = ts.group.includes(this.localId);
+      if (w) this.flash(w.isLocal ? 'YOU WIN THE TIE-BREAK!' : `${String(w.name).toUpperCase()} WINS THE TIE-BREAK`, mine && !w.isLocal ? 'So close. The crowd loved it anyway.' : 'SUDDEN DEATH SETTLED IT', w.isLocal ? 'good' : 'big', 2600);
+      else this.flash('DEAD HEAT!', 'Still tied after the tie-breaks: shared win', 'big', 2600);
+      try { this.stadium.show?.setScreen?.(['TIE-BREAK', w ? String(w.name).toUpperCase() : 'DEAD HEAT', w ? 'WINS!' : 'SHARED WIN']); this.stadium.show?.cheer?.(1); } catch {}
+      console.log(`[mode] stunt: TIE-BREAK decided in round ${ts.round}: winner=${ts.winner || 'shared'} group=[${ts.group.join(',')}]`);
+    }
+    this._finalize(ts.state === 'done' ? 'tie-break decided' : 'no tie');
+  }
+
+  /** The local player's result is final: report it (Game -> session) and, on the leader, the CPU results. */
+  _finalize(why) {
+    if (this.localFinished) return;
+    if (this.localCar) this.localFinished = true;
+    this._revealAI(true);
+    for (const c of this.cpu.values()) for (const k in c.tb) c.tb[k].now = true;
+    this._revealAI(true);
+    if (this.ctx.session?.isLeader) this._reportAI();
+    const row = this.leader.get(this.localId);
+    if (this.localCar) {
+      const rank = this._ranked().indexOf(row) + 1;
+      if (!this._glance) this.setMessage(`FINAL: ${rank}${rank === 1 ? 'ST' : rank === 2 ? 'ND' : rank === 3 ? 'RD' : 'TH'} PLACE · waiting for the results...`, 9999);
+    }
+    console.log(`[mode] stunt: final (${why}) total=${row ? row.total : '-'} rank=${row ? this._ranked().indexOf(row) + 1 : '-'} t=${this.elapsed.toFixed(1)}`);
   }
 
   _disposeRagdoll() {
@@ -679,7 +1100,7 @@ export class StuntMode extends Mode {
       // the player's own throttle keeps driving through the slow-mo aim (no gas = the car rolls, nothing pushes it)
       const manual = this.inputEnabled && !this.autoplay;
       car.controls.throttle = manual ? inp.throttle : 1; car.controls.brake = 0; car.controls.handbrake = false;
-      car.controls.steer = manual ? inp.steer * 0.5 : 0;
+      car.controls.steer = manual ? inp.steer * 0.5 : (this.autoplay ? this._pathSteer(car) * 0.5 : 0);
       car.controls.nitro = false; car.nitro = 0;
     } else if (this.phase === 'flight' && this.ragdoll && this.inputEnabled) {
       // body english: steer left/right, lean forward/back
@@ -699,14 +1120,37 @@ export class StuntMode extends Mode {
   _autopilot(car) {
     const c = car.controls;
     if (!this.started) { c.throttle = 0; c.brake = 1; c.handbrake = true; return; }
-    const L = this.L;
-    const lat = (car.position.x - this.startPos.x) * L.right.x + (car.position.z - this.startPos.z) * L.right.z;
-    const fr = car.forward.x * L.right.x + car.forward.z * L.right.z;
-    c.steer = THREE.MathUtils.clamp(-(lat * 0.12 + fr * 2.8), -1, 1);
-    c.throttle = 1; c.brake = 0; c.handbrake = false;
+    c.steer = this._pathSteer(car);
+    // lift in bends tighter than the car can take flat out (S-curve / slalom), like a decent driver would
+    const vmax = this._lineSpeed(car);
+    const sp = car.velocity.length();
+    c.throttle = sp > vmax * 1.04 ? 0 : 1; c.brake = sp > vmax * 1.18 ? 0.35 : 0; c.handbrake = false;
     // hold the (virtual) eject key once inside this attempt's chosen press distance; update() releases it on the meter
     const d = -this.frameOf(car.position).s;
-    if (d < EJECT_ZONE && d <= this._autoHoldAt) this._autoKey = true;
+    if (d < EJECT_ZONE && d <= this._autoHoldAt && !this._autoNever) this._autoKey = true;
+  }
+
+  /** Pure pursuit along the run-up line (runway.line: centre / S-curve racing line / slalom through the gaps). */
+  _pathSteer(car) {
+    const L = this.L, f = this.frameOf(car.position);
+    const sp = Math.max(6, car.velocity.length());
+    const look = 8 + sp * 0.42;
+    const ds = look, dl = this.runway.line.lat(f.s + look) - f.lat;
+    const hs = car.forward.x * L.dir.x + car.forward.z * L.dir.z, hl = car.forward.x * L.right.x + car.forward.z * L.right.z;
+    const ang = Math.atan2(hs * dl - hl * ds, hs * ds + hl * dl); // > 0: the target is to the right (steer +1 = right)
+    return THREE.MathUtils.clamp(ang * 2.4, -1, 1);
+  }
+
+  /** Corner speed of the line ahead (m/s): sqrt(a_lat / curvature) over the next ~40 m. */
+  _lineSpeed(car) {
+    const s0 = this.frameOf(car.position).s, line = this.runway.line;
+    if (this.runway.kind === 'straight') return 999;
+    let kmax = 0;
+    for (let s = s0 + 4; s < s0 + 44; s += 4) {
+      const a = line.lat(s - 3), b = line.lat(s), c = line.lat(s + 3);
+      kmax = Math.max(kmax, Math.abs(a - 2 * b + c) / 9);
+    }
+    return kmax > 1e-5 ? Math.sqrt(13 / kmax) : 999;
   }
 
   /** Autoplay's wanted launch angle right now (solver toward the event's target + this attempt's human error). */
@@ -726,13 +1170,11 @@ export class StuntMode extends Mode {
   /** One real-time frame of the aim phase: release = launch at the angle on screen, else advance the ping-pong meter. */
   _aimStep(realDt, down, up) {
     this._aimRealT += realDt;
-    const auto = this._aimReason !== 'hold';
     if (this._aimHeld) {
       // the angle used is the one the HUD showed this frame (the meter only advances below, after the release check)
       if (up) { this._safeLaunch('release'); return; }
-      if (this._aimRealT > (auto ? AIM_AUTO_TIME + 1.2 : AIM_HOLD_MAX)) { this._safeLaunch('timeout'); return; }
-    } else if (down) this._aimHeld = true; // automatic aim (never pressed): press now, release launches
-    else if (this._aimRealT > AIM_AUTO_TIME) { this._safeLaunch('auto'); return; }
+      if (this._aimRealT > AIM_HOLD_MAX) { this._safeLaunch('timeout'); return; } // car stuck while held
+    } else if (down) this._aimHeld = true;
     // ping-pong meter, driven by REAL time so the slow-mo doesn't slow it down
     const { min, max } = this.stunt.aim;
     this._meterT = (this._meterT + realDt / AIM_SWEEP) % 2;
@@ -755,20 +1197,22 @@ export class StuntMode extends Mode {
       this.attemptT += dt;
       const f = this.frameOf(car.position);
       const canEject = f.s > -EJECT_ZONE;
-      if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', sub: `HOLD ${this._keyName()}!`, style: 'good', ms: 600 }); }
+      if (f.s > -PERFECT_EJECT && !this._nowShown && !this.autoplay) { this._nowShown = true; bus.emit('ui:message', { text: 'NOW!', sub: `HOLD ${this._keyName()}! WALL AHEAD!`, style: 'good', ms: 600 }); }
       if (canEject && !this._zoneShown && !this.autoplay) { this._zoneShown = true; bus.emit('ui:message', { text: 'EJECT ZONE!', sub: `HOLD ${this._keyName()}!`, style: 'small', ms: 1000 }); }
       // (holding the key starts the aim from update(), where key edges are read once per frame)
-      if (f.s > -0.5 || (car.airborne && f.s > -8)) this._enterAim('lip');
-      else if (this.attemptT > ATTEMPT_TIME) this._enterAim('time');
-      else if (car.position.y < (this.stadium.groundY ?? 0) - 8) this._enterAim('fell');
-    } else if (car && this.phase === 'aim' && this._aimReason === 'hold') {
-      // safety: still holding when the car reaches the lip (or drops off the runway) -> launch at the current angle
-      const f = this.frameOf(car.position);
-      if (f.s > -0.5 || (car.airborne && f.s > -8) || car.position.y < (this.stadium.groundY ?? 0) - 8) {
+      // NO automatic launch: the crash barrier on the lip throws the driver out if they're still in the car
+      if (this._checkBarrier(car, dt)) { /* crash launch */ }
+      else if (this.attemptT > ATTEMPT_TIME) this._timeUp();
+      else if (car.position.y < (this.stadium.groundY ?? 0) - 8) { this.flash('OFF THE RUNWAY!', 'Back to the top: the clock is still running!', 'warn', 1400); this.respawnCar(car); }
+    } else if (car && this.phase === 'aim') {
+      // held into the barrier = crash launch (no auto-launch at the lip any more); dropped off the runway = launch now
+      if (this._checkBarrier(car, dt)) { /* crash launch */ }
+      else if (car.position.y < (this.stadium.groundY ?? 0) - 8) {
         this._needRelease = this._holdPrev; // the key is still down: don't let it start anything until released
-        this._safeLaunch('lip');
+        this._safeLaunch('fell');
       }
     }
+    if (this.obstacles) this.obstacles.fixedStep(car);
   }
 
   postPhysics(dt) {
@@ -783,6 +1227,7 @@ export class StuntMode extends Mode {
       for (const c of cols) { try { c.setCollisionGroups(past ? DEFAULT_GROUPS.ragdoll : RAG_GHOST_GROUPS); } catch {} }
       if (past) this._ghost = false;
     }
+    this._autoNudgeStep();
     this._carryStep(dt);
     R.prev.copy(R.pos);
     this._readRag(R.pos, R.vel);
@@ -817,12 +1262,14 @@ export class StuntMode extends Mode {
   }
 
   /** --stuntKeyTest[=shot.png]: drives the REAL input path with synthetic DOM key events (ControlLeft = nitro key).
-   *  Attempt 1: press in the zone, hold ~2.6 s real (meter must ping-pong), release -> launch at the shown angle.
-   *  Attempt 2: press and keep holding -> auto-launch at the lip. Attempt 3: never press -> automatic aim + launch. */
+   *  Attempt 1: press in the zone, hold ~2.6 s real (meter must ping-pong), release -> launch at the shown angle; then
+   *  TAP twice in the air -> two mid-air hops (FIX-STUNTFLOW nudge, real key path).
+   *  Attempt 2: press and keep holding -> crash launch at the barrier (key still held: must not hop); release in the air,
+   *  tap -> one hop. Attempt 3: never press -> crash launch at full speed. */
   _keyTest(realDt) {
     const T = this._kt || (this._kt = { att: 0, down: false, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, shot: false, logT: 0 });
     const key = (type) => { window.dispatchEvent(new KeyboardEvent(type, { code: 'ControlLeft', key: 'Control', ctrlKey: type === 'keydown' })); T.down = type === 'keydown'; console.log(`[keytest] ${type} ControlLeft (attempt ${this.attempt}, phase ${this.phase})`); };
-    if (T.att !== this.attempt) { if (T.down) key('keyup'); Object.assign(T, { att: this.attempt, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, logT: 0, reported: false, pressedAt: null, slowLogged: false, releaseAt: null, flS: 0, flN: 0, twS: 0, flLogged: false }); }
+    if (T.att !== this.attempt) { if (T.down) key('keyup'); Object.assign(T, { att: this.attempt, t: 0, flips: 0, dir: 0, prevA: null, lo: 1e9, hi: -1e9, logT: 0, reported: false, pressedAt: null, slowLogged: false, releaseAt: null, flS: 0, flN: 0, twS: 0, flLogged: false, tapN: 0, tapUp: false, tapLogged: false }); }
     const car = this.localCar; if (!car || !this.started) return;
     if (!T.w) { T.w = true; window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyW', key: 'w' })); } // throttle (held all test long)
     const d = -this.frameOf(car.position).s;
@@ -851,6 +1298,14 @@ export class StuntMode extends Mode {
       if (T.down && this.attempt === 2) T.releaseAt = this.R.t + 0.5;
     }
     if (T.down && this.attempt === 2 && this.phase === 'flight' && this.R.t > (T.releaseAt ?? 9)) key('keyup');
+    // mid-air hops through the real key path: attempt 1 taps at 0.7 s and 1.3 s of flight, attempt 2 at 1.2 s
+    if (this.phase === 'flight' && !this.R.touchdown) {
+      const taps = this.attempt === 1 ? [0.7, 1.3] : this.attempt === 2 ? [1.2] : [];
+      T.tapN = T.tapN || 0;
+      if (T.tapUp) { T.tapUp = false; key('keyup'); }
+      else if (!T.down && T.tapN < taps.length && this.R.t > taps[T.tapN]) { T.tapN++; key('keydown'); T.tapUp = true; console.log(`[keytest] hop tap #${T.tapN} at flight t=${this.R.t.toFixed(2)} nudgesLeft(before)=${this._nudges}`); }
+    }
+    if (this.phase === 'scored' && T.tapN !== undefined && !T.tapLogged) { T.tapLogged = true; console.log(`[keytest] attempt ${this.attempt} HOPS: taps=${T.tapN} nudgesUsed=${this._nudgeCount} crash=${!!this._crash}`); }
     // flail metric: mean limb angular speed relative to the torso while airborne (before touchdown)
     if (this.phase === 'flight' && this.ragdoll?.parts && !this.R.touchdown && this.R.t > 0.3) {
       try {
@@ -874,7 +1329,7 @@ export class StuntMode extends Mode {
     this._frameNo = (this._frameNo || 0) + 1;
     super.update(dt, alpha);
     // out of event time: wrap up whatever we have so the result gets reported (never hold the session)
-    if (this.started && this.localCar && this.phase !== 'done' && this.elapsed > EVENT_TIME_LIMIT - 3) this._enterDone();
+    if (this.started && this.localCar && this.phase !== 'done' && this.elapsed > this.timeLimit - 3) this._enterDone();
     const realDt = Math.min(0.1, dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1)); // update() gets time-scaled dt
     if (this.ctx.game?.paused) { // offline pause: the aim timers run on accumulated real dt, so they freeze by themselves
       if (this._slowUntil) this._slowUntil += realDt * 1000;
@@ -896,20 +1351,26 @@ export class StuntMode extends Mode {
       if (-this.frameOf(car.position).s < EJECT_ZONE) this._enterAim('hold');
       else if (down) this.flashSmall(`TOO EARLY! HOLD ${this._keyName()} IN THE EJECT ZONE`);
     } else if (this.phase === 'aim') this._aimStep(realDt, down, up);
+    else if (this.phase === 'flight' && down && !this._needRelease && !this.autoplay) this._nudge(false); // mid-air hop
     this._updateArc();
     this._updatePopups(dt);
+    this._updatePuff(realDt);
+    try { this.barrier?.update(dt); } catch (e) { console.error('[stunt] barrier', e); }
+    try { this.obstacles?.sync(); } catch (e) { console.error('[stunt] obstacles', e); }
     if (this.stunt.recordLine) this._updateRecordLine();
     if (this._slowUntil && performance.now() > this._slowUntil) this._setSlowmo(1);
     if (this.ragdoll && this.ragOwned) { try { this.ragdoll.update(dt); } catch (e) { console.error(e); } }
     if (this.phase === 'scored' && this.phaseT > SCORED_HOLD) {
-      if (this.attempt >= ATTEMPTS) this._enterDone();
+      const me = this.leader.get(this.localId);
+      if (this.tbRound > 0 || !me || isComplete(this.fmt, me.shots)) this._enterDone();
       else {
         this.attempt++;
         try { this._beginAttempt(); } catch (e) { console.error('[stunt] beginAttempt failed', e && e.stack || e); this._enterDone(); }
       }
     }
     if (this.phase === 'done' && this.phaseT > 3 && this._popups.length) this._clearPopups();
-    if (this.started) this._revealAI(this.localFinished && this.phaseT > 1);
+    if (this.started) this._revealAI((this.phase === 'done' || !this.localCar) && this.phaseT > 1);
+    if (this.started) { try { this._updateSeries(); } catch (e) { console.error('[stunt] series', e && e.stack || e); this._finalize('error'); } }
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
     try { this.stadium?.update(dt, this.ctx.camera); } catch (e) { console.error('[stunt] stadium.update', e); }
     if (this.ghosts) {
@@ -1054,14 +1515,15 @@ export class StuntMode extends Mode {
     this._setSlowmo(1);
     this.phase = 'done'; this.phaseT = 0;
     this._disposeRagdoll();
-    this.localFinished = true;
+    // (localFinished = the result is final: set by _updateSeries once nobody can tie us any more / the tie-break is over)
     this.spectating = true;
     const row = this.leader.get(this.localId);
-    this.flash('ALL DONE!', `Best: ${fmtScore(row?.best ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 2500);
+    const v = this.fmt.type === 'best' ? row?.best : row?.total;
+    if (this.tbRound > 0) this.flash(`TIE-BREAK ${this.tbRound} DONE`, `${fmtScore(row?.tb[this.tbRound - 1] ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' M' : ' PTS'} · waiting for the others`, 'big', 2200);
+    else this.flash('ALL DONE!', `${scoreLabel(this.fmt)}: ${fmtScore(v ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 2500);
     this.setMessage('Waiting for the other stuntmen...', 9999);
     this.ctx.cameraRig.setOverride(makeOrbitCam(this._markerCenter(), { radius: 50, height: 30, speed: 0.08, lookY: 2 }));
-    if (this.ctx.session?.isLeader) this._reportAI();
-    console.log(`[mode] stunt: done, best=${row?.best}`);
+    console.log(`[mode] stunt: done, best=${row?.best} total=${row?.total} tb=[${row ? row.tb.join(',') : ''}] t=${this.elapsed.toFixed(1)}`);
   }
 
   /** Centroid of the landing flags (where the action was), for the end-of-event orbit cam. */
@@ -1080,8 +1542,14 @@ export class StuntMode extends Mode {
     this._rankFrame = this._frameNo;
     rows.length = 0;
     for (const r of this.leader.values()) rows.push(r);
-    rows.sort((a, b) => (b.best ?? -1) - (a.best ?? -1));
+    rows.sort(compareRows); // format total, then tie-break rounds, then best single shot, then id (same on every peer)
     return rows;
+  }
+
+  /** Result detail shared by the local + CPU reports (results screen: detail.scoreLabel, detail.tbWon). */
+  _detail(row, rank) {
+    const won = !!(this._ts && this._ts.state === 'done' && this._ts.winner === row.id);
+    return { kind: 'stunt', stuntId: this.stunt.id, unit: this.stunt.unit, attempts: row.shots.slice(), format: this.fmt.type, scoreLabel: scoreLabel(this.fmt), tb: row.tb.slice(), tbWon: won || (rank === 1 && row.tb.length > 0), best: row.best ?? 0 };
   }
 
   _reportAI() {
@@ -1091,7 +1559,7 @@ export class StuntMode extends Mode {
     ranked.forEach((row, i) => {
       const p = players[row.id];
       if (!row.isAI || !p || p.ownerId !== this.localId) return;
-      this.reportOwnedResult({ playerId: row.id, rank: i + 1, score: row.best ?? 0, dnf: false, detail: { kind: 'stunt', stuntId: this.stunt.id, unit: this.stunt.unit, attempts: row.scores.slice() } });
+      this.reportOwnedResult({ playerId: row.id, rank: i + 1, score: row.total ?? 0, dnf: false, detail: this._detail(row, i + 1) });
     });
   }
 
@@ -1099,12 +1567,13 @@ export class StuntMode extends Mode {
     const row = this.leader.get(this.localId);
     if (!row || !this.localCar) return { playerId: this.localId, rank: 99, dnf: true, spectator: true };
     const rank = this._ranked().indexOf(row) + 1;
-    return { playerId: this.localId, rank, score: row.best ?? 0, dnf: row.scores.length === 0, detail: { kind: 'stunt', stuntId: this.stunt.id, unit: this.stunt.unit, attempts: row.scores.slice() } };
+    // score = the format's series score (best / sum / bowling pins); equal scores are ordered by `rank` (incl. tie-breaks)
+    return { playerId: this.localId, rank, score: row.total ?? 0, dnf: row.shots.length === 0, detail: this._detail(row, rank) };
   }
 
   isOver() {
     if (!this.started) return false;
-    let over = this.elapsed > EVENT_TIME_LIMIT;
+    let over = this.elapsed > this.timeLimit;
     if (!over) {
       const st = this.ctx.session?.state;
       const players = st?.players || {};
@@ -1114,7 +1583,7 @@ export class StuntMode extends Mode {
         if (!p || p.isAI || p.spectator || p.connected === false) continue;
         if (!results.some((r) => r && r.playerId === p.id)) { all = false; break; }
       }
-      const localOk = !this.localCar || this.phase === 'done';
+      const localOk = !this.localCar || this.localFinished;
       if (all && localOk) { if (this._allAt === undefined) this._allAt = this.elapsed; } else this._allAt = undefined;
       over = this._allAt !== undefined && this.elapsed - this._allAt > 4;
     }
@@ -1129,7 +1598,21 @@ export class StuntMode extends Mode {
     if (!h.stunt) h.stunt = { leaderboard: [] };
     const s = h.stunt;
     const row = this.leader.get(this.localId);
-    s.name = this.stunt.name; s.id = this.stunt.id; s.attempt = Math.min(this.attempt, ATTEMPTS); s.attempts = ATTEMPTS;
+    const sh = this.shot, nR = this.fmt.type === 'bowling' ? this.fmt.frames : this.fmt.rounds;
+    s.name = this.stunt.name; s.id = this.stunt.id; s.attempts = nR;
+    s.attempt = this.phase === 'done' || (sh && sh.tb) ? nR : Math.min(nR, sh && sh.round ? sh.round : this.attempt);
+    // FIX-STUNTFLOW: series format, round label, totals, bowling card, tie-break, mid-air hops, run-up variant
+    s.format = this.fmt.type; s.scoreLabel = scoreLabel(this.fmt); s.total = row ? row.total : null;
+    const ts = this._ts;
+    s.tie = ts && ts.state === 'pending' ? { round: ts.round, names: ts.group.map((id) => (id === this.localId ? 'YOU' : String(this.leader.get(id)?.name || '?'))), mine: ts.group.includes(this.localId), playing: !!(sh && sh.tb === ts.round && this.phase !== 'done') } : null;
+    s.roundLabel = sh && this.phase !== 'done' ? sh.label : s.tie ? `TIE-BREAK ${s.tie.round}` : this.localFinished ? 'FINISHED' : this.phase === 'done' ? 'SERIES COMPLETE' : (sh ? sh.label : '');
+    s.card = this.fmt.type === 'bowling' && row ? this._bowlCard(row) : null;
+    s.nudges = this._nudges; s.nudgeMax = NUDGE_MAX;
+    s.canNudge = this.phase === 'flight' && !!this.ragdoll && !this.R.touchdown && this._nudges > 0;
+    s.runway = this.runway ? this.runway.kind : 'straight'; s.runwayHint = this.runway ? this.runway.hint : '';
+    s.obstacleHits = this.obstacles ? this.obstacles.hits : 0;
+    s.crashed = !!this._crash && (this.phase === 'flight' || this.phase === 'scored');
+    s.barrier = !!this.barrier;
     s.phase = this.phase; s.aimAngle = this.aimAngle; s.aimMin = this.stunt.aim.min; s.aimMax = this.stunt.aim.max;
     s.lastScore = this.lastResult ? this.lastResult.score : null; s.lastText = this.lastResult ? this.lastResult.text : null;
     s.best = row ? row.best : null; s.unit = this.stunt.unit; s.hint = this.stunt.hint;
@@ -1140,8 +1623,7 @@ export class StuntMode extends Mode {
     s.ejectKey = this._keyName();               // 'CTRL' (keyboard) | 'A' (pad) — the nitro key; E / RB also work
     s.ejectZone = EJECT_ZONE; s.perfectWindow = PERFECT_EJECT;
     s.aimHeld = this.phase === 'aim' && !!this._aimHeld;   // true: RELEASE launches
-    s.aimAuto = this.phase === 'aim' && this._aimReason !== 'hold'; // automatic aim (never pressed): TAP launches
-    s.aimAutoLeft = s.aimAuto && !this._aimHeld ? Math.max(0, AIM_AUTO_TIME - this._aimRealT) : null;
+    s.aimAuto = false; s.aimAutoLeft = null; // (no automatic aim since FIX-STUNTFLOW: the crash barrier replaced it)
     s.perfectNow = this._perfectNow();
     s.holdingEarly = this.phase === 'runup' && this._holdPrev && !this._needRelease && !s.canEject;
     this._hudShownAngle = this.aimAngle; // (launch log: the angle the HUD showed vs the angle launched)
@@ -1149,19 +1631,32 @@ export class StuntMode extends Mode {
     if ((this.phase === 'flight' || this.phase === 'scored') && this.event?.liveLabel && this.ragdoll) { try { lab = this.event.liveLabel(this.R); } catch {} }
     if (!lab && this.event?.label) { try { lab = this.event.label(); } catch {} }
     s.label = lab;
-    s.timeLeft = Math.max(0, EVENT_TIME_LIMIT - this.elapsed);
+    s.timeLeft = Math.max(0, this.timeLimit - this.elapsed);
     const ranked = this._ranked();
+    const useTotal = this.fmt.type !== 'best';
     for (let i = 0; i < ranked.length; i++) {
       const r = ranked[i];
       let o = this._lbPool[i]; if (!o) { o = {}; this._lbPool[i] = o; }
-      o.name = r.name; o.best = r.best; o.isLocal = r.isLocal; o.isAI = r.isAI; o.color = r.color; o.attempts = r.scores.length; o.id = r.id;
+      // `best` = the value the board shows (best shot, or the series total for sum / bowling formats)
+      o.name = r.name; o.best = useTotal ? r.total : r.best; o.isLocal = r.isLocal; o.isAI = r.isAI; o.color = r.color; o.attempts = r.shots.length; o.id = r.id;
+      o.tb = r.tb.length; o.total = r.total;
     }
     this._lbPool.length = ranked.length;
     s.leaderboard = this._lbPool;
     h.position = row ? ranked.indexOf(row) + 1 : 0;
     h.total = ranked.length;
-    h.score = row && row.best !== null ? row.best : 0;
+    h.score = row && row.total !== null ? row.total : 0;
     return h;
+  }
+
+  /** Bowling scorecard for the HUD: [{m:'X'|'7 /'|'8 1', t: running total|null}] (rebuilt only when a ball is added). */
+  _bowlCard(row) {
+    const key = row.shots.length;
+    if (this._cardKey === key && this._card) return this._card;
+    this._cardKey = key;
+    const fr = bowlScores(this.fmt, row.shots);
+    this._card = fr.map((f) => ({ m: frameMarks(f), t: f.cum }));
+    return this._card;
   }
 
   dispose() {
@@ -1172,6 +1667,10 @@ export class StuntMode extends Mode {
     this._restoreCarGroups();
     this._disposeRagdoll();
     try { this._offAttempt?.(); } catch {}
+    try { this.barrier?.dispose(); } catch (e) { console.error(e); }
+    try { this.obstacles?.dispose(); } catch (e) { console.error(e); }
+    if (this._puff) { this.ctx.scene.remove(this._puff.mesh); this._puff = null; }
+    this.barrier = null; this.obstacles = null;
     if (this._arc) { this.ctx.scene.remove(this._arc); try { this._arc.dispose?.(); } catch {} this._arc = null; }
     if (this._record) { this.ctx.scene.remove(this._record.mesh); if (this._record.label) { this.ctx.scene.remove(this._record.label.sprite); this._record.label.dispose(); } this._record = null; }
     for (const m of this.markers) { this.ctx.scene.remove(m.grp); m.label.dispose(); }

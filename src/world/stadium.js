@@ -1,6 +1,8 @@
 // WORLD: stunt stadium for MODES (long jump, ragdoll toss, bowling, stone skipping...).
 //
-//   const st = await buildStuntStadium(ctx, { seed, timeOfDay = 'day', variant })   // variant: undefined | 'water'
+//   const st = await buildStuntStadium(ctx, { seed, timeOfDay = 'day', variant, runway })   // variant: undefined | 'water'
+//                     runway: null | {kind:'scurve', amp (6..18 m), dir (+1|-1)}  (FIX-STUNTFLOW; anything else = straight)
+//   st.runway {kind, halfWidth, amp, sStart, curve, center(s), height(s)} — the run-up as built, in the landing frame
 //   st.group, st.environment, st.start {position, quaternion}, st.runwayLength,
 //   st.rampTop {position, direction}, st.landing {origin: Vector3, direction: Vector3, width, length},
 //   st.isInWater(pos) (variant 'water'), st.waterLevel, st.lake {center, radiusX, radiusZ}|null, st.groundY (0),
@@ -42,7 +44,7 @@ function numbersTexture() {
   return t;
 }
 
-export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', variant } = {}) {
+export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', variant, runway = null } = {}) {
   const { scene, physics } = ctx;
   const rng = makeRng((seed | 0) + 5150);
   const group = new THREE.Group(); group.name = 'stuntStadium';
@@ -91,6 +93,16 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     if (z <= Z_LIP) { const f = (z - Z_RAMP0) / RAMP_LEN; return 0.06 + RAMP_H * (f * f * 0.35 + f * 0.65); }
     return 0;
   };
+  // FIX-STUNTFLOW runway variants: runway {kind:'scurve', amp, dir} bends the run-up between Z_S0 and Z_S1 (centreline
+  // x = cx(z): a left lobe then a right lobe, zero slope at both ends). The last ~95 m (eject zone + kicker) always stay
+  // straight. Road, skirts, guard walls (+ colliders), tower supports, bunting and billboards all follow cx(z).
+  const S_ON = !!(runway && runway.kind === 'scurve');
+  const Z_S0 = 44, Z_S1 = 236;
+  const S_AMP = S_ON ? Math.max(6, Math.min(18, +runway.amp || 14)) * (runway.dir < 0 ? -1 : 1) : 0;
+  const sShape = (u) => 2 * Math.sin(Math.PI * u) ** 2 * Math.cos(Math.PI * u) / 0.7698;
+  const cx = (z) => (S_ON && z > Z_S0 && z < Z_S1 ? S_AMP * sShape((z - Z_S0) / (Z_S1 - Z_S0)) : 0);
+  const cxd = (z) => cx(z + 0.5) - cx(z - 0.5);
+  const edge = (z, off, y) => { const d = cxd(z), l = Math.hypot(1, d); return V(cx(z) + off / l, y, z - off * d / l); }; // off > 0 = +x side
   const road = sets.get('road');
   const phys = new MeshBuilder();
   const zs = [];
@@ -100,24 +112,26 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     const za = zs[k], zb = zs[k + 1], ya = profile(za), yb = profile(zb);
     const onRamp = za >= Z_RAMP0;
     const tgt = onRamp ? sets.get('wood') : road;
-    tgt.quad(V(hw, ya, za), V(-hw, ya, za), V(-hw, yb, zb), V(hw, yb, zb), onRamp ? [0, za / 2, RW / 2, zb / 2] : [0, za / 16, 1, zb / 16], onRamp ? col(0xf0d8b0) : [1, 1, 1]);
+    const La = edge(za, hw, ya), Ra = edge(za, -hw, ya), Lb = edge(zb, hw, yb), Rb = edge(zb, -hw, yb);
+    tgt.quad(La, Ra, Rb, Lb, onRamp ? [0, za / 2, RW / 2, zb / 2] : [0, za / 16, 1, zb / 16], onRamp ? col(0xf0d8b0) : [1, 1, 1]);
     if (!onRamp) { const u = road.uv.length - 8; road.uv[u] = 1; road.uv[u + 1] = za / 16; road.uv[u + 2] = 0; road.uv[u + 3] = za / 16; road.uv[u + 4] = 0; road.uv[u + 5] = zb / 16; road.uv[u + 6] = 1; road.uv[u + 7] = zb / 16; }
     // side skirts / ramp sides
     const sk = onRamp ? sets.get('hazard') : fl;
     const scol = onRamp ? [1, 1, 1] : col(0xd8d4cc);
-    sk.quad(V(hw, -1, za), V(hw, -1, zb), V(hw, yb, zb), V(hw, ya, za), [za / 2, 0, zb / 2, 1], scol);
-    sk.quad(V(-hw, -1, zb), V(-hw, -1, za), V(-hw, ya, za), V(-hw, yb, zb), [za / 2, 0, zb / 2, 1], scol);
+    sk.quad(edge(za, hw, -1), edge(zb, hw, -1), Lb, La, [za / 2, 0, zb / 2, 1], scol);
+    sk.quad(edge(zb, -hw, -1), edge(za, -hw, -1), Ra, Rb, [za / 2, 0, zb / 2, 1], scol);
     const b = phys.pos.length / 3;
-    phys.pos.push(hw, ya, za, -hw, ya, za, -hw, yb, zb, hw, yb, zb);
+    phys.pos.push(La.x, La.y, La.z, Ra.x, Ra.y, Ra.z, Rb.x, Rb.y, Rb.z, Lb.x, Lb.y, Lb.z);
     phys.idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
     // guard walls along the runway (not on the ramp)
     if (!onRamp && za < Z_RAMP0 - 4) {
       for (const sg of [-1, 1]) {
-        const x = sg * (hw + 0.4);
+        const off = sg * (hw + 0.4);
         const sp = sets.get('sponsors');
-        const q = sg < 0 ? [V(x, ya, za), V(x, yb, zb), V(x, yb + 1.1, zb), V(x, ya + 1.1, za)] : [V(x, yb, zb), V(x, ya, za), V(x, ya + 1.1, za), V(x, yb + 1.1, zb)];
+        const A = edge(za, off, ya), B = edge(zb, off, yb), A1 = edge(za, off, ya + 1.1), B1 = edge(zb, off, yb + 1.1);
+        const q = sg < 0 ? [A, B, B1, A1] : [B, A, A1, B1];
         sp.quad(q[0], q[1], q[2], q[3], [za / 16, 0, zb / 16, 1], [1, 1, 1]);
-        fl.quad(V(x - sg * 0.0, ya + 1.1, za), V(x, yb + 1.1, zb), V(x + sg * 0.5, yb + 1.1, zb), V(x + sg * 0.5, ya + 1.1, za), null, col(0xe8e4dc));
+        fl.quad(A1, B1, edge(zb, off + sg * 0.5, yb + 1.1), edge(za, off + sg * 0.5, ya + 1.1), null, col(0xe8e4dc));
       }
     }
   }
@@ -128,9 +142,10 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
   for (const sg of [-1, 1]) {
     for (let z = 0; z < Z_RAMP0 - 4; z += 8) {
       const y = (profile(z) + profile(z + 8)) / 2;
-      const ang = Math.atan2(profile(z + 8) - profile(z), 8);
-      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-ang, 0, 0));
-      const cd = RAPIER.ColliderDesc.cuboid(0.4, 1.5, 4.3).setTranslation(sg * (hw + 0.4), y + 1, z + 4).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setCollisionGroups(DEFAULT_GROUPS.static).setFriction(0.3);
+      const ang = Math.atan2(profile(z + 8) - profile(z), 8), d = cxd(z + 4);
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-ang, Math.atan(d), 0, 'YXZ'));
+      const wp = edge(z + 4, sg * (hw + 0.4), y + 1);
+      const cd = RAPIER.ColliderDesc.cuboid(0.4, 1.5, 4.3 * Math.hypot(1, d)).setTranslation(wp.x, wp.y, wp.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }).setCollisionGroups(DEFAULT_GROUPS.static).setFriction(0.3);
       physics.register(physics.world.createCollider(cd, staticBody), { kind: 'static', material: 'concrete' });
     }
   }
@@ -138,8 +153,8 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
   for (let z = 0; z < Z_GROUND - 10; z += 12) {
     const y = profile(z);
     if (y < 2) continue;
-    for (const sg of [-1, 1]) met.box(sg * (hw - 1), y / 2 - 0.5, z, 1.0, y, 1.0, 0, { color: col(0xe8e8ec) });
-    met.box(0, y - 1.2, z, RW, 0.6, 0.6, 0, { color: col(0xc8ccd2) });
+    for (const sg of [-1, 1]) { const p = edge(z, sg * (hw - 1), 0); met.box(p.x, y / 2 - 0.5, p.z, 1.0, y, 1.0, 0, { color: col(0xe8e8ec) }); }
+    met.box(cx(z), y - 1.2, z, RW, 0.6, 0.6, Math.atan(cxd(z)), { color: col(0xc8ccd2) });
   }
   fl.box(0, TOWER_Y + 2, -7, RW + 2, 4, 1, 0, { color: col(0xe0281e) });
   host._staticBox(0, TOWER_Y + 2, -7, hw + 1, 2.5, 0.5);
@@ -275,7 +290,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
   for (let k = 0; k < 6; k++) {
     const sg = k % 2 ? 1 : -1;
     const z = 40 + k * 45;
-    addBillboard(host, V(sg * 22, 0, z), sg < 0 ? Math.PI / 2 : -Math.PI / 2, k % nb, 14, Math.max(4, profile(z) + 2));
+    addBillboard(host, V(sg * 22 + cx(z), 0, z), sg < 0 ? Math.PI / 2 : -Math.PI / 2, k % nb, 14, Math.max(4, profile(z) + 2));
   }
   for (let k = 0; k < 3; k++) addBillboard(host, V(-40 + k * 40, 0, Z_LIP + FIELD_L + 20), Math.PI, (k + 3) % nb, 18, 4);
   // trees around
@@ -288,7 +303,7 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     lv.sphere(x, h + 1.8, z, rng.range(2, 3.2), col(rng.pick([0x48b83c, 0x5ac848, 0x3aa83a])), 7, 5);
   }
   // ---------------------------------------------------------------- the SHOW: distance boards, bunting, jumbotron, blimp, live crowd
-  const show = buildShow(ctx, group, sets, materials, rng, { FIELD_W, FIELD_L, Z_LIP, Z_RAMP0, RW, profile, lakeOn });
+  const show = buildShow(ctx, group, sets, materials, rng, { FIELD_W, FIELD_L, Z_LIP, Z_RAMP0, RW, profile, lakeOn, edge });
   sets.buildInto(group, materials, { shadowless: ['terrain', 'lines', 'numbers', 'water', 'road', 'boards', 'bunting'] });
   const props = new PropSystem(ctx);
   props.finalize(group);
@@ -306,7 +321,10 @@ export async function buildStuntStadium(ctx, { seed = 1, timeOfDay = 'day', vari
     // MODES-compatible lake description: s0/s1 = distance range along landing.direction from landing.origin, halfWidth = lateral half extent
     water: lake ? { level: waterLevel, s0: lake.center.z - lake.radiusZ - Z_LIP, s1: lake.center.z + lake.radiusZ - Z_LIP, halfWidth: lake.radiusX } : null,
     isInWater(pos) { return !!(lake && pos && pos.y < waterLevel + 0.2 && inLake(pos.x, pos.z)); },
-    groundHeightAt(x, z) { if (Math.abs(x) <= hw && z >= -6 && z <= Z_LIP) return profile(z); if (inLake(x, z)) return -2.5; return 0; },
+    /** FIX-STUNTFLOW: the run-up as built, in the LANDING frame (s = distance from the lip, s < 0 on the runway; lat =
+     *  along landing right = -x here). center(s) = lateral offset of the runway centreline. */
+    runway: { kind: S_ON ? 'scurve' : 'straight', halfWidth: hw, amp: S_AMP, sStart: 8 - Z_LIP, curve: S_ON ? [Z_S0 - Z_LIP, Z_S1 - Z_LIP] : null, center(s) { return -cx(Z_LIP + s); }, height(s) { return profile(Z_LIP + s); } },
+    groundHeightAt(x, z) { if (Math.abs(x - cx(z)) <= hw && z >= -6 && z <= Z_LIP) return profile(z); if (inLake(x, z)) return -2.5; return 0; },
     bounds: { min: V(-400, -30, -200), max: V(400, 300, 900) },
     fixedUpdate(dt) { try { props.fixedUpdate(dt); } catch (e) { console.error(e); } },
     update(dt, camera) {
@@ -357,6 +375,7 @@ function signText(g, txt, x, y, size, fill, stroke = '#16163a') {
  */
 function buildShow(ctx, group, sets, materials, rng, L) {
   const { FIELD_W, FIELD_L, Z_LIP, Z_RAMP0, RW, profile } = L;
+  const edge = L.edge || ((z, off, y) => new THREE.Vector3(off, y, z));
   const disp = [];
   const own = (x) => { disp.push(x); return x; };
   const met = sets.get('metal'), fl = sets.get('flat');
@@ -406,8 +425,9 @@ function buildShow(ctx, group, sets, materials, rng, L) {
   const hw = RW / 2 + 1.2;
   for (const z of [30, 90, 150, 200, 250, 290]) {
     const gy = profile(z), y = gy + 8.5;
-    string(-hw, y, z, hw, y, z, 1.2, 14);
-    for (const sg of [-1, 1]) met.box(sg * hw, (gy + y) / 2, z, 0.3, y - gy + 0.6, 0.3, 0, { color: col(0xe8e8ec) });
+    const ea = edge(z, -hw, y), eb = edge(z, hw, y);
+    string(ea.x, y, ea.z, eb.x, y, eb.z, 1.2, 14);
+    for (const sg of [-1, 1]) { const p = edge(z, sg * hw, 0); met.box(p.x, (gy + y) / 2, p.z, 0.3, y - gy + 0.6, 0.3, 0, { color: col(0xe8e8ec) }); }
   }
   for (const sg of [-1, 1]) for (let k = 0; k < 9; k++) {
     const z0 = Z_LIP - 10 + k * 30, z1 = z0 + 30, x = sg * (FIELD_W / 2 + 2.5);

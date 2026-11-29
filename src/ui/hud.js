@@ -687,39 +687,56 @@ export class Hud {
     if (!on) { toggleCls(this.aim, 'wk-hide', true); toggleCls(this.stPrompt, 'wk-hide', true); return; }
     setText(this.stNm, String(s.name || 'STUNT').toUpperCase());
     const att = s.attempts || 3, cur = Math.max(1, s.attempt || 1);
-    const ak = att + '|' + cur + '|' + s.phase;
+    // FIX-STUNTFLOW: round label from the mode ("FRAME 2/3 · BALL 1", "DART 2/3", "TIE-BREAK 1 · SUDDEN DEATH"...)
+    const rl = s.roundLabel || `ATTEMPT ${Math.min(cur, att)}/${att}`;
+    const ak = att + '|' + cur + '|' + s.phase + '|' + rl;
     if (p.stAtt !== ak) {
       p.stAtt = ak;
       let html = '';
       for (let i = 1; i <= att; i++) html += `<i class="${i < cur || (i === cur && s.phase === 'done') ? 'used' : i === cur ? 'cur' : ''}"></i>`;
-      this.stAtt.innerHTML = html + `<span>ATTEMPT ${Math.min(cur, att)}/${att}</span>`;
+      this.stAtt.innerHTML = html + `<span>${escapeHtml(String(rl).toUpperCase())}</span>`;
     }
-    const PH = { runup: 'BUILD SPEED!', aim: 'AIM & LAUNCH!', flight: 'AIRBORNE!', scored: 'SCORED!', done: 'FINISHED' };
+    const PH = { runup: 'BUILD SPEED!', aim: 'AIM & LAUNCH!', flight: 'AIRBORNE!', scored: 'SCORED!', done: s.tie ? 'TIE-BREAK!' : 'FINISHED' };
     let ph = s.label || PH[s.phase] || String(s.phase || '').toUpperCase();
+    if (s.phase === 'runup' && s.obstacleHits > 0) ph += ` · HITS ${s.obstacleHits}`;
     if (s.phase === 'runup' && s.distanceToRamp > 0) ph += ` · RAMP ${Math.round(s.distanceToRamp)} M`;
     if (s.attemptTimeLeft > 0 && s.phase === 'runup') ph += ` · ${Math.ceil(s.attemptTimeLeft)}s`;
     setText(this.stPh, String(ph).toUpperCase());
     // eject prompt: HOLD the nitro key (CTRL / pad A) in the zone = slow-mo + ping-pong meter, RELEASE = launch
     const key = String(s.ejectKey || 'CTRL');
     let prompt = '', sub = '', hot = false;
-    if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = 'SLOW-MO AIM · RELEASE TO LAUNCH'; hot = true; }
+    const wall = s.barrier ? ' BEFORE THE WALL' : '';
+    if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = `SLOW-MO AIM · RELEASE${wall}`; hot = true; }
     else if (s.phase === 'runup' && s.holdingEarly) { prompt = `KEEP HOLDING ${key}…`; sub = `EJECT ZONE IN ${Math.max(0, Math.round((s.distanceToRamp || 0) - (s.ejectZone || 90)))} M`; }
-    else if (s.phase === 'runup' && hs.started) { prompt = 'FLOOR IT! BUILD SPEED!'; sub = `NEAR THE RAMP: HOLD ${key} = AIM · RELEASE = LAUNCH`; }
-    else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP`; sub = `RELEASE = LAUNCH${s.hint ? ' · ' + String(s.hint) : ''}`; }
-    else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : 'AT THE ANGLE ON THE METER'; hot = true; }
-    else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = s.aimAutoLeft !== null && s.aimAutoLeft !== undefined ? `AUTO-LAUNCH IN ${s.aimAutoLeft.toFixed(1)}s` : 'AT THE ANGLE ON THE METER'; hot = true; }
+    else if (s.phase === 'runup' && hs.started) { prompt = 'FLOOR IT! BUILD SPEED!'; sub = s.runwayHint && (s.distanceToRamp || 0) > (s.ejectZone || 90) + 20 ? s.runwayHint : `NEAR THE RAMP: HOLD ${key} = AIM · RELEASE = LAUNCH`; }
+    else if (s.phase === 'runup') { prompt = `HOLD ${key} NEAR THE RAMP`; sub = s.runwayHint ? `${s.runwayHint} · RELEASE${wall}` : `RELEASE = LAUNCH${s.hint ? ' · ' + String(s.hint) : ''}`; }
+    else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : `AT THE ANGLE ON THE METER${wall ? ' ·' + wall : ''}`; hot = true; }
+    else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = 'AT THE ANGLE ON THE METER'; hot = true; }
+    else if (s.phase === 'flight' && s.canNudge) { prompt = `TAP ${key} TO HOP!`; sub = `HOPS LEFT ${'●'.repeat(s.nudges || 0)}${'○'.repeat(Math.max(0, (s.nudgeMax || 2) - (s.nudges || 0)))}`; }
+    else if (s.phase === 'done' && s.tie && s.tie.mine) { prompt = s.tie.round > 1 ? `STILL TIED! TIE-BREAK ${s.tie.round}` : 'TIE-BREAK!'; sub = `SUDDEN DEATH · ${s.tie.names.join(' vs ')}`; hot = true; }
+    else if (s.phase === 'done' && s.tie) { prompt = `TIE-BREAK ${s.tie.round}`; sub = s.tie.names.join(' vs '); }
     toggleCls(this.stPrompt, 'wk-hide', !prompt);
     toggleCls(this.stPrompt, 'hot', hot);
     if (prompt) setHtml(this.stPrompt, escapeHtml(prompt) + (sub ? `<small style="display:block;font-size:.42em;line-height:1.2;white-space:normal;letter-spacing:.03em;margin:.05em 0 .15em">${escapeHtml(String(sub).toUpperCase())}</small>` : ''));
     const unit = s.unit ? ' ' + s.unit : '';
     const fmt = (v) => (v === undefined || v === null ? '—' : (typeof v === 'number' ? (Math.abs(v) < 100 && v % 1 ? v.toFixed(1) : fmtNum(v)) : v) + unit);
-    setHtml(this.stSc, `<b>LAST</b> ${escapeHtml(fmt(s.lastScore))}<br><b>BEST</b> ${escapeHtml(fmt(s.best))}`);
-    // leaderboard
+    // LAST shot + the series score (BEST / TOTAL / PINS) + the bowling scorecard (marks, running total)
+    const sl = s.scoreLabel || 'BEST', sv = s.format && s.format !== 'best' ? s.total : s.best;
+    const ck = (s.card ? s.card.map((c) => c.m + ':' + c.t).join('|') : '') + '|' + s.lastScore + '|' + sv + '|' + sl;
+    if (p.stSc !== ck) {
+      p.stSc = ck;
+      let card = '';
+      if (s.card && s.card.length) {
+        card = '<div style="display:flex;gap:.25rem;margin-top:.35rem">' + s.card.map((c, i) => `<div style="min-width:2.6rem;text-align:center;background:rgba(21,18,31,.55);border:2px solid ${c.m ? '#ffd21a' : 'rgba(255,255,255,.25)'};border-radius:.3rem;padding:.05rem .2rem;line-height:1.05"><div style="font-size:.62em;opacity:.75">F${i + 1}</div><div style="color:#ffd21a">${escapeHtml(c.m || '·')}</div><div style="font-size:.8em">${c.t === null || c.t === undefined ? '' : c.t}</div></div>`).join('') + '</div>';
+      }
+      setHtml(this.stSc, `<b>LAST</b> ${escapeHtml(fmt(s.lastScore))}<br><b>${escapeHtml(sl)}</b> ${escapeHtml(fmt(sv))}${card}`);
+    }
+    // leaderboard (value = best shot, or the series total; TB = played a tie-break)
     const lb = Array.isArray(s.leaderboard) ? s.leaderboard.slice(0, 6) : [];
-    const lk = lb.map((r) => r.name + r.best).join('|');
+    const lk = lb.map((r) => r.name + r.best + (r.tb || '')).join('|') + sl;
     if (p.stLb !== lk) {
       p.stLb = lk;
-      this.stLb.innerHTML = lb.map((r, i) => `<div class="wk-srow${r.isLocal ? ' me' : ''}"><span class="ps">${i + 1}</span><span class="nm">${escapeHtml(String(r.name || '?').toUpperCase())}</span><span class="gp">${escapeHtml(fmt(r.best))}</span></div>`).join('');
+      this.stLb.innerHTML = `<div class="wk-srow" style="opacity:.7;font-size:.8em"><span class="ps"></span><span class="nm"></span><span class="gp">${escapeHtml(sl)}</span></div>` + lb.map((r, i) => `<div class="wk-srow${r.isLocal ? ' me' : ''}"><span class="ps">${i + 1}</span><span class="nm">${escapeHtml(String(r.name || '?').toUpperCase())}${r.tb ? ' <b style="color:#ff2d92;font-size:.8em">TB</b>' : ''}</span><span class="gp">${escapeHtml(fmt(r.best))}</span></div>`).join('');
     }
     p.stLast = s.lastScore;
     // aim meter
