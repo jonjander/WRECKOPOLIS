@@ -576,8 +576,10 @@ export class Car {
       // touch looser for fun (was: front load ×0.85 / grip ×0.9 and rear grip ×0.72 = heavy understeer, then snap)
       if (nitroOn) { if (wh.front) latMul *= 1.06; else latMul *= 0.93; }
       if (hand && rear) latMul *= DZ ? DZ.handRearLat : 0.85;
+      // derby (FIX-DERBY2): planted — a bit more side grip, most of all on the rear axle (no tail-happy slides off the handbrake)
+      if (DZ) latMul *= wh.front ? DZ.frontLat : DZ.rearLat;
       // power oversteer: throttle + steering at speed loosens a driven rear axle (big controllable powerslides; halved on nitro)
-      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
+      if (rear && wh.driven && T.drive !== 'FWD') latMul *= 1 - T.powerSlide * (DZ ? DZ.powerSlideMul : 1) * (nitroOn ? 0.5 : 1) * driveIn * Math.abs(steerIn) * clamp((speedAbs - 6) / 14, 0, 1) * clamp(1 - Math.abs(beta) / 0.5, 0, 1);
       // lift-off oversteer on FWD: off throttle while turning lightens the rear
       if (rear && T.drive === 'FWD') latMul *= 1 - 0.15 * (1 - driveIn) * Math.abs(steerIn) * clamp((speedAbs - 10) / 15, 0, 1);
       // ---- wheel spin (implicit in the grip regime, explicit when sliding) ----
@@ -615,6 +617,13 @@ export class Car {
         const minOm = (vLong - Math.max(wh.front ? 0.2 : 0.35, -vLong * REV_SLIP * (wh.front ? 0.5 : 1))) / R;
         if (om < minOm) om = minOm;
       }
+      // derby (FIX-DERBY2): traction control on the driven wheels (not with the handbrake): full-throttle turns spun the rear
+      // tyres past the peak, which killed their side grip — the car kept sliding for seconds after the wheel was straight
+      if (DZ && wh.driven && this.gear > 0 && !hand && vLong > -0.5) {
+        const vl = vLong > 0 ? vLong : 0;
+        const maxOm = (vl + Math.max(DZ.tcsMin, vl * DZ.tcsSlip)) / R;
+        if (om > maxOm) om = maxOm;
+      }
       // derby: steering at low speed keeps front driven wheels near peak slip (FWD/AWD launch turns used to plough straight on)
       if (DZ && wh.front && wh.driven && this.gear > 0 && Math.abs(steerIn) > 0.3 && speedAbs < 15 && vLong > -0.5) {
         const maxOm = (Math.max(0, vLong) + Math.max(0.35, Math.max(0, vLong) * DZ.launchSlip)) / R;
@@ -640,7 +649,9 @@ export class Car {
         if (Math.abs(fx) > maxFx) fx = Math.sign(fx) * maxFx;
       }
       // rolling resistance + soft-surface drag
-      let frr = (surf.roll + surf.drag * Math.min(1, Math.abs(vLong) / 12)) * Fz;
+      const sRoll = DZ && DZ.surfaceRoll[wh.surface] !== undefined ? DZ.surfaceRoll[wh.surface] : surf.roll;
+      const sDrag = DZ && DZ.surfaceDrag[wh.surface] !== undefined ? DZ.surfaceDrag[wh.surface] : surf.drag;
+      let frr = (sRoll + sDrag * Math.min(1, Math.abs(vLong) / 12)) * Fz;
       const frrMax = Math.abs(vLong) * mw / dt;
       if (frr > frrMax) frr = frrMax;
       fx -= Math.sign(vLong) * frr;
@@ -681,7 +692,7 @@ export class Car {
 
     // ---------------- aero / nitro / downforce ----------------
     const vv = vel.length();
-    const dragK = T.dragK * (nitroOn ? 1 / (T.nitroTop * T.nitroTop) : 1) * (this.wrecked ? 1.5 : 1);
+    const dragK = T.dragK * (nitroOn ? 1 / (T.nitroTop * T.nitroTop) : 1) * (this.wrecked ? 1.5 : 1) * (DZ ? DZ.dragMul : 1);
     imp.addScaledVector(vel, -dragK * vv * dt);
     if (nContact > 0) imp.addScaledVector(up, -T.downforce * speed * speed * dt);
     if (nitroOn) {
@@ -705,8 +716,14 @@ export class Car {
       // back in full as a slide develops
       const dBase = DZ ? 0.5 * DZ.yawDampMul : 0.5;
       let damp = T.yawDamp * (hand ? 0.35 : 1) * clamp(speedAbs / 8, 0, 1) * (dBase + (1 - dBase) * clamp(ba / 0.18, 0, 1));
-      if (!hand && ba > 0.3 && yawRate * beta > 0) damp += (ba - 0.3) * 14;
+      const spinB0 = DZ ? DZ.spinB0 : 0.3;
+      if (!hand && ba > spinB0 && yawRate * beta > 0) damp += (ba - spinB0) * 14;
       tq.addScaledVector(up, -I.y * damp * yawRate * dt);
+      // derby (FIX-DERBY2): slide catch — off the handbrake a slide past slideB0 is yawed back toward the direction of travel
+      // (the tyres bite again instead of the car skating on), stronger the deeper it gets
+      if (DZ && !hand && speedAbs > 3 && this.gear > 0 && ba > DZ.slideB0) {
+        tq.addScaledVector(up, -I.y * DZ.slideCatch * Math.sign(beta) * (ba - DZ.slideB0) * clamp(speedAbs / 10, 0, 1) * dt);
+      }
       // rotation assist: steering at speed adds a yaw torque so the car rotates into slides (FlatOut-style)
       // (derby: stronger and from walking pace — most derby turning happens at 20-50 km/h)
       const rv0 = DZ ? DZ.rotAssistV0 : 5, rv1 = DZ ? DZ.rotAssistV1 : 20;
@@ -883,6 +900,7 @@ export class Car {
         if (this._limiterT <= 0) {
           te = T.peakTorque * torqueCurve(rpm / T.redline) * driveIn;
           te *= (0.4 + 0.6 * this.engineHealth) * (this.nitroActive ? 1.2 : 1);
+          if (this.ctx.derby && gear > 0) te *= DERBY.torqueMul; // (FIX-DERBY2: punchier in the arena)
           if (gear < 0 && speedAbs > REV_VMAX * 0.8) te *= clamp((REV_VMAX - speedAbs) / (REV_VMAX * 0.2), 0, 1); // reverse speed cap
         }
       }
