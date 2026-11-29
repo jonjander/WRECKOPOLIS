@@ -478,10 +478,14 @@ export function createSkiJump(mode) {
         // jitter cancels out; the raw angular velocity is mostly joint-solver noise)
         try {
           const h = rag.head.translation(), pv = rag.pelvis.translation(), Ld = mode.L.dir;
-          const a = Math.atan2((h.x - pv.x) * Ld.x + (h.z - pv.z) * Ld.z, h.y - pv.y);
-          if (!st.upInit) { st.pitch0 = a; st.pitch = a; st.upInit = true; }
-          else { let da = a - st.pitchPrev; if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI; st.pitch += da; }
-          st.pitchPrev = a; st.rot = Math.abs(st.pitch - st.pitch0);
+          const sx = h.x - pv.x, sy = h.y - pv.y, sz = h.z - pv.z, sd = sx * Ld.x + sz * Ld.z;
+          // (skip samples where the spine points sideways: its angle in the flight plane is meaningless there)
+          if (Math.hypot(sd, sy) > 0.45 * Math.hypot(sx, sy, sz)) {
+            const a = Math.atan2(sd, sy);
+            if (!st.upInit) { st.pitch0 = a; st.pitch = a; st.upInit = true; }
+            else { let da = a - st.pitchPrev; if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI; st.pitch += da; }
+            st.pitchPrev = a; st.rot = Math.abs(st.pitch - st.pitch0);
+          }
         } catch {}
         // V-STYLE: hold GAS in the air (autoplay: most of the flight) -> steadier body + a little lift on the flight carrier
         const v = mode.autoplay ? st.flyT > 0.35 && st.flyT < 2.6 : heldAction(mode, 'throttle');
@@ -521,6 +525,9 @@ export function createSkiJump(mode) {
       else if (L.vn < 9) ded -= 0.5;
       if (d > HS) ded += 2;
       if (d < K - 45) ded += 1.5;
+      // FIX-STUNTFLOW's mid-air hops (mode._nudgeCount, absent on older StuntModes) buy distance; the judges hate them
+      const hops = Number(mode._nudgeCount) || 0;
+      if (hops > 0) { ded += hops * 1.5; note = note || 'Air-hopping on a ski jump? The judges frown.'; }
       const judges = [];
       for (let i = 0; i < 5; i++) judges.push(clamp(Math.round((19.5 - ded + (Math.random() - 0.5) * 1.6) * 2) / 2, 0, 20));
       const sorted = judges.slice().sort((a, b) => a - b);

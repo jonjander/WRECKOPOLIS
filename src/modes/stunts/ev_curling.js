@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../../physics/physics.js';
 import { makeRng } from '../../core/rng.js';
-import { canvasTexture, mergeColored, mat } from './art.js';
+import { canvasTexture, drawSignText, mergeColored, mat } from './art.js';
 import { baseEvent, clamp, scaleHorizontal, addVelocity, heldAction, steerInput, venueCam } from './ev_common.js';
 
 export const CURLING = {
@@ -73,12 +73,12 @@ export function createCurling(mode) {
     grd.addColorStop(0, '#9fd2ff'); grd.addColorStop(0.18, '#cfeaff'); grd.addColorStop(0.5, '#e4f4ff'); grd.addColorStop(0.82, '#cfeaff'); grd.addColorStop(1, '#9fd2ff');
     g.fillStyle = grd; g.fillRect(0, 0, w, h);
     // pebble + skate scratches
-    for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(255,255,255,${0.25 + Math.random() * 0.4})`; g.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5); }
-    g.strokeStyle = 'rgba(150,190,230,0.35)'; g.lineWidth = 1;
-    for (let i = 0; i < 26; i++) { g.beginPath(); const x = Math.random() * w, y = Math.random() * h; g.moveTo(x, y); g.lineTo(x + (Math.random() - 0.5) * 60, y + 30 + Math.random() * 70); g.stroke(); }
+    for (let i = 0; i < 1400; i++) { g.fillStyle = `rgba(255,255,255,${0.35 + Math.random() * 0.5})`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); }
+    g.lineWidth = 1.5;
+    for (let i = 0; i < 40; i++) { g.strokeStyle = i % 3 ? 'rgba(120,170,225,0.45)' : 'rgba(255,255,255,0.8)'; g.beginPath(); const x = Math.random() * w, y = Math.random() * h; g.moveTo(x, y); g.quadraticCurveTo(x + (Math.random() - 0.5) * 50, y + 40, x + (Math.random() - 0.5) * 70, y + 50 + Math.random() * 80); g.stroke(); }
   }, { repeat: [1, Math.round(len / 28)], disposer: D });
   // (polygonOffset: the stadium's field stripes/decals use -2/-3 and would win at grazing angles otherwise)
-  const iceMat = D.add(new THREE.MeshStandardMaterial({ map: iceTex, roughness: 0.18, metalness: 0.0, color: 0xeaf6ff, envMapIntensity: 0.9, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+  const iceMat = D.add(new THREE.MeshStandardMaterial({ map: iceTex, roughness: 0.1, metalness: 0.08, color: 0xdcefff, envMapIntensity: 1.0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
   const ice = new THREE.Mesh(D.add(new THREE.BoxGeometry(C.ICE_HW * 2, 0.12, len)), iceMat);
   ice.receiveShadow = true;
   B.place(ice, midS, 0, 0.06);
@@ -107,6 +107,17 @@ export function createCurling(mode) {
   const lines = new THREE.Mesh(mergeColored(lineParts), D.add(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 })));
   D.add(lines.geometry); for (const p of lineParts) p.geometry.dispose();
   B.place(lines, midS, 0, 0.128);
+  // centre-ice logo (painted under the ice, like a rink) so the long slide has something to read
+  const logoTex = canvasTexture(1024, 512, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(31,107,255,0.85)'; g.beginPath(); g.ellipse(w / 2, h / 2, w * 0.48, h * 0.44, 0, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 14; g.stroke();
+    drawSignText(g, 'BROOM BROOM', w / 2, h * 0.42, 128, { fill: '#ffd21a', stroke: '#16163a', shadow: '#ff2d92' });
+    drawSignText(g, 'WRECKOPOLIS CURLING CLUB', w / 2, h * 0.72, 54, { fill: '#ffffff', stroke: '#16163a', shadow: null, italic: false });
+  }, { disposer: D });
+  const logoGeo = D.add(new THREE.PlaneGeometry(22, 11)); logoGeo.rotateX(-Math.PI / 2); logoGeo.rotateY(Math.PI);
+  const logo = new THREE.Mesh(logoGeo, D.add(new THREE.MeshStandardMaterial({ map: logoTex, transparent: true, opacity: 0.9, roughness: 0.15, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 })));
+  B.place(logo, 88, 0, 0.125);
   // ---------------------------------------------------------------- side boards + back board (bouncy, keep you on the sheet)
   const boardParts = [];
   const BS0 = C.ICE_S0 + 24, blen = C.ICE_S1 - BS0;
@@ -203,7 +214,6 @@ export function createCurling(mode) {
       const r = Math.hypot(f.s - C.HOUSE_S, f.lat);
       if (r < st.minR) st.minR = r;
       st.onIce = onIce(R.pos);
-      if (Math.floor(st.slideT * 2) !== Math.floor((st.slideT - dt) * 2)) console.log(`[stunt] curling: slide t=${st.slideT.toFixed(1)} s=${f.s.toFixed(1)} lat=${f.lat.toFixed(1)} y=${R.pos.y.toFixed(2)} v=${sp.toFixed(1)} ice=${st.onIce} sweep=${st.sweeping}`);
       if (!st.onIce || sp < 0.05) { st.sweeping = false; sweepers.visible = false; return; }
       // sweeping: the local player holds GAS; autoplay sweeps while its no-sweep stopping point is short of its target
       let sweep = heldAction(mode, 'throttle');
