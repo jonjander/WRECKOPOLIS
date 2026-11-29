@@ -43,6 +43,8 @@ const _sv = new THREE.Vector3();
 const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1);
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0);
 const _v = new THREE.Vector3(), _e = new THREE.Euler();
+// debris spawn args of _break (DebrisSystem.spawnBox reads them synchronously and never keeps them)
+const _spawn = { size: null, color: new THREE.Color(), position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), velocity: new THREE.Vector3(), angularVelocity: new THREE.Vector3(), mass: 1, lifetime: 9, material: 'wood' };
 const UP = new THREE.Vector3(0, 1, 0);
 
 // ------------------------------------------------------------------------------------------------ geometry builders
@@ -207,6 +209,10 @@ const BREAK_BUDGET = 7; // FIX-HITCH: prop breaks per physics step (explosive = 
 // FIX-HITCH2: ...and per rendered frame. A slow frame is followed by 2-5 catch-up steps in ONE frame, so a per-step budget
 // alone let a chain break 3-5x as much in exactly the frames that were already late (spiral). Steps of one frame share it.
 const BREAK_BUDGET_FRAME = 7;
+// FIX-PERF3 neighbour wake watch (see PropSystem._watchAround)
+const WATCH_R = 4.5;  // m around a prop that wakes
+const WATCH_S = 1.5;  // s a neighbour stays on the watch list
+const WATCH_MAX = 320; // cap (an explosion wakes dozens of props at once; the round-robin scan still covers the rest)
 
 // FIX-HANDLING: props up to this mass are "light" — they get Rapier dominance group -1, so in a car contact the car acts as
 // an infinitely heavy body: the prop is flung away at the car's speed while the car's velocity, line and heading are
@@ -240,6 +246,8 @@ export class PropSystem {
     this._outBreaks = [];        // prop indices broken locally this step (net)
     this._smackQ = [];           // [prop, car, ...] light props found by a car's swept-body query this step (carHit)
     this._parked = [];           // disabled bodies of broken props (removed in dispose)
+    this._grid = null;           // resting props in 4 m cells (neighbour wake watch, see _watchAround)
+    this._watch = [];            // props watched for a wake every frame
   }
 
   // -------------------------------------------------------------- placement footprints (XZ OBB / circle + Y range)
@@ -488,6 +496,8 @@ export class PropSystem {
       console.log(`[props] placement: ${this.props.length} props (added ${S.added}, rejected overlapping ${S.rejected}), static overlaps nudged ${S.staticNudged} dropped ${S.staticDropped}; post-check overlaps: prop-prop ${r.pp} (worst ${r.worstPP.toFixed(3)} m) prop-static ${r.ps} (worst ${r.worstPS.toFixed(3)} m); ${st ? st.list.length : 0} static boxes; ${(performance.now() - t0).toFixed(0)} ms`);
     }
     this.hash.clear();
+    this._grid = new Map();
+    for (const p of this.props) this._gridPut(p, p.x, p.z);
     const { physics } = this.ctx;
     // group by kind
     for (const p of this.props) {
@@ -518,6 +528,7 @@ export class PropSystem {
     // bodies
     for (const p of this.props) this._createBody(p);
     this._offs.push(physics.onContactForce((evt) => this._onContact(evt)));
+    this._offs.push(physics.onCollision((evt) => this._onCollide(evt)));
     this._offs.push(bus.on('explosion', (e) => this._onExplosion(e)));
     if (this.ctx.debris) this.ctx.debris.autoBlast = false;
     // post-physics hook (DebrisSystem runs after mode.postPhysics every fixed step): separation speed clamp
@@ -708,7 +719,7 @@ export class PropSystem {
     const body = physics.world.createRigidBody(bd);
     cd.setMass(t.mass).setFriction(t.mat === 'rubber' ? 0.9 : 0.6).setRestitution(t.bouncy ? 0.8 : 0.15)
       .setCollisionGroups(DEFAULT_GROUPS.prop)
-      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS)
+      .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS | RAPIER.ActiveEvents.COLLISION_EVENTS) // FIX-PERF3: collision start = wake (see _onCollide)
       .setContactForceEventThreshold(Math.max(200, Math.min(isFinite(t.brk) ? t.brk : 1e9, t.mass * 3) * 60 * 0.5));
     // collider offset: body origin is at collider center
     const c = physics.world.createCollider(cd, body);
@@ -716,6 +727,16 @@ export class PropSystem {
     body.sleep();
     p.body = body; p.collider = c; p.sys = this;
     this.colliderToProp.set(c.handle, p);
+  }
+
+  /** FIX-PERF3: a resting prop that something (another prop, debris, a ragdoll) starts touching is picked up the same
+   *  step instead of by the round-robin scan up to ~14 frames later (its body moved while its instance did not). */
+  _onCollide(evt) {
+    if (!evt.started) return;
+    const u1 = evt.u1, u2 = evt.u2;
+    if (u1 && u1.kind === 'prop') { const p = u1.ref; if (p && !p.awake && !p.broken && p.body) this._activate(p); }
+    if (u2 && u2.kind === 'prop') { const p = u2.ref; if (p && !p.awake && !p.broken && p.body) this._activate(p); }
+    this.runStats.collide = (this.runStats.collide || 0) + 1;
   }
 
   _onContact(evt) {
@@ -810,6 +831,37 @@ export class PropSystem {
     if (p.awake || p.broken) return;
     p.awake = true; p.moved = true;
     this.active.push(p);
+    this._watchAround(p);
+  }
+
+  // ---------------------------------------------------------- FIX-PERF3: neighbour wake watch
+  // A prop woken by ANOTHER prop (a kicked cone flying into the next row), by debris or a ragdoll is only found by the
+  // round-robin isSleeping() scan in update() (96 props per frame = a full pass every ~14 frames): its body was already
+  // moving while its instance still showed the old pose, then it jumped (gauntlet, --wakeCheck: ~180 such frames per
+  // 45 s). Now every prop that wakes puts its resting neighbours (WATCH_R) on a short watch list that is checked every
+  // frame, so chains (row after row of cones, a fence line, a stack of pallets) are picked up the frame they move.
+  _gridKey(x, z) { return Math.floor(x / 4) * 73856093 ^ Math.floor(z / 4) * 19349663; }
+  _gridPut(p, x, z) {
+    const k = this._gridKey(x, z);
+    if (p._gk === k) return;
+    if (p._gk !== undefined) { const c = this._grid.get(p._gk); const i = c ? c.indexOf(p) : -1; if (i >= 0) { c[i] = c[c.length - 1]; c.pop(); } }
+    let c = this._grid.get(k); if (!c) { c = []; this._grid.set(k, c); }
+    c.push(p); p._gk = k; p._gx = x; p._gz = z;
+  }
+  _watchAround(p) {
+    const G = this._grid, W = this._watch;
+    if (!G || p._gx === undefined || W.length >= WATCH_MAX) return;
+    const x0 = Math.floor((p._gx - WATCH_R) / 4), x1 = Math.floor((p._gx + WATCH_R) / 4), z0 = Math.floor((p._gz - WATCH_R) / 4), z1 = Math.floor((p._gz + WATCH_R) / 4);
+    const until = this.time + WATCH_S;
+    for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+      const c = G.get(gx * 73856093 ^ gz * 19349663); if (!c) continue;
+      for (let i = 0; i < c.length; i++) {
+        const q = c[i];
+        if (q === p || q.awake || q.broken || !q.body) continue;
+        q.watchT = until;
+        if (!q.watching) { q.watching = true; W.push(q); if (W.length >= WATCH_MAX) return; }
+      }
+    }
   }
 
   _onExplosion(e) {
@@ -875,27 +927,27 @@ export class PropSystem {
     e.mesh.instanceMatrix.needsUpdate = true;
     const ai = this.active.indexOf(p); if (ai >= 0) this.active.splice(ai, 1);
     if (p.type.explosive && !job.blast) job.blast = { c: new THREE.Vector3(t.x, t.y - p.cy - 0.3, t.z), F: 15 };
-    // debris
+    // debris (FIX-PERF3: scratch objects, spawnBox copies the values: was 5 allocations + a spread per piece)
     if (debris && p.type.pieces) {
       let budget = this.maxPieces;
+      const S = _spawn;
       for (const pc of p.type.pieces) {
         const n = Math.min(pc.n, budget); budget -= n;
         for (let i = 0; i < n; i++) {
           _v.set((Math.random() - 0.5) * 0.8, Math.random() * p.cy * 1.6, (Math.random() - 0.5) * 0.8).applyQuaternion(_q);
-          const ppos = new THREE.Vector3(t.x + _v.x, t.y - p.cy + 0.15 + Math.abs(_v.y), t.z + _v.z);
+          const ppos = S.position.set(t.x + _v.x, t.y - p.cy + 0.15 + Math.abs(_v.y), t.z + _v.z);
           let bvx = vx, bvy = vy, bvz = vz;
           if (job.blast) {
             const dx = ppos.x - job.blast.c.x, dz = ppos.z - job.blast.c.z, dl = Math.hypot(dx, dz) || 1;
             bvx += dx / dl * job.blast.F; bvz += dz / dl * job.blast.F; bvy += job.blast.F * 0.9;
           }
-          const sp = 3.5;
-          debris.spawnBox({
-            size: pc.s, color: new THREE.Color().setRGB(...pc.c[i % pc.c.length]),
-            position: ppos, quaternion: new THREE.Quaternion().setFromEuler(_e.set(Math.random() * 6, Math.random() * 6, Math.random() * 6)),
-            velocity: new THREE.Vector3(bvx + (Math.random() - 0.5) * sp, bvy + Math.random() * sp * 1.2, bvz + (Math.random() - 0.5) * sp),
-            angularVelocity: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14),
-            mass: pc.m || Math.max(0.3, p.type.mass / 12), lifetime: 8 + Math.random() * 4, material: pc.mat || p.type.mat,
-          });
+          const sp = 3.5, c = pc.c[i % pc.c.length];
+          S.size = pc.s; S.color.setRGB(c[0], c[1], c[2]);
+          S.quaternion.setFromEuler(_e.set(Math.random() * 6, Math.random() * 6, Math.random() * 6));
+          S.velocity.set(bvx + (Math.random() - 0.5) * sp, bvy + Math.random() * sp * 1.2, bvz + (Math.random() - 0.5) * sp);
+          S.angularVelocity.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+          S.mass = pc.m || Math.max(0.3, p.type.mass / 12); S.lifetime = 8 + Math.random() * 4; S.material = pc.mat || p.type.mat;
+          debris.spawnBox(S);
         }
         if (budget <= 0) break;
       }
@@ -954,10 +1006,21 @@ export class PropSystem {
   update(dt, camera) {
     this._frameUsed = 0; this._stepsNoUpd = 0; // FIX-HITCH2: new frame -> fresh break budget
     try {
-      // round-robin scan for props woken by other props (prop-prop chains)
+      // FIX-PERF3: neighbours of props that just woke (see _watchAround): checked every frame for WATCH_S seconds
+      const W = this._watch;
+      for (let i = W.length - 1; i >= 0; i--) {
+        const q = W[i];
+        const drop = q.awake || q.broken || !q.body || this.time > q.watchT;
+        if (!drop && q.body.isSleeping()) continue;
+        q.watching = false; W[i] = W[W.length - 1]; W.pop();
+        if (!drop) this._activate(q);
+      }
+      // round-robin scan for props woken by other props (prop-prop chains). FIX-PERF3: a safety net now (props are picked
+      // up by their collision-start event, see _onCollide, or watched as neighbours of a prop that woke), so 48 instead of
+      // 96 isSleeping() calls per frame
       const n = this.props.length;
       if (n) {
-        const k = Math.min(n, 96);
+        const k = Math.min(n, 48);
         for (let i = 0; i < k; i++) {
           this.scan = (this.scan + 1) % n;
           const p = this.props[this.scan];
@@ -980,7 +1043,7 @@ export class PropSystem {
         const e = this.byType.get(p.kind);
         e.mesh.setMatrixAt(p.index, _m);
         e.dirty = true;
-        if (body.isSleeping()) { p.awake = false; p.popped = false; this.active.splice(i, 1); }
+        if (body.isSleeping()) { p.awake = false; p.popped = false; this.active.splice(i, 1); if (this._grid) this._gridPut(p, t.x, t.z); }
       }
       for (const e of this.byType.values()) if (e.dirty) { e.mesh.instanceMatrix.needsUpdate = true; e.dirty = false; }
     } catch (err) { console.error('[props] update failed', err); }
@@ -1008,7 +1071,7 @@ export class PropSystem {
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs = [];
     try { const ps = this.ctx.debris?.postStep; const i = ps ? ps.indexOf(this._post) : -1; if (i >= 0) ps.splice(i, 1); } catch {}
-    this._ghosts.length = 0; this._carTrack.clear(); this._outBreaks.length = 0; this._smackQ.length = 0;
+    this._ghosts.length = 0; this._carTrack.clear(); this._outBreaks.length = 0; this._smackQ.length = 0; this._watch.length = 0; this._grid = null;
     const physics = this.ctx.physics;
     for (const p of this.props) if (p.body) { physics.removeBody(p.body); p.body = null; }
     for (const b of this._parked) physics.removeBody(b);

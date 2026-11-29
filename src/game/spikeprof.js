@@ -53,6 +53,11 @@ function regSlot(name) {
   return i;
 }
 function regAdd(i, ms) { REG.vals[i] += ms; REG.counts[i]++; }
+// FIX-PERF3 --allocProf: JS heap growth per label (inclusive, summed over the run; needs --enable-precise-memory-info)
+const ALLOC = (() => { try { return !!args().allocProf; } catch { return false; } })();
+REG.alloc = new Float64Array(MAX_SLOTS);
+const heapNow = () => performance.memory.usedJSHeapSize;
+function allocAdd(i, h0) { const d = heapNow() - h0; if (d > 0) REG.alloc[i] += d; }
 
 /** Map bundle line numbers (dist/game.js "// src/x/y.js" markers) to source modules for handler attribution. */
 let MODMAP = null;
@@ -86,7 +91,8 @@ function installBusProfiling() {
   bus.on = function (type, fn) {
     const mod = callerModule();
     const i = regSlot(`h:${type}@${mod}`);
-    const w = function (p) { const t0 = now(); try { return fn(p); } finally { regAdd(i, now() - t0); } };
+    const w = ALLOC ? function (p) { const t0 = now(), h0 = heapNow(); try { return fn(p); } finally { regAdd(i, now() - t0); allocAdd(i, h0); } }
+      : function (p) { const t0 = now(); try { return fn(p); } finally { regAdd(i, now() - t0); } };
     return on.call(this, type, w);
   };
   // per-event inclusive time: ev:<event>
@@ -95,10 +101,26 @@ function installBusProfiling() {
     let i = labels.get(type);
     if (i === undefined) { i = regSlot('ev:' + type); labels.set(type, i); }
     const t0 = now();
-    try { return emit.call(this, type, payload); } finally { regAdd(i, now() - t0); }
+    const h0 = ALLOC ? heapNow() : 0;
+    try { return emit.call(this, type, payload); } finally { regAdd(i, now() - t0); if (ALLOC) allocAdd(i, h0); }
   };
 }
 try { if (args().spikeProf) installBusProfiling(); } catch { /* env not ready */ }
+
+// FIX-PERF3 --progCheck: three.js re-runs getProgram() (getParameters + program cache key string) for a material whose
+// version changed or when the lights state changed; Material.customProgramCacheKey() is called exactly then. Count it.
+const PROGCHK = { on: false, calls: new Map(), frames: 0, total: 0 };
+try {
+  if (args().progCheck) {
+    PROGCHK.on = true;
+    const orig = THREE.Material.prototype.customProgramCacheKey;
+    THREE.Material.prototype.customProgramCacheKey = function () {
+      const k = `${this.type}${this.name ? '(' + this.name + ')' : ''}#${this.id}`;
+      PROGCHK.calls.set(k, (PROGCHK.calls.get(k) || 0) + 1); PROGCHK.total++;
+      return orig.call(this);
+    };
+  }
+} catch { /* env not ready */ }
 
 export class SpikeProfiler {
   constructor(game) {
@@ -124,11 +146,16 @@ export class SpikeProfiler {
     this._wrapLoop();
     bus.on('game:event-loaded', ({ mode }) => {
       this.loadedAt = this.t; this.mode = mode;
-      this.mot = null;
+      this.mot = null; this.wake = null;
       if (this.propEv) { for (const k in this.propEv) this.propEv[k] = 0; this._firstSeen.clear(); this._firstLog.length = 0; this._firstNow = null; this._firstPend = null; }
-      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; if (this.simProp) this.simProp.length = 0; if (this.simNoProp) this.simNoProp.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0); this.recMs = 0; this.allocB = 0; this.gcN = 0; this.gcFreed = 0; this.gcWorst = 0;
+      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; if (this.simProp) this.simProp.length = 0; if (this.simNoProp) this.simNoProp.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0); REG.alloc.fill(0); PROGCHK.calls.clear(); PROGCHK.frames = 0; PROGCHK.total = 0; this.recMs = 0; this.allocB = 0; this.gcN = 0; this.gcFreed = 0; this.gcWorst = 0;
       this.newProgFrames = 0; this.cal.length = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
+      if (args().forceSinglePass) { // A/B experiment: transparent DoubleSide materials re-run getProgram twice per object per frame
+        let n = 0; const seen = new Set();
+        this.game.renderer.scene?.traverse((o) => { const m = o.material; if (m && !Array.isArray(m) && m.transparent && m.side === THREE.DoubleSide && !seen.has(m)) { seen.add(m); m.forceSinglePass = true; n++; } });
+        console.log(`[prof] forceSinglePass on ${n} transparent DoubleSide materials`);
+      }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
       if (args().audioBench) setTimeout(() => this.audioBench(), 3000);
       if (args().sleepStats) {
@@ -212,8 +239,8 @@ export class SpikeProfiler {
     if (typeof orig !== 'function' || orig.__prof) return;
     const self = this, i = this.slot(label);
     const w = function (a, b, c, d, e) {
-      const t0 = now();
-      try { return orig.call(this, a, b, c, d, e); } finally { self.addI(i, now() - t0); }
+      const t0 = now(), h0 = ALLOC ? heapNow() : 0;
+      try { return orig.call(this, a, b, c, d, e); } finally { self.addI(i, now() - t0); if (ALLOC) allocAdd(i, h0); }
     };
     w.__prof = true;
     obj[key] = w;
@@ -451,7 +478,7 @@ export class SpikeProfiler {
       if (newProgs) this.newProgFrames++;
       // FIX-PERF3: JS heap: allocation (sum of per-frame growth) and GC drops (performance.memory; run electron with
       // --enable-precise-memory-info for exact numbers)
-      this.recMs = (this.recMs || 0) + this.gap;
+      this.recMs = (this.recMs || 0) + this.gap; if (PROGCHK.on) PROGCHK.frames++;
       if (dHeap > 0) this.allocB = (this.allocB || 0) + dHeap;
       else if (dHeap < -262144) { this.gcN = (this.gcN || 0) + 1; this.gcFreed = (this.gcFreed || 0) - dHeap; this.gcWorst = Math.max(this.gcWorst || 0, work); }
       // Rapier cost per step vs live debris pieces (robust A/B metric under machine noise)
@@ -470,6 +497,16 @@ export class SpikeProfiler {
       this._firstNow = null;
     }
     if (this._propEvFrame) { if (recording) this.propEv.frames++; this._propEvFrame = 0; }
+    // FIX-PERF3 --wakeCheck: props whose body is awake (moving) but that the PropSystem has not picked up yet, i.e. whose
+    // instance still shows the old pose (woken by another prop / debris / a ragdoll). Costs a WASM call per prop per frame.
+    if (recording && args().wakeCheck) {
+      try {
+        const ps = this.game.mode?.track?.props; let n = 0;
+        if (ps) for (const p of ps.props) if (!p.awake && !p.broken && p.body && !p.body.isSleeping()) n++;
+        const W = this.wake || (this.wake = { frames: 0, lagFrames: 0, propFrames: 0, max: 0 });
+        W.frames++; if (n) { W.lagFrames++; W.propFrames += n; if (n > W.max) W.max = n; }
+      } catch {}
+    }
     const outside = this.gap - this.prevWork; // time between ticks not spent in our own previous tick
     const isSpike = work > this.thr || (this.gap > this.thr && outside > this.thr * 0.6) || (newProgs && work > 8);
     if (isSpike && this.loadedAt !== null) {
@@ -520,6 +557,20 @@ export class SpikeProfiler {
     try { const d = this.game.ctx?.debris; if (d?.stats) console.log(`[prof] debris live=${d.live.length} rubble=${d.rubble?.length} stats=${JSON.stringify(d.stats)}`); } catch {}
     const rb = this.rapBins;
     console.log('[prof] rapier ms/step by live debris: ' + RAP_EDGES.map((e, b) => `${e}${b === RAP_EDGES.length - 1 ? '+' : '-' + (RAP_EDGES[b + 1] - 1)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
+    if (ALLOC && this.recMs) {
+      const L = []; for (let i = 0; i < this.names.length; i++) if (REG.alloc[i] > 0) L.push([this.names[i], REG.alloc[i]]);
+      L.sort((x, y) => y[1] - x[1]);
+      console.log('[prof] alloc MB/s by label (inclusive, whole run): ' + L.slice(0, 40).map(([n, v]) => `${n}=${(v / 1048576 / (this.recMs / 1000)).toFixed(2)}`).join(' '));
+    }
+    if (PROGCHK.on) {
+      // which objects share the most re-evaluated materials (instanced + non-instanced, skinned, vertex colours...)
+      const top = [...PROGCHK.calls].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => +k.split('#')[1]);
+      const who = new Map(top.map((id) => [id, []]));
+      const desc = (o) => `${o.name || o.type}${o.isInstancedMesh ? '[inst' + (o.instanceColor ? '+col' : '') + ']' : ''}${o.isSkinnedMesh ? '[skin]' : ''}${o.geometry?.attributes?.color ? '[vcol]' : ''}${o.castShadow ? '' : '[noshadow]'}${o.parent?.name ? '<' + o.parent.name : ''}`;
+      try { this.game.renderer.scene?.traverse((o) => { const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : []; for (const m of ms) { const L = who.get(m.id); if (L && L.length < 60) L.push(desc(o)); } }); } catch {}
+      for (const [id, L] of who) { const uniq = [...new Set(L)]; console.log(`[prof] material #${id} used by ${L.length}${L.length >= 60 ? '+' : ''} objects: ${uniq.slice(0, 30).join(', ')}`); }
+    }
+    if (PROGCHK.on) console.log(`[prof] getProgram re-evaluations: ${(PROGCHK.total / Math.max(1, PROGCHK.frames)).toFixed(1)} per frame (${PROGCHK.calls.size} materials): ` + [...PROGCHK.calls].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${k}=${v}`).join(' '));
     if (this.recMs) console.log(`[prof] heap: alloc ~${((this.allocB || 0) / 1048576 / (this.recMs / 1000)).toFixed(2)} MB/s, GC drops ${this.gcN || 0} (freed ${((this.gcFreed || 0) / 1048576).toFixed(1)} MB, worst work in a GC frame ${(this.gcWorst || 0).toFixed(1)} ms)`);
     const tops = [];
     for (let i = 0; i < this.names.length; i++) if (this.spikeTot[i] > 1) tops.push([this.names[i], this.spikeTot[i]]);
@@ -540,9 +591,11 @@ export class SpikeProfiler {
     // FIX-PERF3: prop events + first-use frames
     if (this.propEv) {
       const P = this.propEv;
-      console.log(`[prof] props: hit=${P.hit} (by car ${P.hitCar}) broken=${P.broken} (by car ${P.brokenCar}) framesWithPropEvents=${P.frames}`);
+      console.log(`[prof] props: hit=${P.hit} (by car ${P.hitCar}) broken=${P.broken} (by car ${P.brokenCar}) framesWithPropEvents=${P.frames} collisionStartEvents=${this.game.mode?.track?.props?.runStats?.collide ?? "-"}`);
       const sp = this.simProp || [], sn = this.simNoProp || [], avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
       console.log(`[prof] SIM prop-event frames (${sp.length}) avg=${avg(sp).toFixed(2)} p50=${pct(sp, 0.5).toFixed(1)} p95=${pct(sp, 0.95).toFixed(1)} max=${pct(sp, 1).toFixed(1)} | other frames (${sn.length}) avg=${avg(sn).toFixed(2)} p50=${pct(sn, 0.5).toFixed(1)} p95=${pct(sn, 0.95).toFixed(1)} max=${pct(sn, 1).toFixed(1)}`);
+      const W = this.wake;
+      if (W) console.log(`[prof] wake lag: ${W.lagFrames}/${W.frames} frames had moving props not yet synced (prop-frames ${W.propFrames}, max ${W.max} at once)`);
       const M = this.mot;
       if (M) console.log(`[prof] local car motion (steps > 12 m/s): ${M.steps}, moved < 0.9 v*dt: ${M.c90} (${M.nearProp} within 0.15 s of its prop hit), < 0.75: ${M.c75}, < 0.5: ${M.c50}, min ratio ${M.min.toFixed(2)} (near props ${M.nearMin.toFixed(2)})`);
       const F = this._firstLog;
