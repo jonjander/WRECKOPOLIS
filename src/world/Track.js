@@ -619,8 +619,14 @@ class Track {
       const hills = (tm.hills || 0) * (nz0 - 0.4) * 2;
       const far = (tm.baseY ?? 0) + hills;
       let y;
-      if (d < edge - 0.5) y = roadY - 0.35;
-      else {
+      if (d < edge - 0.5) {
+        y = roadY - 0.35;
+        // steep road (kickers): sink deeper so the planar 8 m terrain triangles never bulge through the asphalt
+        // between their vertices (same rule FIX-FOREST uses for forest tracks)
+        const S = this.path.samples, n = S.length, pa = S[(rc.i + n - 2) % n].position, pb = S[(rc.i + 2) % n].position;
+        const slope = Math.abs(pb.y - pa.y) / (Math.hypot(pb.x - pa.x, pb.z - pa.z) || 1);
+        if (slope > 0.04) y -= (slope - 0.04) * 5;
+      } else {
         const k2 = THREE.MathUtils.smoothstep(d, edge + 8, edge + 90);
         y = THREE.MathUtils.lerp(roadY + 0.08, far, k2);
         for (const sc of this.shortcuts) {
