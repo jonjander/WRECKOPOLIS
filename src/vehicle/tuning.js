@@ -1,4 +1,5 @@
 // Vehicle physics tuning (owned by VEHICLE). Keyed by car id from specs.js.
+import { args } from '../core/env.js';
 // Everything here is *physics*; specs.js holds the shared roster data (dims/stats/engine) read by other modules.
 //
 // Derived values (gear ratios, final drive, peak torque, aero drag, spring rates) are computed once per car by
@@ -87,17 +88,29 @@ export const SURFACES = {
 };
 
 /**
- * Derby-only physics (FIX-DERBY). Active while ctx.derby is truthy (DerbyMode sets it, clears it in dispose); races and
- * stunts never see these numbers. See docs/handoff/FIX-DERBY.md for the measurements behind them.
+ * Derby-only physics (FIX-DERBY, FIX-DERBY2). Active while ctx.derby is truthy (DerbyMode sets it, clears it in dispose);
+ * races and stunts never see these numbers. See docs/handoff/FIX-DERBY.md and FIX-DERBY2.md for the measurements.
+ * FIX-DERBY2 (owner: "too slippery, more speed"): grip on every arena surface, traction control, slide catch, punchier
+ * engine, no soft-surface drag. Test-only override: --derbyTune=key=val,surfaceGrip.dirt=val,...
  */
 export const DERBY = {
-  // ---- handling (the Scrapbowl floor is 'dirt'; tight arena = lots of low-speed turning, handbrake turns, reversing)
-  surfaceGrip: { dirt: 0.97 },   // surface grip override (dirt 0.75 elsewhere)
+  // ---- handling (arenas: Scrapbowl 'dirt', Parking Lot / Figure 8 'asphalt', Sky Platform 'metal'; lots of 20-60 km/h
+  // turning, handbrake turns, reversing)
+  surfaceGrip: { dirt: 1.1, asphalt: 1.1, metal: 1.1, gravel: 1.0, grass: 0.9, sand: 0.8 }, // surface grip override (race: dirt 0.75, asphalt 1.0, metal 0.9)
+  surfaceRoll: { dirt: 0.013, gravel: 0.015, grass: 0.018 },  // rolling resistance override (race dirt 0.025: arena floors roll like asphalt)
+  surfaceDrag: { dirt: 0, gravel: 0.01, grass: 0.015 },       // soft-surface drag override (race dirt 0.03)
   maxSteerMul: 1.15,             // standstill / parking-speed steering lock × this
-  rotAssistMul: 1.6,             // rotation assist gain × this ...
+  rotAssistMul: 1.4,             // rotation assist gain × this ... (FIX-DERBY 1.6: with the old grip it yawed the car into slides)
   rotAssistV0: 2, rotAssistV1: 9, // ... and it fades in from 2 m/s, full at 9 m/s (race: 5 -> 20 m/s)
-  yawDampMul: 0.55,              // base yaw damping × this while gripping (less resistance to turn-in)
-  handRearLat: 0.6,              // handbrake: rear lateral grip × this (race 0.85)
+  yawDampMul: 1.0,               // base yaw damping × this while gripping (FIX-DERBY 0.55)
+  frontLat: 1.05, rearLat: 1.12, // lateral grip × this per axle (a planted rear: no tail-happy slides off the handbrake)
+  powerSlideMul: 0.25,           // power oversteer (throttle + steering loosens a driven rear) × this
+  tcsSlip: 0.1, tcsMin: 0.6,     // traction control: driven wheels slip at most max(tcsMin m/s, tcsSlip × speed) (not on the handbrake)
+  spinB0: 0.15,                  // anti-spin yaw damping starts at this slide angle (rad; race 0.3)
+  slideB0: 0.09, slideCatch: 12, // slide catch: past slideB0 rad of slide, yaw back toward the travel direction (rad/s² per rad)
+  torqueMul: 1.3,                // engine torque × this in the forward gears (quicker launches, more speed in the arena)
+  dragMul: 0.85,                 // aero drag × this (a bit more top speed)
+  handRearLat: 0.55,             // handbrake: rear lateral grip × this (race 0.85; FIX-DERBY 0.6)
   launchSlip: 0.12,              // steering at low speed: front driven wheels may slip at most this ratio (FWD/AWD launch understeer)
   // ---- car-car damage
   carDmgMul: 1.9,                // car-car impact damage × this
@@ -117,6 +130,18 @@ export const DERBY = {
 export const MATERIAL_HARDNESS = {
   concrete: 1.0, metal: 0.95, wood: 0.45, glass: 0.3, plastic: 0.12, rubber: 0.1, flesh: 0.05, water: 0.05,
 };
+
+// --derbyTune=key=val,obj.key=val (tuning runs only): overrides DERBY numbers at load
+try {
+  const t = args()?.derbyTune;
+  if (typeof t === 'string') for (const kv of t.split(',')) {
+    const [k, v] = kv.split('='); const path = k.split('.'); const val = parseFloat(v);
+    if (!Number.isFinite(val)) continue;
+    let o = DERBY; for (let i = 0; i < path.length - 1; i++) o = o[path[i]] || (o[path[i]] = {});
+    o[path[path.length - 1]] = val;
+  }
+  if (typeof t === 'string') console.log('[veh] derbyTune ' + t);
+} catch { /* no env (node tests) */ }
 
 const G = 9.81 * 1.25;
 const cache = new Map();
