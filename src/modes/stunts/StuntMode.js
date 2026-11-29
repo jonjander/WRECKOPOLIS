@@ -24,6 +24,7 @@ import { getStunt } from './events.js';
 import { makeChaseCam, makeOrbitCam } from '../cams.js';
 import { makeLabelSprite, Disposer } from './art.js';
 import { StuntGhosts } from './ghosts.js';
+import { stuntCpuSkill, StuntCpuAdapter } from '../../ai/difficulty.js';
 
 const ATTEMPTS = 3;
 const ATTEMPT_TIME = 25;        // s of run-up before an automatic launch
@@ -157,14 +158,16 @@ export class StuntMode extends Mode {
     }
     for (const p of ais) {
       const rng = makeRng(`${this.def.seed || 1}:stunt:${this.stunt.id}:${p.id}`);
-      const skill = 0.35 + rng.next() * 0.6;
+      const skill = stuntCpuSkill(0.35 + rng.next() * 0.6, this.cpuSkill); // CPU level (FIX-AIGHOST, src/ai/difficulty.js)
       for (let i = 0; i < ATTEMPTS; i++) {
         const a = this.event.aiAttempt(rng, skill, i);
         const at = 14 + i * 30 + rng.next() * 16;
         const w = this.toWorld(a.s, a.lat, 0, new THREE.Vector3());
-        this.aiPlans.push({ playerId: p.id, at, attempt: i + 1, score: a.score, landing: [w.x, w.z], done: false });
+        this.aiPlans.push({ playerId: p.id, at, attempt: i + 1, score: a.score, landing: [w.x, w.z], done: false, s: a.s, lat: a.lat });
       }
     }
+    // ADAPTIVE: CPU attempt k is pulled toward the humans' best of attempts < k (deterministic; see StuntCpuAdapter)
+    this.cpuAdapt = new StuntCpuAdapter(this.cpuSkill, `${this.def.seed || 1}:${this.stunt.id}`);
     this.aiPlans.sort((a, b) => a.at - b.at);
   }
 
@@ -493,6 +496,12 @@ export class StuntMode extends Mode {
   _revealAI(all = false) {
     for (const plan of this.aiPlans) {
       if (plan.done || (!all && plan.at > this.elapsed)) continue;
+      if (this.cpuAdapt) {
+        const sc = this.cpuAdapt.score(plan, this.leader.values(), all, this.elapsed);
+        if (sc === null) continue; // waits for the humans' earlier attempts
+        if (sc !== plan.score && Math.abs(plan.s - plan.score) < 1) { const w = this.toWorld(sc, plan.lat, 0, new THREE.Vector3()); plan.landing = [w.x, w.z]; } // distance events: flag at the new distance
+        plan.score = sc;
+      }
       plan.done = true;
       const row = this.leader.get(plan.playerId);
       if (!row) continue;

@@ -3,7 +3,7 @@ import { Menu, h, setText, setHtml, toggleCls } from './menu.js';
 import {
   TAGLINES, TIPS, KIND_TIPS, CONTROLS, BASICS, HEADLINES, LOADING_TAGS, FALLBACK_STUNTS, EVENT_KINDS, pick, ordinal, fmtTime, fmtNum, escapeHtml,
 } from './data.js';
-import { SessionCore } from '../net/SessionCore.js';
+import { SessionCore, CPU_SKILLS } from '../net/SessionCore.js';
 import { settings } from '../core/settings.js';
 import { nodeRequire, GAME_VERSION, IS_WEB, canFullscreen, platform } from '../core/env.js';
 import { bus, Subscriptions } from '../core/events.js';
@@ -45,6 +45,11 @@ export function trackList(kind) {
 }
 export function trackName(id) { return (TRACKS.find((t) => t.id === id) || {}).name || id || ''; }
 export function stuntName(id) { return (stuntList().find((s) => s.stuntId === id) || {}).name || id || ''; }
+// CPU driver level (FIX-AIGHOST): offline from settings.cpuSkill (QUICK RACE / WRECK CUP), online the host's options.cpuSkill
+const CPU_LABEL = { easy: 'EASY', normal: 'NORMAL', hard: 'HARD', adaptive: 'ADAPTIVE' };
+const CPU_OPTS = CPU_SKILLS.map((v) => ({ value: v, label: CPU_LABEL[v] || v.toUpperCase() }));
+const cpuSkillOf = (v) => (CPU_SKILLS.includes(v) ? v : 'adaptive');
+const cpuPref = () => cpuSkillOf(settings.cpuSkill);
 function playerName(game, id) { return game.session?.state?.players?.[id]?.name || (String(id).startsWith('ai') ? 'CPU' : String(id || '?')); }
 
 const PAINT_NAMES = ['RACING RED', 'COBALT BLUE', 'TAXI YELLOW', 'GREEN MACHINE', 'SUNSET ORANGE', 'ARCTIC WHITE', 'MIDNIGHT', 'GRAPE SODA',
@@ -183,11 +188,12 @@ export class QuickRaceScreen extends Screen {
       { label: 'STUNT', type: 'select', hidden: () => s.kind !== 'stunt', options: () => stuntList().map((t) => ({ value: t.stuntId, label: t.name })), get: () => s.stuntId, set: (v) => { s.stuntId = v; this.refreshCard(); } },
       { label: 'LAPS', type: 'select', hidden: () => s.kind !== 'race', options: [1, 2, 3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })), get: () => s.laps, set: (v) => { s.laps = v; this.refreshCard(); } },
       { label: 'OPPONENTS', type: 'select', hidden: () => s.kind === 'stunt' || this.online, options: Array.from({ length: 20 }, (_, i) => ({ value: i, label: i === 0 ? 'NONE (PRACTICE)' : String(i) })), get: () => s.aiCount, set: (v) => { s.aiCount = v; this.refreshCard(); } },
+      { label: 'CPU SKILL', type: 'select', hidden: () => this.online, options: CPU_OPTS, get: () => cpuPref(), set: (v) => { settings.cpuSkill = v; this.refreshCard(); } },
       { label: "LET'S WRECK!", cls: 'go big', action: () => this.go() },
       { label: 'SURPRISE ME', sub: '?!', action: () => this.surprise() },
       { label: 'BACK', cls: 'small', action: () => this.back() },
     ], { onBack: () => this.back() });
-    this.menu.index = 5; this.menu.refresh();
+    this.menu.index = 6; this.menu.refresh();
     col.appendChild(this.menu.el); this.el.appendChild(col);
     this.cardEl = this.card();
     this.refreshCard();
@@ -195,15 +201,16 @@ export class QuickRaceScreen extends Screen {
   }
   refreshCard() {
     const s = this.s;
+    const cpu = this.online ? null : `${CPU_LABEL[cpuPref()]} CPU`;
     const k = EVENT_KINDS.find((x) => x.kind === s.kind) || EVENT_KINDS[0];
     let big, desc, chips = [];
     if (s.kind === 'stunt') {
       const st = stuntList().find((x) => x.stuntId === s.stuntId) || stuntList()[0];
-      big = st?.name || 'STUNT'; desc = st?.desc || k.desc; chips = ['3 ATTEMPTS', st?.flow === 'drive' ? 'DRIVING CHALLENGE' : 'DRIVER LAUNCH'];
+      big = st?.name || 'STUNT'; desc = st?.desc || k.desc; chips = ['3 ATTEMPTS', st?.flow === 'drive' ? 'DRIVING CHALLENGE' : 'DRIVER LAUNCH', cpu].filter(Boolean);
     } else {
       const t = TRACKS.find((x) => x.id === s.trackId) || {};
       big = (t.name || s.trackId || '').toUpperCase(); desc = k.desc;
-      chips = [k.name, s.kind === 'race' ? `${s.laps} LAP${s.laps > 1 ? 'S' : ''}` : 'LAST MAN STANDING', `${(this.online ? 0 : s.aiCount) + 1}+ CARS`, (t.timeOfDay || 'day').toUpperCase()];
+      chips = [k.name, s.kind === 'race' ? `${s.laps} LAP${s.laps > 1 ? 'S' : ''}` : 'LAST MAN STANDING', `${(this.online ? 0 : s.aiCount) + 1}+ CARS`, (t.timeOfDay || 'day').toUpperCase(), s.aiCount > 0 ? cpu : null].filter(Boolean);
     }
     setHtml(this.cardEl, `<div class="wk-tag" style="background:var(--c);color:var(--ink)">${escapeHtml(k.name)}</div><div class="icon">${k.icon}</div><div class="big">${escapeHtml(big)}</div><div class="desc">${escapeHtml(desc)}</div><div class="meta">${chips.map((c) => `<span class="chip">${escapeHtml(c)}</span>`).join('')}</div>`);
     this.menu?.refresh();
@@ -283,13 +290,14 @@ export class CupScreen extends Screen {
     this.menu = new Menu(ui, [
       { label: 'EVENTS', type: 'select', options: [3, 4, 5, 6, 8].map((n) => ({ value: n, label: String(n) })), get: () => s.events, set: (v) => { s.events = v; this.refreshCard(); } },
       { label: 'OPPONENTS', type: 'select', options: [3, 5, 7, 9, 11, 15].map((n) => ({ value: n, label: String(n) })), get: () => s.aiCount, set: (v) => { s.aiCount = v; this.refreshCard(); } },
+      { label: 'CPU SKILL', type: 'select', options: CPU_OPTS, get: () => cpuPref(), set: (v) => { settings.cpuSkill = v; this.refreshCard(); } },
       { label: 'LAPS PER RACE', type: 'select', options: [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) })), get: () => s.laps, set: (v) => { s.laps = v; this.refreshCard(); } },
       { label: 'EVENT MIX', type: 'select', options: CUP_MIX.map((m) => ({ value: m.value, label: m.label })), get: () => s.mix, set: (v) => { s.mix = v; this.refreshCard(); } },
       { label: 'RESHUFFLE EVENTS', sub: '↻', action: () => { s.seed = Math.floor(Math.random() * 1e9); this.refreshCard(true); } },
       { label: 'START THE CUP!', cls: 'go big', action: () => this.go() },
       { label: 'BACK', cls: 'small', action: () => this.back() },
     ], { onBack: () => this.back() });
-    this.menu.index = 5; this.menu.refresh();
+    this.menu.index = 6; this.menu.refresh();
     col.appendChild(this.menu.el); this.el.appendChild(col);
     this.cardEl = this.card();
     this.refreshCard();
@@ -313,7 +321,7 @@ export class CupScreen extends Screen {
     }).join('');
     setHtml(this.cardEl, `<div class="wk-tag" style="background:var(--y);color:var(--ink)">THE ROAD TO GLORY</div>
       <div class="wk-list" style="margin-top:.8rem">${rows}</div>
-      <div class="desc" style="font-size:1.45rem;margin-top:1rem">${this.s.aiCount + 1} DRIVERS. POINTS FOR EVERY FINISH, PODIUM BONUS FOR THE TOP 3. MOST POINTS AFTER ${pl.length} EVENTS LIFTS THE TROPHY.</div>`);
+      <div class="desc" style="font-size:1.45rem;margin-top:1rem">${this.s.aiCount + 1} DRIVERS. POINTS FOR EVERY FINISH, PODIUM BONUS FOR THE TOP 3. MOST POINTS AFTER ${pl.length} EVENTS LIFTS THE TROPHY. ${CPU_LABEL[cpuPref()]} CPU DRIVERS.</div>`);
     if (flash) { const p = this.cardEl.parentElement; p?.classList.remove('locked'); void p?.offsetWidth; p?.classList.add('locked'); }
     this.menu?.refresh();
   }
@@ -534,6 +542,7 @@ export class LobbyScreen extends Screen {
       { label: 'STUNT', type: 'select', hidden: () => !lead1() || this.singleSel().kind !== 'stunt', options: () => stuntList().map((t) => ({ value: t.stuntId, label: t.name })), get: () => this.singleSel().stuntId, set: (v) => setSingle({ stuntId: v }) },
       { label: 'EVENTS', type: 'select', hidden: () => !leadCup(), options: [3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })), get: () => opts().tournamentLength ?? 5, set: (v) => this.setOpt({ tournamentLength: v }) },
       { label: 'CPU FILL', type: 'select', hidden: () => !isLeader(), options: Array.from({ length: 20 }, (_, i) => ({ value: i, label: i ? String(i) : 'NONE' })), get: () => opts().aiCount ?? 0, set: (v) => this.setOpt({ aiCount: v }) },
+      { label: 'CPU SKILL', type: 'select', hidden: () => !isLeader(), options: CPU_OPTS, get: () => cpuSkillOf(opts().cpuSkill), set: (v) => { settings.cpuSkill = v; this.setOpt({ cpuSkill: v }); } },
       { label: 'LAPS', type: 'select', hidden: () => !isLeader() || (one() && this.singleSel().kind !== 'race'), options: [1, 2, 3, 4, 5, 6, 8, 10].map((n) => ({ value: n, label: String(n) })),
         get: () => (one() ? this.singleSel().laps : (opts().laps ?? 3)), set: (v) => (one() ? setSingle({ laps: v }) : this.setOpt({ laps: v })) },
       { label: 'EVENT MIX', type: 'select', hidden: () => !leadCup(), options: kindsOpts, get: () => { const k = opts().allowedKinds; if (!Array.isArray(k) || k.length >= 3) return 'all'; const j = [...k].sort().join(','); return kindsOpts.some((o) => o.value === j) ? j : 'all'; },
@@ -610,15 +619,16 @@ export class LobbyScreen extends Screen {
   /** "NEXT UP" line shown to every player (leader picks it, followers see it via the replicated options). */
   nextText() {
     const op = this.state()?.options || {};
+    const cpuLine = () => ((op.aiCount ?? 0) > 0 || op.fillTo > 0 ? ` · ${CPU_LABEL[cpuSkillOf(op.cpuSkill)]} CPU` : '');
     if (op.format === 'single') {
       const g = this.singleSel();
-      if (g.kind === 'stunt') return `NEXT UP · STUNT · ${stuntName(g.stuntId)}`;
-      if (g.kind === 'derby') return `NEXT UP · DERBY · ${String(trackName(g.trackId)).toUpperCase()}`;
-      return `NEXT UP · RACE · ${String(trackName(g.trackId)).toUpperCase()} · ${g.laps} LAP${g.laps > 1 ? 'S' : ''}`;
+      if (g.kind === 'stunt') return `NEXT UP · STUNT · ${stuntName(g.stuntId)}${cpuLine()}`;
+      if (g.kind === 'derby') return `NEXT UP · DERBY · ${String(trackName(g.trackId)).toUpperCase()}${cpuLine()}`;
+      return `NEXT UP · RACE · ${String(trackName(g.trackId)).toUpperCase()} · ${g.laps} LAP${g.laps > 1 ? 'S' : ''}${cpuLine()}`;
     }
     const k = op.allowedKinds; const j = Array.isArray(k) && k.length < 3 ? [...k].sort().join(',') : 'all';
     const mix = (this.kindsOpts || []).find((o) => o.value === j)?.label || 'EVERYTHING';
-    return `NEXT UP · WRECK CUP · ${op.tournamentLength ?? 5} EVENTS · ${mix}`;
+    return `NEXT UP · WRECK CUP · ${op.tournamentLength ?? 5} EVENTS · ${mix}${cpuLine()}`;
   }
   kickable() {
     const st = this.state(); const me = this.game.session?.localId;
