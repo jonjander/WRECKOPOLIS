@@ -1126,6 +1126,13 @@ export class AIDriver {
       if (cruise || v > vt) this._speedControl(vt, v, dt);
       c.handbrake = false; // (no handbrake flicks in the narrow corridor: they ended in the wall)
     }
+    if (nav && !nav.drop && !nav.follow && v > 14 && me.speed > 1) {
+      // open lots (flat walls, no banking to bleed speed): don't arrive at the fence at 100+ km/h unless a car is in the way
+      const look = v * 0.4 + v * v / 18;
+      if (nav.edgeDist(me.x + me.vx / me.speed * look, me.z + me.vz / me.speed * look) < 0 && !(this._targetDist < look && Math.abs(ang) < 0.4)) {
+        c.throttle = 0; c.brake = clamp((v - 12) / 10, 0.3, 1); c.handbrake = false; wantNitro = false;
+      }
+    }
     c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < 0.5 + 0.5 * P.nitroHappy;
   }
 

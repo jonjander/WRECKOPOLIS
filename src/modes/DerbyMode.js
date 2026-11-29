@@ -394,23 +394,32 @@ export class DerbyMode extends Mode {
     this._lastAliveAnnounce = left;
   }
 
-  /** Sky Deck: off the edge = out. The car is wrecked too (scoring credits the takedown to the last car that hit it). */
+  /** Sky Deck: off the edge = out (see _fallOut). */
   _checkAutoRespawn(car, cs, dt) {
     const tr = this.track;
-    if (tr && tr.fallKO && !cs.out && this.endAt === null && car.position.y < tr.fallY) {
-      cs.fell = true;
-      const by = car.lastAttacker && car.lastAttacker !== car ? car.lastAttacker : null;
-      this._fellLog = this._fellLog || { pushed: 0, self: 0 };
-      if (by) this._fellLog.pushed++; else this._fellLog.self++;
-      const le = this.ais.get(car.id)?._lastEdge;
-      console.log(`[mode] derby: ${car.name} fell off the edge ${by ? '(pushed by ' + by.name + ')' : '(on its own)'} at t=${this.elapsed.toFixed(1)}${le && (args().stats || args().derbyLog) ? ` [ai edge: here=${le.dHere.toFixed(1)} solid=${le.dSolid.toFixed(1)} th=${le.th.toFixed(1)} br=${le.br.toFixed(1)} stop=${le.dStop.toFixed(1)} v=${le.sp.toFixed(1)} out=${le.out.toFixed(2)} shove=${le.shove} danger=${le.danger} st=${le.state} ${(this.ais.get(car.id).time - le.t).toFixed(2)}s ago]` : ''}`);
-      this._knockOut(car, 'fell');
-      // the last car that hit it gets the TAKEDOWN (scoring treats it like a wreck). The car itself is not wrecked: no
-      // explosion and no black smoke column rising out of the clouds for the rest of the derby
-      this._safe(() => this.scoring?.onWrecked(car));
-      return;
-    }
+    if (tr && tr.fallKO && !cs.out && this.endAt === null && car.position.y < tr.fallY) { this._fallOut(car, cs); return; }
     super._checkAutoRespawn(car, cs, dt);
+  }
+
+  /** No escape by respawning in mid-fall (reset key / AI reset / flip timer): a car already over the edge is out. */
+  respawnCar(car, opts = {}) {
+    const tr = this.track, cs = car && this.carState.get(car.id);
+    if (tr?.fallKO && cs && !cs.out && this.started && this.endAt === null
+      && (car.position.y < -1.5 || (tr.derbyNav && tr.derbyNav.edgeDist(car.position.x, car.position.z, true) < -1))) { this._fallOut(car, cs); return; }
+    return super.respawnCar(car, opts);
+  }
+
+  /** Out by falling ('fell'). The last car that hit it gets the TAKEDOWN (scoring treats it like a wreck). The car itself
+   *  is not wrecked: no explosion and no black smoke column rising out of the clouds for the rest of the derby. */
+  _fallOut(car, cs) {
+    cs.fell = true;
+    const by = car.lastAttacker && car.lastAttacker !== car ? car.lastAttacker : null;
+    this._fellLog = this._fellLog || { pushed: 0, self: 0 };
+    if (by) this._fellLog.pushed++; else this._fellLog.self++;
+    const le = this.ais.get(car.id)?._lastEdge;
+    console.log(`[mode] derby: ${car.name} fell off the edge ${by ? '(pushed by ' + by.name + ')' : '(on its own)'} at t=${this.elapsed.toFixed(1)}${le && (args().stats || args().derbyLog) ? ` [ai edge: here=${le.dHere.toFixed(1)} solid=${le.dSolid.toFixed(1)} th=${le.th.toFixed(1)} br=${le.br.toFixed(1)} stop=${le.dStop.toFixed(1)} v=${le.sp.toFixed(1)} out=${le.out.toFixed(2)} shove=${le.shove} danger=${le.danger} st=${le.state} ${(this.ais.get(car.id).time - le.t).toFixed(2)}s ago]` : ''}`);
+    this._knockOut(car, 'fell');
+    this._safe(() => this.scoring?.onWrecked(car));
   }
 
   fixedUpdate(dt) {
