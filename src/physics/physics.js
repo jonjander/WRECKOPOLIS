@@ -43,11 +43,32 @@ export async function initPhysics() {
   initialized = true;
 }
 
+/**
+ * FIX-PERF3: rapier.js 0.21's World.step() ends with mapNewSoftBodies(), which re-syncs the JS handle maps with the WASM
+ * sets after EVERY step: one WASM->JS callback per rigid body and per collider, one contains() call per body, collider
+ * and joint, and three temporary arrays. In a race world (~1700 bodies, ~4000 colliders) that is ~0.6 ms of every step
+ * plus ~1 MB of garbage per step (a young-generation GC every ~0.5 s). The sync only matters when Rapier itself adds or
+ * removes objects (soft-body topology changes, joints of a removed body); everything the game creates or removes goes
+ * through the JS API, which updates the maps right away. So the full sync now only runs when a count disagrees.
+ */
+function cheapHandleSync(world) {
+  const full = world.mapNewSoftBodies;
+  if (typeof full !== 'function') return;
+  world.mapNewSoftBodies = function () {
+    try {
+      const b = this.bodies, c = this.colliders, j = this.impulseJoints, s = this.softBodies;
+      if (b.raw.len() === b.map.len() && c.raw.len() === c.map.len() && (!j || j.raw.len() === j.map.len()) && (!s || s.raw.len() === s.map.len())) return;
+    } catch { /* unknown rapier.js layout: fall back to the full sync */ }
+    full.call(this);
+  };
+}
+
 export class PhysicsWorld {
   constructor({ gravity = -9.81 * 1.25 } = {}) {
     // Slightly heavier than real gravity: arcade racers feel better with snappier jumps.
     this.world = new RAPIER.World({ x: 0, y: gravity, z: 0 });
     this.world.timestep = 1 / 60;
+    cheapHandleSync(this.world);
     this.eventQueue = new RAPIER.EventQueue(true);
     this.userData = new Map();       // collider handle -> userData
     this.contactForceHandlers = [];  // fn(evt) — evt: {c1, c2, u1, u2, force, forceDir, maxForce}
