@@ -81,6 +81,7 @@ const _n3 = new THREE.Matrix3();
 const ID = new THREE.Matrix4();
 const DEG = Math.PI / 180;
 
+let _warmed = false;
 let _identSkel = null;
 /** One 1-bone identity skeleton shared by every detached piece (updated once per frame by three, never changes). */
 function identitySkeleton() {
@@ -243,6 +244,23 @@ export class CarModel {
     this._zoneCount = { front: 0, rear: 0, left: 0, right: 0 };
     this.setLights({ brake: false, reverse: false, head: true });
     this.setLodLevel(0, true);
+    if (!_warmed) { _warmed = true; this._warmup(); }
+  }
+
+  /**
+   * Once per session (first car built, i.e. behind a loading screen): run the dent / normal flush / detach / repair code
+   * a few times so V8 has compiled it before the first real crash (the first calls cost 3-5 ms otherwise).
+   */
+  _warmup() {
+    try {
+      const d = this.spec.dims;
+      for (let i = 0; i < 4; i++) {
+        this._deform(_v2.set((i - 1.5) * d.width * 0.25, 0.1, d.length * (i % 2 ? 0.5 : -0.5)), _v3.set(0, 0, i % 2 ? -1 : 1), 0.6 + i * 0.2, true);
+        this.deformO.flush(1e9); this.deformG.flush(1e9);
+      }
+      for (const name of ['mirrorL', 'wheelFL']) { const r = this._detach(name); r?.object?.userData?.dispose?.(); }
+      this.repair();
+    } catch (e) { console.error('[cars] warmup failed', e); }
   }
 
   // ---------------------------------------------------------------- LOD + flares (main-camera render callback)
@@ -318,6 +336,7 @@ export class CarModel {
     const R = 0.3 + 0.36 * Math.min(s, 1.6);
     const amount = 0.135 * s * corner;
     const maxD = (0.2 + 0.1 * ends) * (1 + (corner - 1) * 0.5);
+    this._shapeDirty = true;
     this.deformO.dent(_P, _D, R, amount, maxD, s);
     this.deformG.dent(_P, _D, R, amount, maxD, s);
     // zone credit (so update() knows the damage got a dent already)
@@ -357,7 +376,7 @@ export class CarModel {
   }
 
   _breakLamp(l) {
-    l.broken = true;
+    l.broken = true; this._attrDirty = true;
     const am = this.geo.attributes.aMat, col = this.geo.attributes.color;
     for (let v = l.v0; v < l.v1; v++) { am.array[v * 4 + 3] = 0; am.array[v * 4] = 90; col.array[v * 3] *= 0.25; col.array[v * 3 + 1] *= 0.25; col.array[v * 3 + 2] *= 0.25; }
     am.addUpdateRange(l.v0 * 4, (l.v1 - l.v0) * 4); am.needsUpdate = true;
@@ -367,7 +386,7 @@ export class CarModel {
 
   _crackPane(p, amount) {
     if (amount <= p.crack + 0.05) return;
-    p.crack = amount;
+    p.crack = amount; this._attrDirty = true;
     const a = this.ggeo.attributes.aCrack, col = this.ggeo.attributes.color;
     for (let v = p.v0; v < p.v1; v++) { a.array[v * 3] = amount; const c = 1 - amount * 0.25; col.array[v * 3] = c; col.array[v * 3 + 1] = c; col.array[v * 3 + 2] = c; }
     a.addUpdateRange(p.v0 * 3, (p.v1 - p.v0) * 3); a.needsUpdate = true;
@@ -676,13 +695,16 @@ export class CarModel {
   /** Restore deformation, parts, glass, lamps, driver (array copies + one upload; no rebuild). */
   repair() {
     const T = this.T;
-    this.deformO.reset();
-    this.deformG.reset();
-    const A = this.geo.attributes, GA = this.ggeo.attributes;
-    A.color.array.set(T.opaque.color); A.color.clearUpdateRanges(); A.color.needsUpdate = true;
-    A.aMat.array.set(T.opaque.aMat); A.aMat.clearUpdateRanges(); A.aMat.needsUpdate = true;
-    GA.aCrack.array.set(T.aCrack); GA.aCrack.clearUpdateRanges(); GA.aCrack.needsUpdate = true;
-    GA.color.array.set(T.glass.color); GA.color.clearUpdateRanges(); GA.color.needsUpdate = true;
+    // buffers are only restored (and re-uploaded) when something actually changed them: stunt attempts repair often
+    if (this._shapeDirty) { this._shapeDirty = false; this.deformO.reset(); this.deformG.reset(); }
+    if (this._attrDirty) {
+      this._attrDirty = false;
+      const A = this.geo.attributes, GA = this.ggeo.attributes;
+      A.color.array.set(T.opaque.color); A.color.clearUpdateRanges(); A.color.needsUpdate = true;
+      A.aMat.array.set(T.opaque.aMat); A.aMat.clearUpdateRanges(); A.aMat.needsUpdate = true;
+      GA.aCrack.array.set(T.aCrack); GA.aCrack.clearUpdateRanges(); GA.aCrack.needsUpdate = true;
+      GA.color.array.set(T.glass.color); GA.color.clearUpdateRanges(); GA.color.needsUpdate = true;
+    }
     for (let i = 0; i < this.bones.length; i++) { const b = this.bones[i]; b.position.copy(T.bones[i].local); b.rotation.set(0, 0, 0); b.scale.set(1, 1, 1); }
     this._bonesDirty = true;
     for (const name in this.parts) {
