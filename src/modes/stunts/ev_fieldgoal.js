@@ -140,9 +140,10 @@ export function createFieldGoal(mode) {
       }
       return { score, text, sub, landing: landingOf(R), great: score >= 90 };
     },
-    aiAttempt(rng, skill, idx = 0) {
+    // info (FIX-STUNTFLOW): runwayK < 1 on S-curve / obstacle run-ups (slower launch), nudge = mid-air hops exist
+    aiAttempt(rng, skill, idx = 0, info = null) {
       const S = roundDist(idx);
-      const p = clamp(0.95 - idx * 0.24 + (skill - 0.6) * 0.6, 0.05, 0.97);
+      const p = clamp((0.95 - idx * 0.24 + (skill - 0.6) * 0.6 + (info && info.nudge ? 0.08 : 0)) * (info && info.runwayK ? info.runwayK : 1), 0.05, 0.97);
       if (rng.next() < p) {
         const lat = clamp(rng.gauss() * W * (0.55 - skill * 0.35), -W + 0.5, W - 0.5);
         return { score: S + Math.round(25 * (1 - Math.abs(lat) / W)), s: S + 12 + rng.next() * 25, lat };

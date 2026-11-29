@@ -251,7 +251,7 @@ export function createCurling(mode) {
       else { text = 'WIDE!'; sub = `Missed the house by ${(r - C.R[0]).toFixed(1)} m`; }
       return { score, text, sub, landing: { x: R.pos.x, z: R.pos.z }, great: score >= 75 };
     },
-    aiAttempt(rng2, skill) {
+    aiAttempt(rng2, skill /* , idx, info: the slide is decided on the ice, run-up variants barely matter */) {
       const sig = 8.5 - skill * 5.5;
       let r = Math.abs(rng2.gauss()) * sig;
       if (rng2.next() < 0.18 - skill * 0.1) r += 8 + rng2.next() * 20; // blunder: through the house / hog line

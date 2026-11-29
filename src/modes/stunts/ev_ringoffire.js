@@ -167,9 +167,9 @@ export function createRingOfFire(mode) {
       const sub = n === 3 ? `Circus legend! ${crisp}`.trim() : n ? `${sc} points. ${crisp}`.trim() : st.singe ? `${crisp} And no points.` : 'Not even warm. Aim for the hoops!';
       return { score: sc, text, sub, landing: landingOf(R), great: n >= 3 || sc >= 200 };
     },
-    aiAttempt(rng2, skill) {
+    aiAttempt(rng2, skill, idx, info) {
       let sc = 0, n = 0;
-      const p = 0.3 + skill * 0.55;
+      const p = 0.3 + skill * 0.55 + (info && info.nudge ? 0.05 : 0); // (mid-air hops help line up the next hoop)
       let streak = rng2.next() < p;
       for (let i = 0; i < rings.length; i++) {
         if (streak) { n++; sc += 50 + Math.round(50 * clamp(1 - rng2.next() * (1.25 - skill), 0, 1)); }

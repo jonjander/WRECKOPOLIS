@@ -536,8 +536,8 @@ export function createSkiJump(mode) {
         landing: landingOf(R), great,
       };
     },
-    aiAttempt(rng, skill) {
-      const d = clamp(K - 22 + skill * 36 + rng.gauss() * 9, 45, HS + 12);
+    aiAttempt(rng, skill, idx, info) {
+      const d = clamp(K - 22 + skill * 36 + rng.gauss() * 9 + (info && info.nudge ? skill * 6 : 0), 45, HS + 12);
       const style = clamp(36 + skill * 16 + rng.gauss() * 4, 18, 58.5);
       return { score: Math.round((distPts(Math.round(d * 2) / 2) + style) * 10) / 10, s: d, lat: rng.gauss() * 3 };
     },
