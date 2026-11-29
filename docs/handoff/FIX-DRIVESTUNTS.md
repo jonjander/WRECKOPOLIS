@@ -1,0 +1,141 @@
+# FIX-DRIVESTUNTS: driving challenges (MOUNT MAYHEM hill climb, TIGHT SQUEEZE precision)
+
+Branch `fix/drivestunts`. Product owner request (Swedish):
+
+* *"hill climb (+ hinderbana innan)"* → **MOUNT MAYHEM**: an obstacle course, then a steep hill. Score = how high you get;
+  reaching the summit gives a time bonus.
+* *"precision: åka så fort man kan med låst fart genom hårda portar som blir mindre och mindre tills att de är lika breda
+  som bilen"* → **TIGHT SQUEEZE**: the speed is locked, you only steer through hard gates that shrink until they are as
+  wide as your car.
+
+Both are **driving** challenges: the driver keeps his seat, no eject. They are stunt events (`kind: 'stunt'`), so the
+lobby ONE EVENT stunt list, cup playlists, parallel play, the live leaderboard, results and ghosts all work unchanged.
+
+## What you see
+
+### MOUNT MAYHEM (`stuntId: 'hillclimb'`, unit pts)
+* **Course** (straight, 12 m lane between sponsor walls, grandstands, flags, billboards):
+  1. **Chicanes**: four hay-bale walls from alternating sides, 30 m apart. They block 6.4 m of the 12 m lane, so you
+     weave. Cones on the wall tips, yellow arrows on the road.
+  2. **Whoops**: three 0.7 m humps (small jumps at speed).
+  3. **See-saw**: a funnel narrows the lane onto an 18 m plank on a pivot. Once you pass the pivot the plank tips forward
+     (kinematic body, gravity-like swing, clunk + dust + shake) and you drive down the other end. Low walls along the
+     first half stop you driving around it; you can still fall off the high half (no trap: the ground beside the far
+     half opens onto the course after the see-saw).
+  4. **Mud bath**: 30 m of slippery mud (`grass` grip 0.6) with brown spray from the rear wheels.
+  5. **Narrow bridge**: a 3.6 m plank bridge, 1.2 m up, over the **gator pond**. Fall off and you crawl through the
+     pond (`sand` drag) with splashes ("SPLASHDOWN! THE GATORS SAY HI").
+  6. **The hill**: 212 m of road from 3° to **48°** at the top, ~**89 m** high. Walls on both sides, a white line and a
+     board ("30 M") every 10 m of height, a yellow line every 50 m, the summit arch, a checkered line, and a row of
+     explosive barrels in front of the end wall ("summit fireworks" if you overshoot).
+* **Score**: 10 points per metre of height reached (the road height at the furthest point you reached, so bouncing
+  doesn't count). **Summit** = 10 × hill height + 400 + time bonus (`(72 − t) × 12`), e.g. 1681 at 42.7 s.
+* **Attempt over**: summit, rolling back (backwards along the slope for 1 s), stalling on the hill (2.5 s), flipped
+  (0.7 s on the hill, 1.3 s on the course), stuck on the course (7 s), the 66 s limit, falling off the world, or the
+  reset key (retire).
+* A pink **TO BEAT** line lies across the hill road at the leader's height. Every attempt plants a flag with name and
+  score at the height reached (CPU and remote players too).
+* `ctx.damageScale = 0.4` while it runs (hay walls should not wreck you).
+
+### TIGHT SQUEEZE (`stuntId: 'precision'`, unit pts)
+* **Speed lock**: throttle and brake are automatic (PI controller on `car.speed`, plus a gentle assist of at most
+  3.2 m/s² on the body's forward velocity with wheels on the ground). You only steer; brake, handbrake and nitro are
+  ignored. Measured: 55.0 / 70.0–70.3 / 85.1–85.4 km/h at the gates.
+* **18 hard gates**, 40 m apart. Each gate is a low hazard-striped wall across the whole 34 m lane with an opening
+  between two solid red/white posts (static colliders), a number board above it and yellow chevrons + kerbs on the road.
+* **Openings** shrink geometrically from car width + 3.6 m to **car width + 0.3 m** (15 cm per side). The width is
+  relative to the local car's `dims.width`, so every car gets the same challenge. Gate centres are seeded
+  (`makeRng(seed + ':precision')`): wide slalom first, smaller offsets later, the last four in a straight line.
+* **Speed steps up per section**: gates 1–6 at 55, 7–12 at 70, 13–18 at 85 km/h ("SPEED UP!"). Arches announce each
+  section.
+* **Crash**: the car's footprint (OBB from the physics body) touching a post or a wall inside the gate slab ends the
+  attempt at once (sparks, clang, crowd "ooh", 0.9 s slow-mo). The car then really hits the post.
+* **Score**: 100 per gate + up to 50 centre bonus (how close to the middle you crossed) + 500 for all 18. Max ~3500.
+
+### Both
+* 3 attempts, best counts. Attempt 1 starts at the event GO (with a fly-in camera along the course during the
+  countdown); attempts 2–3 start after a 3-2-1 on the start line.
+* After each attempt: score message with a joke title ("MOUNTAIN GOAT", "NEWTON SAYS NO", "THE GATE WON", "SURGEON'S
+  HANDS"…), a 3D popup, a flag, an orbit camera around the car for 3.4 s, confetti for great runs.
+* **HUD**: the shared stunt panel (title, attempt pips, LAST/BEST, leaderboard; phase label shows GATE x/18 or HEIGHT)
+  plus a small overlay of my own (`driveHud.js`): a big counter (HEIGHT 23.4 M / GATE 7/18), a sub line (slope and summit
+  height, or the gap width and points), a progress bar with your best (cyan) and the leader (pink), the attempt timer and
+  a speed readout (precision: `LOCKED 70 KM/H`).
+* **CPU drivers**: seeded per `(seed, stuntId, playerId)`, the same on every peer, revealed over time; the leader reports
+  their results. Offline with no CPU players a "house crew" of 5 joins the leaderboard (like StuntMode).
+* **Other humans**: `stunt:attempt` events → leaderboard rows + flags + a small feed line; **live ghosts** through the
+  existing `StuntGhosts` (translucent car + name tag). When you are done the camera glances at the most interesting live
+  ghost, otherwise it orbits the venue.
+
+## How it works
+| File | What |
+|---|---|
+| `src/modes/stunts/drive/catalog.js` | `DRIVE_STUNTS` (id, name, desc, unit, `flow:'drive'`, hint, create), `isDriveStunt`, `getDriveStunt`. |
+| `src/modes/stunts/drive/DriveChallengeMode.js` | `extends Mode`. Local car only, attempt flow (`ready → drive → over → … → done`), input (player or `--autodrive` autopilot, then `challenge.control()`), leaderboard, seeded CPU plans, `stunt:attempt` send/receive, flags, popups, intro/over/overview cams, ghost facade, results/isOver (same rules as StuntMode), HUD state. The challenge contract is in the file header. |
+| `src/modes/stunts/drive/venue.js` | Shared venue kit on top of WORLD helpers (`createEnvironment` day preset, `BuilderSet`, `getTex`, `addBillboard`): ground slabs with physics surfaces, static boxes/trimeshes, kinematic bodies, grandstands, flag rows, painted banner arches, trees, tyre stacks. One draw call per material. Disposes everything. |
+| `src/modes/stunts/drive/hillclimb.js` | MOUNT MAYHEM: profile table, course geometry, see-saw, mud/pond FX, PropSystem (cones, tyres, summit barrels; rebuilt per attempt in 4–10 ms), step/end rules, autopilot, scoring, CPU attempts. |
+| `src/modes/stunts/drive/precision.js` | TIGHT SQUEEZE: seeded layout, gates, speed lock, OBB gate test, autopilot (pure pursuit on a smooth line through the gate centres), scoring, CPU attempts. |
+| `src/modes/stunts/drive/driveHud.js` | The DOM overlay inside the HUD element (CSS injected once, text written only on change, bars via transforms). |
+
+* **Ghost facade**: `StuntGhosts` reads `mode.phase` etc. The drive mode passes a small view object that maps
+  `ready`/`drive` → `runup` and `over` → `scored` (streamed for 2.6 s), `done` → nothing. Wire format, channel `gst` and
+  `stunt:attempt` payloads are unchanged. `landing:[x,z]` is where the attempt ended (flag position).
+* **Prewarm**: every material (venue, gates, height boards, flag, label sprite) exists in the scene at load, so
+  `Game._prewarm` compiles them behind the loading screen. A parked flag and label sprite cover the lazily created
+  markers/popups. `src/render/prewarm.js` needed no change.
+* **CCD**: nothing changed; the hill relies on the default full CCD (soft CCD can't climb > 25°, FIX-DERBY).
+* **Time budget**: the session's stunt limit is 240 s. The mode wraps up at 219 s (`EVENT_TIME_LIMIT` 222). Hill
+  attempts are capped at 66 s, precision at 75 s.
+
+## Calibration (hill)
+`--hillMax=<deg> --hillExp=<e> --hillLen=<m>` override the profile, `--hillStart=1` spawns at the final straight.
+Full-course autopilot runs, max slope 50° (exp 1.5, 93 m):
+
+| car | reached | speed at 70 m |
+|---|---|---|
+| vandal (RWD) | 83.2 m | 50 km/h |
+| bug (FWD) | 85.7 m | 52 km/h |
+| hauler (AWD) | SUMMIT, 42.7 s | 52 km/h |
+
+At 60° (115 m) the vandal stopped at 74 m and the hauler at 88–92 m; at 40° everything summited at 54+ km/h (no
+challenge). Shipped: **48°, exp 1.5 (~89 m)**: AWD summits, RWD/FWD need a near-perfect run.
+
+## How to test
+```
+node build.mjs
+npx electron . --quick=stunt --stunt=hillclimb --autodrive --driveLog --quality=low --width=960 --height=540 --exitAfter=215 --timeout=260
+npx electron . --quick=stunt --stunt=precision --autodrive --driveLog --quality=low --width=960 --height=540 --exitAfter=160 --timeout=200
+#   --driveShots=scratch/x   screenshots at every hill section, at 30 m height and 0.35/1.8 s after each attempt end
+#   --driveLog               per gate: offset, room, points, speed vs lock; per hill section/10 m: time, speed, slope
+#   --car=<id>               try other drivetrains (hauler AWD, bug FWD, vandal RWD)
+# host + join (ghosts, remote results):
+npx electron . --instance=dsh --name=Hosty --host --autostart=12 --autoevent=stunt:precision --autodrive --netNoRtc --ghostLog --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
+npx electron . --instance=dsj --name=Joinette --join=lan --autodrive --netNoRtc --ghostLog --ghostFollow=20 --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
+# cup containing both (stunt-only, seed picked so both are in it):
+npx electron . --quick=cup --events=3 --cupKinds=stunt --cupSeed=ds3 --ai=3 --autodrive --autoflow --quality=low --width=960 --height=540 --exitAfter=270 --timeout=800
+```
+The autopilot exercises every path: precision crashes on purpose at a random gate in some attempts (a lateral error
+bump at a planned gate) and clears all 18 in others; the hill autopilot varies its line and hill throttle per attempt.
+
+## Results (this branch)
+RESULTS_PLACEHOLDER
+
+## Files touched outside `src/modes/stunts/drive/` (merge risks)
+* `src/modes/index.js` (MODES, shared): +4 lines. Imports, `createMode` routes `kind 'stunt'` + a drive stuntId to
+  `DriveChallengeMode`, and `EVENT_TYPES` gets the two entries (with `flow:'drive'`). If FIX-EJECTSTUNTS also edits
+  `EVENT_TYPES`, keep both spreads.
+* `src/game/debug.js` (LEAD): the `--quick=cup` line passes `allowedKinds` (`--cupKinds=a,b`) and `seed` (`--cupSeed`)
+  to `startCup`; one header line documents them. Both are undefined (old behaviour) when the flags are absent.
+* Not touched: `StuntMode.js`, `events.js`, `Mode.js`, `Car.js`, `prewarm.js`, net code, UI code.
+
+## Known issues / requests
+* **UI (`screens.js` QuickRaceScreen card)**: the chips say `3 ATTEMPTS · DRIVER LAUNCH` for every stunt. For
+  `flow: 'drive'` entries (`MODES.EVENT_TYPES`) `3 ATTEMPTS · DRIVING CHALLENGE` would be right. `stuntList()` drops the
+  `flow` field today.
+* **UI (`data.js` KIND_TIPS / EVENT_KINDS stunt text)** describes only the eject stunts.
+* **Precision is meant to be hard.** The last gates leave 15 cm per side at 85 km/h. The autopilot clears them; a
+  keyboard player will usually crash in the last section (that is the point, and every gate before it still scores).
+* **Ghost widths**: everybody's gate openings are sized to their own car, so a remote player's ghost may "clip" a post
+  of your narrower gate. Visual only.
+* **Props reset**: cones/tyres/barrels on the hill course are rebuilt between attempts (4–10 ms during the 3-2-1).
+* The summit "fireworks" barrels can blast a fast car after the attempt is already scored (cosmetic, 2 % damage).

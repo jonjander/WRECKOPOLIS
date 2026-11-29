@@ -385,7 +385,7 @@ export class DriveChallengeMode extends Mode {
     if (this.started && this.localCar && this.phase !== 'done' && this.elapsed > EVENT_TIME_LIMIT - 3) this._enterDone();
     const realDt = Math.min(0.1, dt / Math.max(0.05, this.ctx.game?.loop?.timeScale || 1));
     try { this.venueUpdate(dt); } catch (e) { console.error('[drive] venue', e); }
-    if (this.ctx.game?.paused) return;
+    if (this.ctx.game?.paused) { this._updateHud(); return; } // (the overlay hides itself off the 'hud' screen)
     this._updateIntro();
     this._updatePopups(dt);
     if (this.phase === 'ready' && this.attempt > 1 && this.started) {
