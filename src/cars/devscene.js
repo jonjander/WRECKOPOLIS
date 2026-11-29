@@ -46,6 +46,38 @@ function skyEnvScene() {
   return sc;
 }
 
+/** Count what one car costs to draw: visible meshes/sprites (= main-pass draw calls), shadow casters, triangles. */
+function countVisible(root) {
+  let draws = 0, shadow = 0, tris = 0, verts = 0;
+  const walk = (o) => {
+    if (!o.visible) return;
+    if (o.isMesh || o.isSprite) {
+      draws++;
+      if (o.isMesh && o.castShadow) shadow++;
+      if (o.isMesh && o.geometry) {
+        const g = o.geometry, n = g.index ? g.index.count : g.attributes.position.count;
+        const dr = g.drawRange; const c = Math.min(n, dr && dr.count !== Infinity ? dr.count : n);
+        tris += Math.floor(c / 3); verts += g.attributes.position.count;
+      }
+    }
+    for (const c of o.children) walk(c);
+  };
+  walk(root);
+  return { draws, shadow, tris, verts };
+}
+function modelStats(root) {
+  const m = root.userData && root.userData.carModel;
+  const near = countVisible(root);
+  if (m && m.setLodLevel) {
+    const prev = m.lodLevel;
+    m.setLodLevel(1, true);
+    const far = countVisible(root);
+    m.setLodLevel(prev, true);
+    near.far = far;
+  }
+  return near;
+}
+
 export async function run(ctx, args) {
   if (args.ragdolltest) return ragdollTest.run(ctx, args);
   const { scene, physics, camera } = ctx;
@@ -113,6 +145,71 @@ export async function run(ctx, args) {
     scene.add(model.root);
     entries.push({ spec, model, x: model.root.position.x, body: null, bounce: i, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() }, extra: true });
   }
+  if (args.carStats) {
+    // per-car draw calls (main pass), shadow-caster draws and triangles of what is currently visible
+    let sumD = 0, sumS = 0, sumT = 0, cnt = 0;
+    for (const e of entries) {
+      if (e.extra) continue;
+      const st = modelStats(e.model.root);
+      sumD += st.draws; sumS += st.shadow; sumT += st.tris; cnt++;
+      console.log(`[carStats] ${e.spec.id.padEnd(9)} draws=${st.draws} shadowDraws=${st.shadow} tris=${st.tris} verts=${st.verts}` + (st.far ? ` | far: draws=${st.far.draws} shadowDraws=${st.far.shadow} tris=${st.far.tris}` : ''));
+      if (args.carStats === 'verbose' && e === entries[0]) {
+        e.model.root.traverseVisible((o) => {
+          if (!o.isMesh && !o.isSprite) return;
+          const g = o.geometry, n = g ? (g.index ? g.index.count : g.attributes.position.count) : 0;
+          const path = []; for (let p = o; p && p !== e.model.root; p = p.parent) path.unshift(p.name || p.type);
+          console.log(`[carStats]    ${path.join('/')} tris=${Math.floor(n / 3)} mat=${o.material?.type} cast=${o.castShadow}`);
+        });
+      }
+    }
+    console.log(`[carStats] AVG draws=${(sumD / cnt).toFixed(1)} shadowDraws=${(sumS / cnt).toFixed(1)} tris=${(sumT / cnt).toFixed(0)}`);
+  }
+  // --lod=0|1: lock every car to one LOD (close-up inspection of the far LOD)
+  if (args.lod !== undefined) for (const e of entries) e.model.lockLod?.(parseInt(args.lod, 10) ? 1 : 0);
+  // --dentDemo[=level]: deterministic crash damage on every car (front-left corner, right door, rear, roof) for close-ups
+  if (args.dentDemo) {
+    const lvl = parseFloat(args.dentDemo) || 1;
+    const t0 = performance.now();
+    for (const e of entries) {
+      const d = e.spec.dims, m = e.model;
+      m.update(1 / 60);
+      m.applyDeformation(new THREE.Vector3(d.width * 0.42, 0.05, d.length * 0.49), new THREE.Vector3(-0.5, -0.1, -1), 1.4 * lvl);
+      m.applyDeformation(new THREE.Vector3(-d.width * 0.5, 0.15, 0.1), new THREE.Vector3(1, 0, 0), 1.0 * lvl);
+      m.applyDeformation(new THREE.Vector3(-d.width * 0.2, 0.1, -d.length * 0.5), new THREE.Vector3(0, -0.1, 1), 1.1 * lvl);
+      m.applyDeformation(new THREE.Vector3(0.2, d.height - d.wheelRadius, -0.2), new THREE.Vector3(0.1, -1, 0), 0.8 * lvl);
+      m.setDamageLevel(0.4 * lvl);
+      for (let i = 0; i < 4; i++) m.update(1 / 60);
+    }
+    console.log(`[cars dev] dentDemo: ${entries.length} cars x 4 dents in ${(performance.now() - t0).toFixed(1)} ms`);
+  }
+  // --dentBench: time applyDeformation / normal flush / detach / repair on the real models (browser JIT)
+  if (args.dentBench) {
+    const res = { dent: [], flush: [], detach: [], repair: [], moved: [] };
+    const rnd = (() => { let s = 12345; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; })();
+    for (let round = 0; round < 6; round++) {
+      for (const e of entries) {
+        const d = e.spec.dims, m = e.model;
+        for (let k = 0; k < 6; k++) {
+          const side = Math.floor(rnd() * 4);
+          const p = side === 0 ? new THREE.Vector3((rnd() - 0.5) * d.width, 0.1, d.length / 2) : side === 1 ? new THREE.Vector3((rnd() - 0.5) * d.width, 0.1, -d.length / 2) : new THREE.Vector3((side === 2 ? 1 : -1) * d.width / 2, 0.1 + rnd() * 0.3, (rnd() - 0.5) * d.length * 0.8);
+          const t0 = performance.now();
+          m.applyDeformation(p, p.clone().negate(), 0.4 + rnd() * 1.1);
+          const t1 = performance.now();
+          m.update(1 / 60);
+          const t2 = performance.now();
+          if (round > 0) { res.dent.push(t1 - t0); res.flush.push(t2 - t1); }
+        }
+        const t3 = performance.now();
+        for (const part of ['hood', 'doorL', 'bumperF', 'trunk', 'mirrorL', 'wheelFL']) { const r = m.detachPart(part); r?.object?.userData?.dispose?.(); }
+        const t4 = performance.now();
+        m.repair();
+        const t5 = performance.now();
+        if (round > 0) { res.detach.push((t4 - t3) / 6); res.repair.push(t5 - t4); }
+      }
+    }
+    const st = (a) => { const s = [...a].sort((x, y) => x - y); return `avg ${(a.reduce((x, y) => x + y, 0) / a.length).toFixed(3)} p50 ${s[s.length >> 1].toFixed(3)} max ${s[s.length - 1].toFixed(3)} ms (n=${a.length})`; };
+    for (const k of ['dent', 'flush', 'detach', 'repair']) console.log(`[dentBench] ${k}: ${st(res[k])}`);
+  }
   const focus = entries.find((e) => e.spec.id === focusId) || entries[Math.floor(n / 2)];
   if (args.night) focus.model.setHeadlightReal(true);
   if (args.dumpTex) {
@@ -127,9 +224,13 @@ export async function run(ctx, args) {
   const fov = args.fov ? parseFloat(args.fov) : (camMode === 'orbit' || camMode.startsWith('row') ? 50 : 38);
   ctx.cameraRig?.setOverride?.((cam) => {
     if (cam.fov !== fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
-    const f = focus.model.root.position, L = focus.spec.dims.length;
+    let fe = focus;
     let mode = camMode;
     if (camMode === 'tour') mode = ['front', 'rear', 'side', 'top', 'low'][Math.min(4, Math.floor(t / 1.0))];
+    // gallery: every car gets 2 s (front 3/4 then rear 3/4); screenshot with --shots=1.5,2.5,3.5,... (one per second)
+    if (camMode === 'gallery') { const slot = Math.floor(t / 1.0); fe = entries[Math.floor(slot / 2) % n]; mode = slot % 2 ? 'rear' : 'front'; }
+    if (camMode === 'gallerySide') { fe = entries[Math.floor(t / 1.0) % n]; mode = 'side'; }
+    const f = fe.model.root.position, L = fe.spec.dims.length;
     switch (mode) {
       case 'front': cam.position.set(f.x + 2.6, 2.3, f.z + L * 0.5 + 3.6); look.set(f.x, 0.55, f.z + 0.2); break;
       case 'rear': cam.position.set(f.x - 2.6, 2.3, f.z - L * 0.5 - 3.6); look.set(f.x, 0.55, f.z - 0.2); break;
@@ -137,6 +238,8 @@ export async function run(ctx, args) {
       case 'close': cam.position.set(f.x + 1.6, 1.25, f.z + L * 0.5 + 1.9); look.set(f.x + 0.2, 0.55, f.z + L * 0.3); break;
       case 'top': cam.position.set(f.x + 4.5, 7.5, f.z + 3.5); look.set(f.x, 0.3, f.z); break;
       case 'topdown': cam.position.set(f.x, 10, f.z); cam.up.set(0, 0, 1); look.set(f.x, 0, f.z); cam.lookAt(look); cam.up.set(0, 1, 0); return true;
+      // LOD check: dolly straight back from 10 m to ~130 m over 9 s (LOD switch logged by --lodLog)
+      case 'dolly': { const dd = 10 + Math.min(9, t) * 13.5; cam.position.set(f.x + dd * 0.45, 1.6 + dd * 0.08, f.z + dd * 0.9); look.set(f.x, 0.5, f.z); break; }
       case 'low': cam.position.set(f.x + 4.0, 0.45, f.z + L * 0.7 + 1.0); look.set(f.x, 0.8, f.z); break;
       case 'row': cam.position.set(-3, 5.5, 13.5); look.set(0, 0.4, 0); break;
       case 'rowrear': cam.position.set(3, 5.0, -12.5); look.set(0, 0.4, 0); break;
@@ -149,7 +252,7 @@ export async function run(ctx, args) {
   // ---- demo: dents, flapping/detaching parts, glass, ragdolls
   const demo = !(args.demo === '0' || args.demo === 0 || args.demo === 'false');
   const ragdolls = [];
-  let nextEvent = 1.2, step = 0, repairedAt = -1;
+  let nextEvent = 1.2, step = 0, repairedAt = -1, remoteStep = -1;
   const partsOrder = ['hood', 'doorL', 'bumperF', 'trunk', 'mirrorL', 'spoiler', 'doorR', 'bumperR', 'mirrorR'];
   const doEvent = () => {
     const e = entries[step % n];
@@ -193,6 +296,20 @@ export async function run(ctx, args) {
       env.update(dt, camera);
       if (demo) { nextEvent -= dt; if (nextEvent <= 0) { nextEvent = 1.6; try { doEvent(); } catch (e) { console.error('[cars dev] event failed', e && e.stack || e); } } }
       const headOn = !(args.lights === '0' || args.lights === 0);
+      // --remoteTest: cars behave like REMOTE multiplayer cars (isLocal=false) whose replicated zone damage (Car.damage,
+      // from the net 'dz' field) rises in steps: front, rear, left, right, ... -> CarModel derives deterministic dents
+      if (args.remoteTest) {
+        const step = Math.floor(t / 0.35);
+        if (step !== remoteStep && step < 12) {
+          remoteStep = step;
+          for (const e of entries) {
+            e.fake.isLocal = false;
+            e.fake.damage ||= { front: 0, rear: 0, left: 0, right: 0 };
+            const zn = ['front', 'left', 'rear', 'right'][step % 4];
+            e.fake.damage[zn] = Math.min(1, e.fake.damage[zn] + 0.22);
+          }
+        }
+      }
       for (const e of entries) {
         e.bounce += dt;
         e.fake.velocity.set(0, Math.sin(e.bounce * 7 + e.x) * 1.6, Math.sin(e.bounce * 1.3) * 3);
@@ -201,6 +318,7 @@ export async function run(ctx, args) {
         for (let i = 0; i < 4; i++) e.model.setWheelState(i, { steer: i < 2 ? steer : 0, spin: t * 2, compression: 0.3, suspOffset: 0 });
         e.model.update(dt, e.fake);
         e.model.setLights({ brake: demo && Math.floor(t / 4) % 2 === 1, head: headOn });
+        if (args.lodLog && e.model.lodLevel !== e.lastLod) { if (e.lastLod !== undefined) console.log(`[lod] t=${t.toFixed(2)} ${e.spec.id} -> ${e.model.lodLevel} (cam dist ${camera.position.distanceTo(e.model.root.position).toFixed(1)} m)`); e.lastLod = e.model.lodLevel; }
       }
       for (const r of ragdolls) { try { r.rd.update(dt); } catch (e) { console.error(e); } }
     },
