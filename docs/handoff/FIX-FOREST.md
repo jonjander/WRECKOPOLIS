@@ -88,7 +88,44 @@ node scratch/plot.mjs pinecrest     # (local helper, not committed: top-down lay
 ```
 
 ## Results
-RESULTS_PLACEHOLDER
+All runs were made on a shared PC with 5–8 other agents' Electron instances running. The GPU (RTX 4090) sat at about 25 % utilisation, so absolute FPS is limited by CPU contention.
+
+**20-car AI races** (`--ai=19 --laps=1 --autodrive`, low quality 960x540, final build):
+
+| Track | Finishers | P1 | P20 | Best lap | Errors | Prop overlaps | Respawns |
+|---|---|---|---|---|---|---|---|
+| pinecrest | 20/20 | 85.4 s | 107.1 s | 83.5 s | 0 | prop-prop 0, prop-static 0 (1382 props) | 7, all in the first 30 s |
+| amberwood | 20/20 | 72.0 s | 97.9 s | 64.8 s | 0 | prop-prop 0, prop-static 0 (1462 props) | 3 |
+
+- The 7 pinecrest respawns came from the stock barrel-wall chain-reaction spot after corner 1 (22 barrel blasts as the bunched field arrived).
+- Earlier runs at high quality also finished every car. The pinecrest lap record is 75.6 s.
+
+**Blood mode.** Walkers were present in every run (13–15 crossings, 90–114 crossers). People and dogs cross at the trail crossings; screenshots were checked. Kills stay dead (`deadSpawnViolations=0`).
+
+**Explosions.** `--view=boom --boomTarget=densest` on pinecrest gave 22 chained explosions and 40 props broken: the shockwave and debris work. The new green `fueldrum` chains too.
+
+**Performance.** Spike-profiler A/B under the same contention, high quality 1600x900, 20 cars:
+
+| Track | R.render median | Rapier per step median |
+|---|---|---|
+| suburbs | 19.1 ms | 5.8 ms |
+| pinecrest | 15.3 ms | 5.8 ms |
+| amberwood | 15.3 ms | 4.1 ms |
+
+- On render cost per frame the forest tracks are no more expensive than suburbs.
+- High quality: maximum draws 600–1000, the same range as suburbs (570–1050). Maximum triangles are 0.9–1.18M (suburbs 0.8–0.9M).
+- Low quality, amberwood alone: 59 FPS average.
+- Track build time is 0.7–0.9 s; the forest itself takes 40–110 ms.
+
+**Leaks.** `--dev=world --reload=2` built, rendered and disposed all 7 tracks twice. The counts stayed flat: geometries 3, textures 32 (the cached set), 0 bodies, heap 78 MB.
+
+**Other checks.**
+- `--uiTest`: fails=0.
+- `node src/net/test/session.test.mjs`: all tests passed.
+
+**Visual issues found and fixed.**
+- **Endless sea:** the harbor water plane (2.8 km) showed beyond the terrain edge. Lake/river tracks now clip the water quad to the water bodies and the terrain grid.
+- **Grass through the asphalt:** on steep kickers the 8 m terrain triangles bulged through the road. Under-road terrain on forest tracks now sinks with the road slope. **The same geometry exists on the city tracks' kickers** (`Track._buildTerrain` uses a fixed 0.35 m offset). I did not change those; see "Requests".
 
 ## Known issues / notes
 - The AI does not know that gravel has less grip; it learns online (`gripScale`). Wall contacts are a bit higher than on the city tracks (narrower 16 m road, timber fence close to the shoulder), but every car finished in every run.
@@ -97,5 +134,6 @@ RESULTS_PLACEHOLDER
 - Visual pop: forest tiles beyond 720 m are hidden. In fog this is barely visible; the pine-ridge silhouettes cover the horizon.
 
 ## Requests to other modules
+- **LEAD / WORLD**: `Track._buildTerrain` sinks terrain under the road by a fixed 0.35 m. On steep road sections, mainly kicker ramps, the planar 8 m terrain triangles can poke through the asphalt as a grass patch; I saw it on Amberwood's kicker before fixing it. The forest fix (in `forestTerrainColor`) is `y = min(y, roadY - 0.35 - max(0, slope - 0.04) * 5)`. Applying it to every theme would fix the docks (h 7) and suburbs kickers if they have the same artefact. I left them unchanged to keep this branch out of other tracks.
 - **AI** (optional): `track.gravel[i]` (Uint8Array per path sample) marks loose-surface road. Corner speed could start lower there instead of learning it.
 - **FX** (optional): bridges are `track.bridge[i]`. Splash/dust could switch to wood/metal rumble on the covered bridge.

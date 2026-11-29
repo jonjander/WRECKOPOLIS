@@ -100,6 +100,13 @@ export function forestTerrainColor(track, x, z, rc, d, edge, y, c, n0, n1) {
       if (bo > edge + 4 && d < bo + 1.5) g = patch > 0.62 ? P.lot : mix(P.meadow, P.lot, 0.25); // runoff lots: mown grass, dirt patches
     }
     c = g;
+    // under the road: sink the terrain more where the road is steep (kickers), otherwise the planar 8 m terrain
+    // triangles bulge through the asphalt between their vertices
+    if (rc && d < edge - 0.5) {
+      const S = track.path.samples, n = S.length, a = S[(rc.i + n - 2) % n].position, b = S[(rc.i + 2) % n].position;
+      const slope = Math.abs(b.y - a.y) / (Math.hypot(b.x - a.x, b.z - a.z) || 1);
+      if (slope > 0.04) y = Math.min(y, rc.y - 0.35 - (slope - 0.04) * 5);
+    }
   }
   const wf = track.waterField;
   if (wf) {

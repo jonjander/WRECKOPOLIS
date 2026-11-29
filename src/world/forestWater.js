@@ -60,5 +60,12 @@ export function makeWaterField(W) {
     }
     return best;
   };
-  return { level, sdf, mask: (x, z) => sdf(x, z) > 0, lakes, rivers };
+  /** XZ bounding box of all water bodies grown by `pad` metres. */
+  const bounds = (pad = 0) => {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const l of lakes) { const r = Math.max(l.rx, l.rz); x0 = Math.min(x0, l.x - r); x1 = Math.max(x1, l.x + r); z0 = Math.min(z0, l.z - r); z1 = Math.max(z1, l.z + r); }
+    for (const r of rivers) { x0 = Math.min(x0, r.x0 - r.hw); x1 = Math.max(x1, r.x1 + r.hw); z0 = Math.min(z0, r.z0 - r.hw); z1 = Math.max(z1, r.z1 + r.hw); }
+    return { x0: x0 - pad, x1: x1 + pad, z0: z0 - pad, z1: z1 + pad };
+  };
+  return { level, sdf, mask: (x, z) => sdf(x, z) > 0, lakes, rivers, bounds };
 }

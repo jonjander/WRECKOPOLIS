@@ -674,7 +674,11 @@ class Track {
       const W = 1400;
       const cx = (this.field.x0 + (this.field.nx * this.field.cell) / 2), cz = (this.field.z0 + (this.field.nz * this.field.cell) / 2);
       const y = this.waterLevel;
-      wb.quad(new THREE.Vector3(cx - W, y, cz + W), new THREE.Vector3(cx + W, y, cz + W), new THREE.Vector3(cx + W, y, cz - W), new THREE.Vector3(cx - W, y, cz - W), [0, 0, W / 12, W / 12], [1, 1, 1]);
+      if (this.waterField) { // FIX-FOREST: lakes/rivers: only over the water bodies, never past the terrain edge (no endless sea)
+        const b = this.waterField.bounds(30), tx1 = x0 + (nx - 1) * cell, tz1 = z0 + (nz - 1) * cell;
+        const ax = Math.max(b.x0, x0), bx = Math.min(b.x1, tx1), az = Math.max(b.z0, z0), bz = Math.min(b.z1, tz1);
+        if (bx > ax && bz > az) wb.quad(new THREE.Vector3(ax, y, bz), new THREE.Vector3(bx, y, bz), new THREE.Vector3(bx, y, az), new THREE.Vector3(ax, y, az), [ax / 12, az / 12, bx / 12, bz / 12], [1, 1, 1]);
+      } else wb.quad(new THREE.Vector3(cx - W, y, cz + W), new THREE.Vector3(cx + W, y, cz + W), new THREE.Vector3(cx + W, y, cz - W), new THREE.Vector3(cx - W, y, cz - W), [0, 0, W / 12, W / 12], [1, 1, 1]);
     }
   }
 
