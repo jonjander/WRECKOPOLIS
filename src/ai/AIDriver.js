@@ -1057,7 +1057,10 @@ export class AIDriver {
     const v = car.speed;
     // (re)select target
     this._targetT -= dt;
-    if (this._targetT <= 0 || !this._target || this._isOut(this._target) || this._ghostCar(this._target)) {
+    // a respawn ghost itself cruises instead of hunting: driving through its target would keep it a ghost forever
+    const ghostMe = this._ghostCar(car);
+    if (ghostMe) { this._target = null; this._targetT = 0; }
+    else if (this._targetT <= 0 || !this._target || this._isOut(this._target) || this._ghostCar(this._target)) {
       this._targetT = 0.6 + this.rng.next() * 0.6;
       let best = null, bestScore = Infinity;
       if (cars) for (const o of cars.values()) {
