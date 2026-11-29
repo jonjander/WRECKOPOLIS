@@ -179,7 +179,7 @@ export function createRingOfFire(mode) {
       return { score: sc, s: 100 + rng2.next() * 30, lat: rng2.gauss() * 5 };
     },
     aimTarget() { const r = rings[1]; return { s: r.s, y: r.y + (Math.random() - 0.5) * 2 }; },
-    label() { return 'THREE BURNING HOOPS · STEER LEFT/RIGHT'; },
+    label() { return '3 BURNING HOOPS'; },
     liveLabel() {
       const n = rings.filter((r) => r.passed).length;
       if (!n && !st.singe) return null;

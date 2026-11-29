@@ -468,7 +468,7 @@ export function createSkiJump(mode) {
 
   return {
     reset() { st.rot = 0; st.vT = 0; st.land = null; st.flyT = 0; st.lastD = 0; st.judges = null; st.upT = 0; st.upInit = false; tv.init = false; tv.side = mode.attempt % 2 ? 1 : -1; },
-    onLaunch() {},
+    onLaunch() { if (!mode.autoplay) mode.flashSmall('HOLD GAS = V-STYLE!'); },
     step(dt, R) {
       const rag = mode.ragdoll;
       if (!R.touchdown) {
@@ -542,7 +542,7 @@ export function createSkiJump(mode) {
       return { score: Math.round((distPts(Math.round(d * 2) / 2) + style) * 10) / 10, s: d, lat: rng.gauss() * 3 };
     },
     aimTarget() { const s = K + (Math.random() - 0.5) * 34; return { s, y: hillAt(s) + 1.2 }; },
-    label() { return `K ${K} · HS ${HS} · IN THE AIR HOLD GAS = V-STYLE`; },
+    label() { return `K ${K} · HS ${HS}`; },
     liveLabel(R) {
       if (st.land) return `LANDED ${st.land.d.toFixed(1)} M`;
       return `${st.lastD.toFixed(1)} M${st.vT > 0 && st.flyT - st.vT < 0.5 ? ' · V-STYLE' : ''}`;

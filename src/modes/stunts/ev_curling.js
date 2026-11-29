@@ -260,7 +260,7 @@ export function createCurling(mode) {
     },
     // low, flat skip onto the ice (the slide does the rest); the flight cam frames the landing spot
     aimTarget() { return { s: 44 + Math.random() * 18, y: 0.6 }; },
-    label() { return `HOUSE ${C.HOUSE_S} M · HOLD GAS = SWEEP`; },
+    label() { return `THE HOUSE: ${C.HOUSE_S} M`; },
     liveLabel(R) {
       if (!st.landed) return 'SKIP IT ONTO THE ICE!';
       const f = mode.frameOf(R.pos, fA);

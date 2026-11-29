@@ -150,7 +150,7 @@ export function createFieldGoal(mode) {
       return { score: 0, s: S - 3 - rng.next() * 18, lat: rng.gauss() * W * 0.8 };
     },
     aimTarget() { return { s: st.S, y: H + 2.5 + Math.random() * 7 }; },
-    label() { return `ROUND ${st.idx + 1}: POSTS AT ${st.S} M`; },
+    label() { return `ROUND ${st.idx + 1} · POSTS ${st.S} M`; },
     liveLabel() { return st.crossed ? (st.crossed.good ? "IT'S GOOD!" : 'NO GOOD!') : st.bonk ? 'DOINK!' : null; },
     update(dt) {
       venueCam(mode);
