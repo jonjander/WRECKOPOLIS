@@ -3,7 +3,7 @@
 // sync), crossings, track path, stunt layout. Runs the exe at --quality=low and --quality=high (and, with --web, the
 // browser build in iPhone emulation, which defaults to medium on a phone) and compares the "[det]" fingerprints
 // (src/game/debug.js detDump). At most 2 game instances run at once.
-//   node scripts/web-test/determinism.mjs [--web] [--tracks=downtown,suburbs,docks,boardwalk,scrapbowl,stunt:longjump] [--seed=4242]
+//   node scripts/web-test/determinism.mjs [--web] [--tracks=downtown,suburbs,docks,boardwalk,scrapbowl,derby:skydeck,stunt:longjump] [--seed=4242]
 // Needs `node build.mjs` (and `node build.mjs --web` for --web).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,7 +23,7 @@ const PARTS = ['props', 'roster', 'crossings', 'path', 'stunt'];
 
 function quick(t) {
   if (t.startsWith('stunt:')) return { kind: 'stunt', q: `quick=stunt&stunt=${t.slice(6)}`, a: ['--quick=stunt', `--stunt=${t.slice(6)}`] };
-  if (t === 'scrapbowl') return { kind: 'derby', q: 'quick=derby&track=scrapbowl', a: ['--quick=derby', '--track=scrapbowl'] };
+  if (t === 'scrapbowl' || t.startsWith('derby:')) { const id = t.replace(/^derby:/, ''); return { kind: 'derby', q: `quick=derby&track=${id}`, a: ['--quick=derby', `--track=${id}`] }; }
   return { kind: 'race', q: `quick=race&track=${t}`, a: ['--quick=race', `--track=${t}`] };
 }
 

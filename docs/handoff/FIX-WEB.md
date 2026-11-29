@@ -69,7 +69,7 @@ node scripts/lib/zip.mjs <folder> <out.zip>               # forward-slash zip (r
 npx electron scripts/web-test/browser.cjs --url="http://localhost:8080/?quick=race&autodrive&shot=scratch/a.png&shotAt=8&exitAfter=12" --emulate=iphone --exitOn="exitAfter reached" --timeout=60
 
 node scripts/web-test/crossplay.mjs exe-hosts | web-hosts  # exe <-> browser race over WebRTC, both directions (~2.5 min each)
-node scripts/web-test/determinism.mjs [--web] [--tracks=...] # quality/platform-independent gameplay sets (2 instances at a time)
+node scripts/web-test/determinism.mjs [--web] [--tracks=downtown,derby:skydeck,stunt:skijump,...] # quality/platform-independent gameplay sets (2 instances at a time)
 node scripts/web-test/offline.mjs                           # SW: precache, offline start with the server down, release update
 node src/net/test/webrelay.test.mjs                         # rtc-only browser peer: relay routing when a WebRTC link fails
 ```
@@ -88,7 +88,7 @@ host + joiner + 3 CPU cars, `--netStats` every 2 s during `phase=running`:
 | web hosts → exe joins | 20/20 (`ExeJoiner=ok`) | 20/20 (`WebHost=ok`) | web `Hosting room EWJDK · 2 players · internet ✓` | each side shows the other car + nametag |
 
 Typical line (web joiner): `peers=1 cars=5 remoteCars=4 visible=4 stale=0 frozen=0 … delay=121ms … clock=synced(-3ms)
-phase=running humans: ExeHost=ok(age62,lag175,err2.0m,drawn100%…)`. Post-merge re-run: see the table at the end.
+phase=running humans: ExeHost=ok(age62,lag175,err2.0m,drawn100%…)`. Re-run on the final merged tree: see "Final run" below.
 Mixed builds (`--updTest --fakeBuild`): the exe lobby lists the phone as `WEBPHONE · 4MS · RTC · NEW`; logs on both sides
 `peer … runs build …(electron web)` / `(electron 45.5.0)`; nothing is offered or downloaded. Leader migration exe → web
 (exe quit in the lobby): the web client became host ("You are the host now").
@@ -108,6 +108,7 @@ position), crowd roster (ids + schedules), crossings, track path, stunt layout:
 | docks | 973 / 298 | identical | identical |
 | boardwalk | 932 / 331 | identical | identical |
 | scrapbowl (derby) | 301 props | identical | identical |
+| parkinglot, figure8, skydeck (FIX-DERBY2 arenas, from main) | 190 / 45 / 69 props | identical | identical |
 | pinecrest, amberwood (forest, from main) | 1382 / 420, 1462 / 398 | identical | identical |
 | stunt longjump, skijump, curling | layout hash | identical | identical |
 
@@ -119,8 +120,21 @@ controlled); with the **server stopped** the second visit boots build 1001 from 
 build 1002 published → `new version installed and waiting` → toast `NY VERSION — startar om…` in the menu → reload →
 `[web] build 1002`.
 
-**Exe unaffected**: `--uiTest` → `DONE fails=0`; `node src/net/test/{mesh,session,replicator,carnet}.test.mjs` all pass
-(post-merge numbers below). `index.html`, `electron/*` untouched; exe bundle = same sources with `IS_WEB=false`.
+**Exe unaffected**: `--uiTest` → `DONE fails=0`; `node src/net/test/{mesh,session,replicator,carnet}.test.mjs` and
+`src/update/test/update.test.mjs` all pass. `index.html`, `electron/*` untouched; exe bundle = same sources with `IS_WEB=false`.
+
+**Final run on the fully merged tree** (main incl. fix/touch, fix/derby2, fix/drivestunts, fix/perf3, fix/cars, fix/audio,
+fix/forest, fix/ejectstunts merged into fix/web):
+
+| Test | Result |
+|---|---|
+| cross-play exe hosts → web joins | PASS: 20/20 + 20/20 running windows ok, gameplay fingerprints identical (exe low vs web medium, incl. players) |
+| cross-play web hosts → exe joins | PASS: 20/20 + 20/20, fingerprints identical |
+| determinism (13 events: 6 circuits, 4 arenas, 3 stunts) | PASS: identical on exe low / exe high / browser phone |
+| service worker: precache, offline start with the server down, release update | PASS (3/3) |
+| `--uiTest` | `DONE fails=0` |
+| net tests mesh / session / replicator / carnet / webrelay, update.test | all pass |
+| emulated iPhone after the fix/touch merge | loading screen fills the viewport (`#ui-root` 0,0,932×430, `wk-rootinset` off); race HUD with touch controls renders |
 
 **Browser build in the phone emulation**: menu (QUIT hidden, music track streamed from the site), quick race at medium
 (pixel ratio 1.5 → 1398×645), multiplayer screen (room code only), lobby. Memory at medium mid-race: JS heap 93-120 MB,
