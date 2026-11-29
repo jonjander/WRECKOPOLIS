@@ -43,6 +43,7 @@ const READY_TIME = 2.4;          // s on the start line before attempts 2 and 3 
 const OVER_HOLD = 3.4;           // s the attempt result is shown
 const EVENT_TIME_LIMIT = 222;    // s after GO (session stunt limit is 240 s)
 const NO_TAGS = [];
+const KBD_STEER = (() => { try { return !!args().kbdSteer; } catch { return false; } })();
 const GHOST_PHASE = { ready: 'runup', drive: 'runup', over: 'scored' };
 
 export class DriveChallengeMode extends Mode {
@@ -355,7 +356,10 @@ export class DriveChallengeMode extends Mode {
       if (this.phase === 'drive' && this.attemptT > 1.5 && this.inputEnabled) this._retire = true; // reset key = give up this attempt
     }
     if (this.phase === 'drive') {
-      if (this.autoplay) { try { this.ch.autopilot(car, dt); } catch (e) { console.error('[drive] autopilot', e); } }
+      if (this.autoplay) {
+        try { this.ch.autopilot(car, dt); } catch (e) { console.error('[drive] autopilot', e); }
+        if (KBD_STEER) this._kbdSteer(car, dt); // --kbdSteer: the autopilot steers through a digital keyboard (Mode._kbdSteer)
+      }
       else {
         const inp = this.ctx.input.getDriveInput(dt);
         const en = this.inputEnabled;

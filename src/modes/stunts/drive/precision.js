@@ -41,9 +41,11 @@ export function createPrecision(mode) {
   const gx = [], gz = [];
   let x = 0;
   for (let i = 0; i < N; i++) {
-    const amp = i < 6 ? 6 : i < 12 ? 4.5 : i < 15 ? 2.2 : 0;
-    const step = i < 6 ? 7.5 : i < 12 ? 5.5 : 2.5;
-    if (i >= 15) x = gx[14];
+    // 55 km/h: wide slalom; 70: smaller offsets; 85 (the needle): one small step, then the last 5 gates in a line
+    // (keyboard-steering test, --kbdSteer: lateral steps at 85 km/h overshoot by 0.3-0.4 m, more than the 15 cm room)
+    const amp = i < 6 ? 6 : i < 12 ? 4.5 : 1.6;
+    const step = i < 6 ? 7.5 : i < 12 ? 5.5 : 2;
+    if (i >= 13) x = gx[12];
     else { const want = rng.range(-amp, amp); x = Math.max(x - step, Math.min(x + step, want)); if (Math.abs(x - (gx[i - 1] ?? 0)) < 1.2 && i < 12) x += x >= 0 ? -2.4 : 2.4; }
     gx.push(Math.max(-HALF + 5, Math.min(HALF - 5, x)));
     gz.push(Z0 + i * SP);
@@ -179,12 +181,13 @@ export function createPrecision(mode) {
     onCar(car) { void car; },
 
     resetAttempt(idx) {
-      Object.assign(st, { next: 0, passed: 0, points: 0, lastOff: 0, crossedAt: -1, vTarget: 0, I: 0, end: null, crashGate: -1, centreSum: 0, prevZ: 0, flipT: 0, stillT: 0, crashT: 0, perfects: 0 });
+      Object.assign(st, { backT: 0, next: 0, passed: 0, points: 0, lastOff: 0, crossedAt: -1, vTarget: 0, I: 0, end: null, crashGate: -1, centreSum: 0, prevZ: 0, flipT: 0, stillT: 0, crashT: 0, perfects: 0 });
       st.offs.length = 0;
       // autopilot plan for this attempt (test player; cosmetic randomness is fine here)
       const r = Math.random();
       st.failGate = idx === 2 ? (r < 0.75 ? -1 : 13 + Math.floor(Math.random() * 5)) : idx === 1 ? (r < 0.4 ? -1 : 9 + Math.floor(Math.random() * 8)) : (r < 0.3 ? -1 : 5 + Math.floor(Math.random() * 9));
       st.failSide = Math.random() < 0.5 ? -1 : 1;
+      if (args().apClean) st.failGate = -1; // test: no planned mistake
     },
 
     onStart() { st.vTarget = 0; },
@@ -246,6 +249,8 @@ export function createPrecision(mode) {
       const upY = 1 - 2 * (q.x * q.x + q.z * q.z);
       st.flipT = upY < 0.35 ? st.flipT + dt : 0;
       if (st.flipT > 0.6) return 'flip';
+      st.backT = uz < -0.2 ? (st.backT || 0) + dt : 0; // spun round: the speed lock would drive you back to the start
+      if (st.backT > 1.2) return 'spun';
       if (st.next < N) {
         const i = st.next, z = gz[i];
         if (st.prevZ < z && t.z >= z) { st.lastOff = t.x - gx[i]; st.crossedAt = i; }
@@ -311,8 +316,8 @@ export function createPrecision(mode) {
         sub = st.passed ? `${st.passed} gate${st.passed > 1 ? 's' : ''} · ${score} points` : 'Not a single gate. Bold.';
         title = st.passed === 0 ? 'THE CROWD WANTS A REFUND' : pick(CRASH_QUIPS);
         great = st.passed >= 14;
-      } else if (reason === 'wall' || reason === 'flip') {
-        text = reason === 'flip' ? 'WRONG SIDE UP' : 'INTO THE WALL';
+      } else if (reason === 'wall' || reason === 'flip' || reason === 'spun') {
+        text = reason === 'flip' ? 'WRONG SIDE UP' : reason === 'spun' ? 'WRONG WAY!' : 'INTO THE WALL';
         sub = `${st.passed} gates · ${score} points`;
         title = pick(['THE ROAD IS THAT WAY', 'GPS SAYS NO', 'CREATIVE LINE CHOICE']);
       } else {
