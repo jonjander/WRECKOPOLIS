@@ -21,7 +21,8 @@
 //                          common light/medium prop type (cones, barriers, fence lines, bench rows, bus stops, newsboxes,
 //                          mailboxes, hydrants, crates, pallets, tyres, barrels, lamp posts, signs, stands, gnomes...)
 //                          are placed ACROSS the road every ~70 m of the lap at track build, and every `period` s (default
-//                          2.5) the local car is put 42 m before the next fresh station at 80 / 120 / 160 km/h (cycled).
+//                          3) the local car is put 42 m before the next fresh station at 80 / 120 / 160 km/h (cycled,
+//                          full throttle, wheel straight). --hitShots=N screenshots the first N station hits.
 //                          The AI cars plough through the stations the player skipped. The summary adds prop event counts
 //                          and the frame cost of the first hit / break of every prop type.
 //
@@ -196,7 +197,16 @@ export class SpikeProfiler {
     const onProp = (what) => (e) => {
       if (this.loadedAt === null) return;
       this.propEv[what]++; if (e?.car) this.propEv[what + 'Car']++;
-      if (e?.car && e.car === this.game.mode?.localCar) this._localPropT = this.t;
+      if (e?.car && e.car === this.game.mode?.localCar) {
+        this._localPropT = this.t;
+        // --hitShots=N: screenshots 0.1 / 0.35 / 0.7 s after the first prop event of the local car at each of N stations
+        const nShots = parseInt(args().hitShots, 10) || 0, dbg = this.game.debug;
+        if (nShots && dbg && (this._hitShotN || 0) < nShots && this.t - (this._hitShotT ?? -9) > 1.5) {
+          this._hitShotT = this.t; const k = this._hitShotN = (this._hitShotN || 0) + 1;
+          const pre = args().shotPrefix || 'scratch/hit';
+          for (const d of [0.1, 0.35, 0.7]) dbg.pendingShots.push({ at: dbg.t + d, path: `${pre}_${k}_${e.kind}_${d}.png` });
+        }
+      }
       this._propEvFrame++;
       const key = what + ':' + (e?.kind || '?');
       if (!this._firstSeen.has(key)) { this._firstSeen.add(key); (this._firstNow ||= []).push(key); }
@@ -658,7 +668,7 @@ export class CrashTest {
     this.game = game;
     this.period = typeof a.crashTest === 'string' ? parseFloat(a.crashTest) || 2.5 : 2.5;
     this.cycle = (a.crashOnly ? String(a.crashOnly).split(',') : ['barrels', 'wall', 'car', 'wreck']);
-    if (a.propTest && !a.crashTest) { this.cycle = ['props']; this.period = typeof a.propTest === 'string' ? parseFloat(a.propTest) || 2.5 : 2.5; }
+    if (a.propTest && !a.crashTest) { this.cycle = ['props']; this.period = typeof a.propTest === 'string' ? parseFloat(a.propTest) || 3 : 3; }
     this.step = 0; this.next = 0; this.usedProps = new Set(); this.propN = 0;
     bus.on('game:event-loaded', ({ mode }) => { this.mode = mode; this.next = 0; this.step = 0; this.propN = 0; this.usedProps.clear(); });
   }
@@ -780,6 +790,8 @@ export class CrashTest {
     const s0 = tr.path.sample(best.t - 42 / L);
     const start = s0.position.clone().addScaledVector(s0.right, lat);
     this._place(car, start, s0.tangent, speed, 0.4 + 70 / speed);
+    // hold full throttle, wheel straight through the station (the player's empty input would coast the car down)
+    m.ais.set(car.id, { fixedUpdate() { const c = car.controls; c.throttle = 1; c.brake = 0; c.steer = 0; c.handbrake = false; c.nitro = false; } });
     console.log(`[crash] props -> station ${best.k} (${best.theme}, visit ${best.visits}) at ${(speed * 3.6).toFixed(0)} km/h lateral ${lat}`);
   }
 
