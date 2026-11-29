@@ -138,6 +138,42 @@ event object:
 Nothing else is needed for the hop or the barrier: they live in StuntMode. The barrier sits at landing-frame s ∈ [−1.4, −0.3]
 on the lip; if a new event has no kicker / launches differently, set `barrier: false`.
 
+## Results (evidence: logs + screenshots in `scratch/` of the worktree, git-ignored)
+**Crash barrier vs release** (long jump, same build): crash launches 63.6 / 66.9 / 68.2 / 71.0 m (barrier hit at 26–41 m/s,
+thrown at 21–27°, 0–2 hops); autoplay releases 84–123 m (it often lets go 15–35 m early, from ground level); a late
+release at ~40° near the wall + 2 hops ≈ 135–150 m. Target events: crash → darts MISS (lands ~55 m), hoops AIR BALL (5),
+high jump BONK (0), skipping PLOP (0), bowling 3–4 pins via a slide. Screenshots `s1_crash1_*.png`, `hq_crash1_*.png`
+(1280×720 high: sparks, foam chunks, glass, crumpled nose, red/white beam + yellow cushions + "EJECT BEFORE THE WALL!").
+
+**Hop:** `nudge #1 at t=1.78 y=22.1 s=49.8 vy -1.3 -> 2.2 carrier=true left=1` / `#2 ... left=0`; long-jump releases with
+two hops landed 123 m vs 91–103 m without; `s1_hop1_250.png`, `m3h_hop2_250.png` (white ring under the flyer, `AIR JUMP! ●○`,
+`TAP CTRL TO HOP! HOPS LEFT ●○`).
+
+**`--stuntKeyTest` (real ControlLeft events):** attempt 1 press at 69.9 m → slow-mo 0.25 → meter turned at 59.7° → release →
+`launch angle=16.1 (hud showed 16.1) how=release`, taps at 0.70 s and 1.30 s of flight → `nudge #1`, `nudge #2`
+(`HOPS: taps=2 nudgesUsed=2`); attempt 2 held → meter turned 3× → `CRASH into the barrier at 40.7 m/s (held through)`,
+no hop while held, keyup + tap → `nudge #1`; attempt 3 never pressed → `CRASH ... (never pressed)`.
+
+**Run-ups:** S-curve (`sc_1.5.png` from the intro cam, `sc_9.png` in the bend): autopilot 42.0 m/s in the eject zone vs 42.7
+straight. Obstacles (`ob_start.png`, `hq_7.5.png`, `hq_8.6.png`): 32–39 obstacles in 6 gates; the autopilot weaves with 0–1
+hits (`obstacle hit hay at s=-138 car 26.8 m/s`); before the margin fix it clipped 2 per run (−10…−13 %).
+
+**Rounds + tie-breaks:**
+- Bowling, real scoring (autoplay, obstacles): `FRAME 1/3 · BALL 1` 2 pins → `BALL 2` 4 → ... 6 balls, total 18.
+- Offline bowling vs the house crew, `--stuntScore=10 --cpuScore=10`: everyone 90 after 5 balls (X X XXX) → `TIE-BREAK round 1`
+  (6 players) → local STRIKE vs CPU 4–6 pins → `YOU WIN THE TIE-BREAK`, rank 1.
+- Offline darts, all 150: local T20 = 60 wins round 1; another run local MISS → out (`final (not in the tie-break)`), the
+  CPUs' rounds 2+ settle at once.
+- **Host + join** (2 instances, `--stuntScore` forced ties, `--cpuScore=0`): darts — both 150 → round 1 host MISS 0, P2 OUTER
+  BULL 25 → `winner=P2` on BOTH peers, session winner P2. Bowling (obstacle run-up) — both 90 → round 1 host STRIKE, P2 7
+  pins → `winner=host` on both, host rank 1 / P2 rank 2, session `winner=Host`. Screenshots `m3j_tb1_600.png`
+  (`TIE-BREAK! SUDDEN DEATH: YOU vs HOST`, scorecard F1 X 30 / F2 X 60 / F3 XXX 90, `PINS` column, TB badges),
+  `m3h_tbdone1_600.png` (`YOU WIN THE TIE-BREAK!`).
+- `TIME!`: never driving → `attempt 1 scored 0 (TIME!)` at 25.0 s, ×3, `final`, event over (never stuck).
+
+**Other:** `--spikeProf` stunt run with obstacles + crash + hops: `newProgFrames=0`, p99 17.4 ms. `--uiTest` fails=0.
+`node src/modes/stunts/format.test.mjs` 40/40, `ghosts.test.mjs` 49/49, `src/net/test/session.test.mjs` all passed.
+
 ## How to test
 ```
 node build.mjs
@@ -156,3 +192,31 @@ scored X ... total= shots=[...]`, `TIE-BREAK round k: group=[...] need=[...]`, `
 `--stuntKeyTest` (real DOM key events): attempt 1 press in the zone → hold 2.6 s → release → **two taps in the air = two
 hops**; attempt 2 press and keep holding → **crash launch** (no hop while still held) → release in the air → tap = hop;
 attempt 3 never press → crash at full speed.
+
+## Known issues / notes
+- Autoplay is deliberately imperfect: ~10 % of attempts hold into the barrier and ~7 % never press (crash paths stay
+  exercised), and it sometimes lets go 15–35 m early. Its scores are not a measure of what a human can do.
+- Ghost cars of other players drive through your obstacles without knocking them (ghosts are visual only).
+- A tied human who disconnects is dropped from the tie-break group. A peer that stays "connected" but never sends its
+  tie-break attempt makes the others wait until the event time limit (190 s, bowling 228 s), then everyone reports.
+- Only the top position is tie-broken; lower ties are ordered by best single shot, then player id.
+- `--stuntScore` / `--cpuScore` / `--cpuTbScore` must be identical on every instance of a test (CPU plans must match).
+- The crash barrier assumes a kicker lip at landing-frame s = 0 (both stadium builders). An event that launches some
+  other way should set `barrier: false`.
+- Bowling's 7 balls + up to 3 tie-break rounds fit in the 228 s mode limit (session hard limit 240 s); a tie-break that
+  would run past it is cut and everyone reports at limit − 3 s.
+- The bowling scorecard and the leaderboard header use inline styles inside the stunt panel (no styles.js change);
+  checked at 960×540 and 1280×720.
+
+## Requests to other modules
+- **AUDIO:** a cartoony "boing/pfft" one-shot for the hop would beat `whoosh` + `nitro_burst`; a crowd "ooooh" swell for
+  the tie-break announcement.
+- **UI:** the scorecard / `TB` badge inline styles could move into `styles.js` (`.wk-stunt .card`).
+- **FIX-EJECTSTUNTS / new stunt authors:** see "Event-interface hooks" above (`format`, `runways`, `barrier`,
+  `crashAngle`, `reset(idx, shot)`, `aiAttempt(rng, skill, idx, info)`).
+
+## Files touched outside src/modes/stunts (merge risk)
+`src/world/stadium.js` (runway block + `st.runway`, bunting/billboard positions), `src/ui/hud.js` (`_stunt()` only),
+`src/ui/screens.js` (4 lines: results header + TB badge, loading sub, pause label, `stuntList` sub), `src/ui/data.js`
+(stunt tips + help line), `src/modes/index.js` (EVENT_TYPES stunt line), `src/game/debug.js` (2 comment lines),
+`docs/handoff/MODES.md` (one pointer line).
