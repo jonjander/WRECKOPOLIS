@@ -10,7 +10,68 @@ barrels, lamp posts, signs, stands, gnomes, planters.
 jerk at 80-160 km/h while the speedo stayed up). The cause was an exception that had been silently swallowed since
 FIX-HANDLING (section 1). The rest of the branch removes per-hit and per-step CPU and garbage costs.
 
-__RESULTS__
+## Results
+**The PC was saturated by other agents' game instances for the whole session.** Total CPU was 40-100 %. `cpuCal` was
+0.3-0.6 ms; on a quiet machine it is 0.20. Frame-time numbers therefore swing 2-3× from run to run. The rows below
+come from interleaved base/new runs; base = current `main` plus the same profiler.
+
+The machine-independent metrics:
+
+| metric (gauntlet, downtown, high, 1600×900, median of 3) | base | new |
+|---|---|---|
+| local car steps that moved < 0.9 × v·dt (the hitch), per 45 s | **86 / 97 / 106** (r1 / r2 / r3) | **0 / 0 / 9** |
+| ... of those < 0.5 × v·dt (car nearly stopped) | 33 / 43 / 36 | **0 / 0 / 1** |
+| frames where a moving prop is drawn frozen (`--wakeCheck`) | 178 | **1-3** |
+| JS heap allocation | 38-44 MB/s | **15-22 MB/s** |
+| GC drops per run | 64-71 | **28-37** |
+| `physics.removeBody` per break | 0.25 ms quiet, 0.4-0.7 ms loaded | 0 (parked) |
+| `props.break` per call (loaded PC) | 1.9-2.5 ms | 1.3-1.4 ms |
+| Rapier ms/step with < 25 live debris (r3) | 2.41 / 3.03 / 3.04 | 2.13 / 1.84 / 1.96 |
+| shader programs compiled after load, first hit of any prop type | 0 | 0 |
+
+Frame times, interleaved medians of 3 runs:
+
+| round | load | p50 | p95 | p99 | max | > 25 ms | > 33 ms | > 50 ms | SIM p99 | worst first-use frame (work) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| r1, 7 AI | very high (cpuCal 0.3-0.5) | 23.3 → **20.0** | 68.6 → **44.2** | 93.0 → **59.7** | 165 → **82** | 641 → 696 | 419 → **300** | 171 → **52** | 68.7 → **36.1** | 107 → **48** ms |
+| r2, 7 AI | very high (0.3-0.5) | 23.9 → 24.7 | 54.9 → 50.0 | 66.2 → 76.2 | 172 → 150 | 804 → 827 | 378 → 331 | 140 → 93 | 44.2 → 56.2 | 64 → 74 ms |
+| r3, no AI (`--ai=0`) | high (0.3) | 16.7 → 16.7 | 17.8 → 18.3 | 22.4 → 22.6 | 73 → 70 | 18 → 17 | 8 → 8 | 4 → **1** | 11.1 → **10.0** | 26 → 26 ms |
+
+Notes on the frame-time rows:
+- In r2, two of the three new runs had 51 and 55 explosions against 4-34 in base: AI cars set off the explosive
+  clusters near the stations.
+- In r3, two new runs had 34-38 explosions against 4 in every base run. The props the car kicks now fly up and ahead as
+  designed (section 1), reach the road-works barrels further down the road and start chains (a gameplay side effect, see
+  "Visual change").
+
+So the new runs did more work in total, and frame-time medians mostly track the machine load.
+
+What is left over 25 ms in the quietest runs (r3), by cause:
+- **GC pauses** landing between our ticks: `heap-15 to -26 MB` frames with 17-23 ms outside our tick. They are half as
+  frequent now (allocation more than halved).
+- **Contention**: frames where render, Rapier and everything else run 2-4× slower together, followed by 3-5 catch-up
+  steps.
+- **Compositor/OS gaps**: `outside` 16-60 ms with little work.
+
+No remaining spike is caused by a prop hit itself. The p99 ≤ 18 ms and "no frame > 25 ms" targets could not be checked:
+I never got a quiet window. The only quiet runs (cpuCal 0.20) were early, of the old build: p99 17.2-18.3 ms, max
+27-36 ms, 1-4 frames > 25 ms.
+
+**Crash test regression** (`--crashTest`, 2 interleaved pairs, cpuCal 0.2-0.6, too noisy for frame times):
+- handler costs are unchanged: `ev:explosion` 1.6-1.7 ms per explosion in both builds, `props.blast` 0.6-0.8 ms,
+  `props.break` 1.57 → 1.48 ms per call;
+- Rapier with < 25 debris: 3.15 / 3.74 → 1.95 / 3.08 ms per step;
+- allocation 41-53 → 22-30 MB/s;
+- `newProgFrames` 0 in both.
+
+**Derby** crash test (new, loaded PC): p99 49.8 ms (cpuCal 0.5), SIM p99 22.6 ms, 0 programs after load, no errors.
+
+**Other checks**:
+- `--uiTest`: fails=0.
+- Cup flow `--quick=cup --events=3 --eventSecs=8 --autoflow` (docks race → scrapbowl derby → hoops stunt → podium →
+  attract): no errors.
+- Forest track (pinecrest, `--aiPlow=2` along the shoulder, after merging main): 0 wake lag, first-use frames of all
+  forest props with no new programs, no errors.
 
 ## How to run it
 ```
@@ -92,6 +153,13 @@ Fix (`props.js`):
 by the bumper. Screenshots: `scratch/hits2/{base,new}_*` in my worktree. Breaks, debris, score and nitro are unchanged
 (the break is rated before the kick).
 
+**Gameplay side effect for the lead/owner to judge:** at 160 km/h a kicked cone flies about 1 s and lands up to ~50 m
+ahead. In the gauntlet that more often reaches road-works explosive barrels further down the road and sets off a chain
+the player didn't hit directly (r3: 34-38 explosions in 2 of 3 new runs against 4). The kick strength is the
+FIX-NORESPAWN/FIX-HANDLING formula in `_carSmack`: 1.1 × car velocity, plus 0.3 × speed sideways, plus a hop of
+`(1.5 + 0.12 × speed) × (tall ? 0.5 : 1)` m/s. Lower the hop to keep props closer to the ground if wanted. The
+car-transparency, which is what removes the hitch, does not depend on it.
+
 ### 2. Broken prop bodies were removed mid-race
 - `physics.removeBody` cost **0.25 ms on average per break** in the race world (0.7 ms worst on a quiet PC; under load it
   measured 0.4-0.7 ms per call), about a quarter of `props.break`.
@@ -116,7 +184,8 @@ by the bumper. Screenshots: `scratch/hits2/{base,new}_*` in my worktree. Breaks,
   count disagrees between the JS map and the WASM set. Otherwise it costs O(1). Any unknown rapier.js layout falls back
   to the full sync.
 - In game, `F.rapier` allocation went from 26.9 to 0.10 MB/s, and the total JS heap allocation of the gauntlet from
-  about 40-45 to about 21-25 MB/s. GC drops went from 60-73 to 34-45 per run.
+  38-44 to 15-22 MB/s. GC drops went from 64-71 to 28-37 per run. GC drops of 15-26 MB are what still causes some
+  of the remaining 25-32 ms frames (17-23 ms spent outside our tick).
 
 ### 4. Props woken by other props froze, then jumped
 - A prop that something other than a car or explosion woke (a kicked cone flying into the next row, a fence line whose
@@ -128,8 +197,9 @@ by the bumper. Screenshots: `scratch/hits2/{base,new}_*` in my worktree. Breaks,
 - Two complementary fixes (`props.js`):
   - prop colliders also send COLLISION_EVENTS: a collision start activates a resting prop the same step
     (`_onCollide`, about 17 events/s in the gauntlet);
-  - each prop that wakes puts its resting neighbours (4.5 m, 4 m grid, 1.5 s, cap 320) on a watch list that is checked
-    every frame. This covers island wakes, i.e. touching fences or pallets woken without a new contact.
+  - each prop that wakes puts its resting neighbours (4.5 m, 4 m grid, 1.5 s, cap 200; not for blast wakes) on a watch
+    list that is checked every frame. This covers island wakes, i.e. touching fences or pallets woken without a new
+    contact.
 
   Each alone left 122-145 lag frames. The round-robin scan stays as a safety net with 48 instead of 96 calls per frame.
 
@@ -152,8 +222,6 @@ by the bumper. Screenshots: `scratch/hits2/{base,new}_*` in my worktree. Breaks,
 - The swept-body query (`car.sweep`) costs about 7 µs per car per step. The unpin/stall detector costs about 15 µs per
   step and `_separate` about 55 µs every 2nd step.
 - No `console.log` in hot paths (only behind `--propScan` / `--stats`).
-
-__NUMBERS__
 
 ## Files
 In scope:
