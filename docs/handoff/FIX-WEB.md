@@ -50,8 +50,9 @@ on a real iPhone (list under "Safari / device risks").
 
 **For FIX-TOUCH** (what this branch exposes): `import { platform, IS_WEB } from '../core/env.js'` (`platform.isTouch`,
 `isMobile`, `isIOS`, `isStandalone`; `?touch=1` forces touch for desktop tests), `<html>` classes `wk-web wk-touch wk-mobile
-wk-ios wk-standalone`, safe-area CSS vars `--sa-t --sa-r --sa-b --sa-l`. In the web build `#ui-root` is inset by the safe
-area (canvas stays full-bleed); controls that want the full screen can live outside `#ui-root` or use the vars. The canvas
+wk-ios wk-standalone`, safe-area CSS vars `--sa-t --sa-r --sa-b --sa-l`. Canvas and `#ui-root` are full-bleed in the web
+build (lead decision after the fix/touch merge: full-screen backgrounds such as the loading screen must fill the strips
+beside the Dynamic Island); FIX-TOUCH's `.wk-safe` wrapper (src/ui/UI.js) insets the HUD, menus and toasts. The canvas
 has `touch-action: none`; `html` has `touch-action: manipulation` (no double-tap zoom). Inputs keep text selection.
 Audio unlock is handled here (any `touchend` on the page). The ROOM CODE `<input>` (menu.js) is a normal input, so the
 iOS keyboard appears when it's focused by a tap.
@@ -183,7 +184,8 @@ compare the `[det]` line (`?detDump`) of a phone and a PC on the same seed.
    support Range).
 5. iOS standalone PWA lifecycle: storage is separate from Safari; long background stays may reload the app (state lost,
    room rejoin via the lobby / REJOIN LAST GAME); WebGL context restore → reload with rejoin (implemented, untested on iOS).
-6. Safe-area insets (Dynamic Island left/right in landscape, home indicator bottom): `#ui-root` is inset; emulation reports 0.
+6. Safe-area insets (Dynamic Island left/right in landscape, home indicator bottom): handled by the touch UI's `.wk-safe`
+   wrapper, backgrounds full-bleed; the emulation reports 0 insets, so only the device shows the real strips.
 7. Minimum: iOS 15.4 (WebGL2, `crypto.randomUUID` used by trystero); recommended iOS 16.4+ (wake lock) / 17+ (audio session).
 8. Self-signed HTTPS on the LAN is not enough for iOS (no service worker / home-screen app with an untrusted cert): test the
    phone on a real HTTPS host.

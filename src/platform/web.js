@@ -10,7 +10,8 @@
 //   sw.check()                  ask the host for a newer version now (rate-limited)
 //
 // <html> classes for CSS (FIX-TOUCH / HUD): wk-web always, wk-touch, wk-mobile, wk-ios, wk-standalone. Safe-area insets
-// are exposed as CSS vars --sa-t/--sa-r/--sa-b/--sa-l (index.html of the web build); #ui-root is inset by them.
+// are exposed as CSS vars --sa-t/--sa-r/--sa-b/--sa-l (index.html of the web build). #ui-root is full-bleed; the touch
+// UI's .wk-safe wrapper (src/ui/UI.js) insets the HUD, menus and toasts.
 import { getEnv, platform, IS_WEB, WEB_BUILD, GAME_VERSION } from '../core/env.js';
 import { settings } from '../core/settings.js';
 import { bus } from '../core/events.js';

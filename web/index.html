@@ -20,14 +20,16 @@
   <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <!--STARTUP_IMAGES-->
   <style>
-    /* safe-area hooks (notch / Dynamic Island / home indicator): the canvas stays full-bleed, the UI layer is inset */
+    /* safe-area hooks (notch / Dynamic Island / home indicator) as CSS vars. #ui-root is NOT inset: full-screen
+       backgrounds (loading screen, menus) fill the strips beside the Dynamic Island; the touch UI's .wk-safe wrapper
+       (src/ui/UI.js, FIX-TOUCH) insets the HUD, menus and toasts itself */
     :root { --sa-t: env(safe-area-inset-top, 0px); --sa-r: env(safe-area-inset-right, 0px); --sa-b: env(safe-area-inset-bottom, 0px); --sa-l: env(safe-area-inset-left, 0px); }
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; user-select: none; cursor: default; }
     html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; }
     body { position: fixed; inset: 0; overscroll-behavior: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
     input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
     #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
-    #ui-root { position: fixed; top: var(--sa-t); right: var(--sa-r); bottom: var(--sa-b); left: var(--sa-l); pointer-events: none; overflow: hidden; font-family: 'Arial Black', Impact, sans-serif; color: #fff; }
+    #ui-root { position: fixed; inset: 0; pointer-events: none; overflow: hidden; font-family: 'Arial Black', Impact, sans-serif; color: #fff; }
     #ui-root .interactive { pointer-events: auto; }
     #boot { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 14px; align-items: center; justify-content: center; color: #ffcc00; font: 900 32px 'Arial Black', Impact, sans-serif; letter-spacing: 4px; font-style: italic; text-shadow: 4px 4px 0 #c0102a; text-align: center; padding: 0 16px; }
     #boot small { font: 700 13px Arial, sans-serif; letter-spacing: 1px; font-style: normal; color: #fff; text-shadow: none; opacity: .75; }
