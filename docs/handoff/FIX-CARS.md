@@ -15,17 +15,18 @@ visible; the two headlight flare sprites add 2 draws only while the car faces th
 
 | car | tris before | tris near (after) | x | tris far LOD | draws before | draws near / far | shadow draws before | after near / far |
 |---|---|---|---|---|---|---|---|---|
-| brute (muscle) | 6712 | TRIS_brute | | FAR_brute | 38 | 4 / 2 | 16 | 3 / 1 |
-| vandal (sedan) | 6684 | TRIS_vandal | | FAR_vandal | 36 | 4 / 2 | 15 | 3 / 1 |
-| stallion (coupe) | 6414 | TRIS_stallion | | FAR_stallion | 40 | 4 / 2 | 18 | 3 / 1 |
-| hauler (pickup) | 6764 | TRIS_hauler | | FAR_hauler | 37 | 4 / 2 | 17 | 3 / 1 |
-| mule (wagon) | 6980 | TRIS_mule | | FAR_mule | 37 | 4 / 2 | 15 | 3 / 1 |
-| bug (hatch) | 6222 | TRIS_bug | | FAR_bug | 37 | 4 / 2 | 16 | 3 / 1 |
-| boxer (van) | 6668 | TRIS_boxer | | FAR_boxer | 32 | 4 / 2 | 14 | 3 / 1 |
-| wedge (wedge) | 6768 | TRIS_wedge | | FAR_wedge | 38 | 4 / 2 | 16 | 3 / 1 |
-| **average** | **6652** | **TRIS_avg** | **X_avg** | **FAR_avg** | **36.9** | **4 / 2** | **15.9** | **3 / 1** |
+| brute (muscle) | 6712 | 14320 | 2.13x | 6428 | 38 | 4 / 3 | 16 | 3 / 2 |
+| vandal (sedan) | 6684 | 13956 | 2.09x | 5938 | 36 | 4 / 3 | 15 | 3 / 2 |
+| stallion (coupe) | 6414 | 14130 | 2.20x | 6334 | 40 | 4 / 3 | 18 | 3 / 2 |
+| hauler (pickup) | 6764 | 15016 | 2.22x | 7350 | 37 | 4 / 3 | 17 | 3 / 2 |
+| mule (wagon) | 6980 | 15092 | 2.16x | 6702 | 37 | 4 / 3 | 15 | 3 / 2 |
+| bug (hatch) | 6222 | 13364 | 2.15x | 6378 | 37 | 4 / 3 | 16 | 3 / 2 |
+| boxer (van) | 6668 | 14540 | 2.18x | 6138 | 32 | 4 / 3 | 14 | 3 / 2 |
+| wedge (wedge) | 6768 | 14232 | 2.10x | 6348 | 38 | 4 / 3 | 16 | 3 / 2 |
+| **average** | **6652** | **14331** | **2.15x** | **6452** | **36.9** | **4 / 3** | **15.9** | **3 / 2** |
 
-Near = body + glass + driver (2). Far = body + glass (driver hidden, interior/small details/fine wheels not drawn).
+Near = body + glass + driver (2 meshes). Far = body (shared range) + far-only mesh (coarse wheels, cabin block) + glass; driver,
+interior, small details and fine wheels are not drawn. Shadow pass: near = body + driver (2), far = body + far-only mesh.
 
 ### Performance (interleaved base/new runs, 3 each; this PC had ~30 other Electron instances running, so FPS is noisy)
 **Showroom, 20 cars on screen, all at full detail** (`--dev=cars --many=12 --demo=0 --cam=row --spikeProf --stats`, high):
@@ -38,11 +39,34 @@ Near = body + glass + driver (2). Far = body + glass (driver hidden, interior/sm
 
 **20-car race** (`--quick=race --track=downtown --autodrive --ai=19 --stats --spikeProf`, high, 1600x900):
 
-RACE_TABLE
+| run (base / new) | frame gap p50 | FPS avg | draws (whole frame) | tris | render CPU (R.render) | contention: F.rapier, cpuCal |
+|---|---|---|---|---|---|---|
+| pair 1 | 89.0 / 57.1 | 10.9 / 13.8 | 729 / 266 | 645k / 699k | 27.8 / 12.2 ms | 29.4 / 22.2 ms, 0.5 / 0.6 |
+| pair 2 | 28.6 / 27.0 | 24.0 / 29.3 | 638 / 263 | 637k / 717k | 14.0 / 9.0 ms | 9.6 / 8.7 ms, 0.3 / 0.5 |
+| pair 3 | 24.5 / 41.0 | 25.2 / 22.4 | 530 / 251 | 614k / 678k | 12.2 / 10.9 ms | 8.4 / 15.0 ms, 0.3 / 0.5 |
+| **median** | 28.6 / 41.0 | 24 / 22 | **638 -> 263 (-59 %)** | 637k -> 699k (+10 %) | **14.0 -> 10.9 ms** | 9.6 / 15.0 ms |
+
+The PC was saturated by other agents' test runs during all of this (FPS 10-30 in BOTH builds, physics alone 8-29 ms per
+frame), and the new runs happened to be more contended (higher F.rapier / cpuCal), so frame times/FPS are not a valid
+comparison here. What the change controls: draw calls -59 % for the whole race frame (city included), render CPU lower
+in every pair despite the heavier contention, triangles +10 % (far LOD). The clean car-only comparison is the showroom
+above (20 cars on screen: 39 -> 60 FPS, render CPU 20.6 -> 8.9 ms).
 
 **Crash test** (`--quick=race --track=downtown --autodrive --crashTest --spikeProf`, 40 s, ~55 explosions, 8 cars):
 
-CRASH_TABLE
+| run (base / new) | frame gap p50 | p99 | frames > 50 ms | render CPU | car.dent ms total/calls/worst frame | car.detach | new programs |
+|---|---|---|---|---|---|---|---|
+| pair 1 | 43.0 / 20.3 | 77.3 / 60.7 | 226 / 37 | 13.4 / 7.2 | 9/41/1.7 vs 21/44/8.8 | 22/68/3.7 vs 26/64/5.9 | 0 / 0 |
+| pair 2 | 38.6 / 16.7 | 117 / 73.8 | 196 / 69 | 14.7 / 4.8 | 13/51/1.5 vs 21/53/4.5 | 41/87/15.5 vs 21/78/5.3 | 0 / 0 |
+| pair 3 | 27.3 / 17.3 | 60.7 / 46.9 | 31 / 12 | 10.1 / 5.7 | 8/56/1.3 vs 18/46/3.8 | 16/62/2.6 vs 23/70/4.7 | 0 / 0 |
+| **median** | **38.6 -> 17.3** | **77.3 -> 60.7** | **196 -> 37** | **13.4 -> 5.7** | | | **0 / 0** |
+
+Same caveat (these new runs were less contended: F.rapier 12 vs 5 ms). In these runs the worst dent frames were higher
+than base (3.8-8.8 ms, two big head-on dents in one frame): the vertex loops were still running unoptimised in the first
+crashes. Fixed afterwards by precomputing the fold axes and a longer one-time warm-up (28 dents on the first car built,
+~30 ms behind the loading screen). After the fix (`--carProf`, 30 s crash test): **car.dent 11 ms / 30 calls, worst frame
+1.6 ms**; derby crash test: **car.dent 14 / 63 / 2.6, p99 23.4 ms, newProgFrames 0**. Detach worst frames (~5 ms) are
+frames where a wreck explodes and 9 parts come off at once (~0.55 ms each; base had up to 15.5 ms).
 
 **Micro-benchmark** in the browser (`--dev=cars --demo=0 --dentBench`, 240 random dents, 40 detach rounds, warm JIT):
 
@@ -97,10 +121,12 @@ CRASH_TABLE
   texture tinted by the seat colour), rear bench, 3-spoke steering wheel, gear lever, rear-view mirror. Glass opacity
   0.84 -> 0.74 so the interior and driver read through it.
 
-### 3. LOD (free switch)
-- One index buffer ordered `[near-only | shared | far-only]`: near LOD = `drawRange(near+shared)`, far LOD =
-  `drawRange(shared+far)`. Far-only = 12-segment wheels (inside the fine ones) and a low dark cabin block. Dents move
-  shared vertices, so both LODs show them; switching costs one `setDrawRange`.
+### 3. LOD (nearly free switch)
+- One vertex buffer; triangles ordered `[near-only | shared | far-only]`. The body mesh's index holds near-only + shared:
+  near LOD = all of it, far LOD = `drawRange(shared)`. The far-only triangles (12-segment wheels inside the fine ones, a
+  low dark cabin block) are a second small mesh sharing the same vertex buffers, visible only at far LOD (kept separate so
+  bakes of the visible meshes, e.g. the stunt ghosts, never contain both wheel versions). Dents move shared vertices, so
+  both LODs show them; switching = one `setDrawRange` + one visibility flag.
 - Decided per car in the body mesh's `onBeforeRender` from the main camera: far beyond **72 m** (normalised to a 60° FOV,
   so a zoomed/telephoto camera keeps detail longer; 60 m on medium, 45 m on low), back to near below 0.84 x that
   (hysteresis). Far LOD also hides the driver (2 draws + 2 shadow draws). `model.lockLod(0|1|null)` for tests.
@@ -180,10 +206,9 @@ node scratch/tmpl_test.mjs   (scratch, git-ignored)                             
 - **Outside scope**: `src/render/prewarm.js` (import + 3 lines in `lazyMaterialExtras`). Nothing else.
 
 ## Known issues / limits
-- **Stunt ghosts** (`src/modes/stunts/ghosts.js` `_bake`) bake every triangle of the car mesh, ignoring the LOD draw
-  range, so a translucent ghost also contains the far-only coarse wheels (inside the fine ones) and the low far cabin
-  block; slightly denser wheels/cabin in the ghost, nothing visible on solid cars. Request (MODES): respect
-  `geometry.drawRange` when baking (one line: take the index slice `drawRange.start .. start+count`).
+- **Stunt ghosts** (`src/modes/stunts/ghosts.js` `_bake`, not touched) keep working: they bake the visible meshes
+  (full-detail body + glass + driver; the far-only mesh is hidden at bake time). Every opaque part now gets the paint
+  shade in the ghost (one material), so ghost wheels/chrome are tinted like the body (was 0.75 grey).
 - The seated driver is unchanged (`src/ragdoll/character.js` is shared with the ragdolls and pooled by FIX-HITCH2; a
   better driver means re-baking those parts, not done here).
 - Triangles roughly doubled at full detail (~2.2x incl. the driver); the far LOD still has the full shell (~6.4k tris), so
