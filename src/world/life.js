@@ -155,7 +155,7 @@ export class LifeSystem {
     }
     // steam vents (city / docks) and lawn sprinklers (suburbs / beach)
     this.emitters = [];
-    if (!T.isArena && T.path && T.rights) {
+    if (!T.isArena && T.path && T.rights && theme !== 'forest') { // (no lawn sprinklers in the woods)
       const S = T.path.samples, n = S.length;
       const vents = theme === 'downtown' || theme === 'industrial';
       const step = Math.max(40, Math.floor(n / (vents ? 14 : 18)));

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { addBuilding, addBillboard, addHouse, addContainerStack, addCrane, addStaticTree, TINTS } from './buildings.js';
 import { atlasCount, atlasUV, makeLabelTexture } from './textures.js';
 import { col, shade, MeshBuilder } from './geom.js';
+import { forestLandmarks, decorateForest } from './forest.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
@@ -64,6 +65,11 @@ const THEMES = {
     sidewalk: ['palm', 'trash', 'bench', 'stand', 'ball', 'potty', 'newsbox', 'lamp'],
     lampEvery: 30,
   },
+  // FIX-FOREST: gravel shoulders with reflector posts, trail signs, saplings, firewood, hay (src/world/forest.js)
+  forest: {
+    sidewalk: ['trailsign', 'sapling', 'sapling', 'hay', 'woodpile', 'cooler', 'stump', 'bench', 'picnic', 'crate', 'roundbale', 'sapling'],
+    lampEvery: 18, lampKind: 'marker',
+  },
 };
 
 function pickWeighted(rng, list) {
@@ -102,6 +108,7 @@ export function decorateTrack(track, rng) {
   placeAlleyBuildings(ctx);
   if (cfg.filler) placeFiller(ctx);
   if (L.landmarks) for (const lm of L.landmarks) placeLandmark(ctx, lm);
+  if (theme === 'forest') forestLandmarks(ctx); // FIX-FOREST: bridges, lumber mill, campsite, covered bridge, waterfall ...
   placeSidewalkFurniture(ctx);
   placeShortcutProps(ctx);
   placeCornerClusters(ctx);
@@ -111,6 +118,7 @@ export function decorateTrack(track, rng) {
   if (theme === 'industrial') placeDocks(ctx);
   if (theme === 'suburb') { placeSuburbExtras(ctx); placeSuburbTrees(ctx); }
   if (theme === 'beach') placeBeachExtras(ctx);
+  if (theme === 'forest') decorateForest(ctx); // FIX-FOREST: trail crossings, forest props, trees + undergrowth (last: fills free space)
 }
 
 // ------------------------------------------------------------------------------------------------ helpers
@@ -300,7 +308,7 @@ function placeSidewalkFurniture(ctx) {
   const pool = cfg.sidewalk;
   for (const sg of [-1, 1]) {
     // lamps at the outer sidewalk edge
-    const lampKind = ctx.theme === 'beach' ? 'palm' : 'lamp';
+    const lampKind = cfg.lampKind || (ctx.theme === 'beach' ? 'palm' : 'lamp');
     for (let s = rng.range(0, 10); s < total; s += cfg.lampEvery) {
       const i = Math.floor(s / ds) % n;
       if (S[i].curvature > 0.03) continue;
@@ -403,7 +411,7 @@ function placeCornerClusters(ctx) {
     for (let k = -14; k <= 22; k += 3) {
       const j = (i + k + n) % n;
       const f = sideFrame(track, j, outer, hw + track.sw - 1.1);
-      propAt(track, rng.chance(0.75) ? 'tires' : 'tirewall', f.x, f.z, f.yaw);
+      propAt(track, rng.chance(0.75) ? (ctx.theme === 'forest' ? 'hay' : 'tires') : 'tirewall', f.x, f.z, f.yaw);
     }
     // a little explosive party
     const j0 = (i + 6) % n;
@@ -420,6 +428,7 @@ function placeCornerClusters(ctx) {
       const junk = theme === 'beach' ? ['crate', 'ball', 'barrel_y', 'crate', 'stand', 'trash', 'ball']
         : theme === 'suburb' ? ['crate', 'hay', 'trash', 'crate', 'mailbox', 'gnome', 'pallets']
         : theme === 'industrial' ? ['crate', 'pallets', 'barrel', 'barrel_g', 'crate', 'pallets', 'barrel']
+        : theme === 'forest' ? ['woodpile', 'hay', 'crate', 'sapling', 'pallets', 'cooler', 'hay']
         : ['crate', 'trash', 'newsbox', 'crate', 'pallets', 'barrel', 'cart'];
       for (let k = 10; k <= 30; k += 2) {
         const j = (i + k + n) % n;
@@ -489,7 +498,7 @@ function placeCornerClusters(ctx) {
 function placeRunoffs(ctx) {
   const { track, rng, theme } = ctx;
   const P = track.path, S = P.samples, n = S.length;
-  const fenceKind = theme === 'suburb' ? 'picket' : theme === 'industrial' ? 'woodfence' : 'woodfence';
+  const fenceKind = theme === 'suburb' ? 'picket' : 'woodfence';
   for (const r of track.runoffs || []) {
     const sides = r.side === 'both' ? [-1, 1] : [r.side === 'L' ? -1 : 1];
     const i0 = Math.floor(r.t0 * n), len = Math.floor((((r.t1 - r.t0) + 1) % 1) * n);
@@ -507,6 +516,7 @@ function placeRunoffs(ctx) {
       // lot contents
       const lotKinds = theme === 'suburb' ? ['gnome', 'gnome', 'trash', 'hay', 'cart', 'junkcar', 'ball', 'stand', 'potty']
         : theme === 'industrial' ? ['crate', 'pallets', 'barrel', 'boom', 'propane', 'junkcar2', 'tires', 'dumpster', 'forklift']
+          : theme === 'forest' ? ['woodpile', 'hay', 'roundbale', 'sapling', 'sapling', 'boom', 'crate', 'outhouse', 'picnic', 'junkcar', 'cooler', 'propane']
           : ['junkcar', 'junkcar2', 'junkcar3', 'dumpster', 'crate', 'boom', 'cart', 'potty', 'stand', 'tires'];
       for (let k = 6; k < len - 6; k += 4) {
         const i = (i0 + k) % n;
@@ -609,7 +619,7 @@ export function crossingIndices(track) {
 /** Side streets at each crossing: carve a corridor in the building rows and pave a closed-off street stub (visual). */
 function reserveSideStreets(ctx) {
   const { track, occ } = ctx;
-  if (ctx.theme === 'industrial' || ctx.theme === 'suburb') return;
+  if (ctx.theme === 'industrial' || ctx.theme === 'suburb' || ctx.theme === 'forest') return;
   const S = track.path.samples;
   const lot = track.sets.get('roadPlain'), side = track.sets.get('sidewalk');
   const up = new THREE.Vector3(0, 1, 0);
@@ -642,7 +652,7 @@ function reserveSideStreets(ctx) {
 
 function placeCrosswalks(ctx) {
   const { track, rng } = ctx;
-  if (ctx.theme === 'industrial') return;
+  if (ctx.theme === 'industrial' || ctx.theme === 'forest') return; // forest: trail crossings (forest.js)
   const P = track.path, S = P.samples, n = S.length, hw = track.hw;
   const dec = track.sets.get('decal');
   for (const i of crossingIndices(track)) {
