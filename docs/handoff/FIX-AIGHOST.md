@@ -7,7 +7,87 @@ Owner requests (Swedish, translated):
    kolliderar."* A reset car must not get a collision box while it's inside another car. It waits as a ghost until no
    other car collides with it.
 
-@@MEASUREMENTS@@
+## Measurements
+
+All runs: `--quality=low 960x540`, 11 CPUs + one "human" = the `--autodrive` AIDriver (skill 0.9, neutral preset, counted as
+human by the adaptation). **Read the race numbers with care:** every quick race draws a new roster (car specs from 162 to
+232 km/h top speed, personalities from Rookie to Pro), so run-to-run noise is about ±5 % on the CPU averages. The fixed-roster
+bench (last table) is the clean comparison. "v1" = my first presets (pace only, see the lesson above), "v2" = with the
+top-speed cap and learning caps (final, except EASY which got a bit slower again after the last bench).
+
+### Race: Neon Downtown, 2 laps (`scratch/b_*_race.txt`)
+| run | CPU best lap | CPU avg lap 2 | CPU avg finish | first CPU | human |
+|---|---|---|---|---|---|
+| before (old code) | 64.25 | 69.72 | 150.85 | 133.65 | 158.80, P9 |
+| HARD | 63.95 | 74.11 | 158.79 | 139.05 | 155.65, P5 |
+| NORMAL v1 | 68.72 | 76.07 | 162.97 | 144.67 | 143.72, P1 |
+| NORMAL v2 | 68.55 | 76.59 | 160.08 | 146.05 | 144.27, P1 |
+| EASY v1 | 71.15 | 79.10 | 166.08 | 152.98 | 152.38, P1 |
+| EASY v2 | 71.88 | 76.15 | 158.77 | 148.38 | 144.22, P1 |
+| ADAPTIVE v1 | 72.88 | 78.20 | 167.26 | 157.72 | 155.57, P1 (CPUs behind it caught up: adapt avg +2.7 %) |
+
+### Race: Maple Heights, 2 laps
+| run | CPU best lap | CPU avg lap 2 | CPU avg finish | first CPU | human |
+|---|---|---|---|---|---|
+| HARD | 67.27 | 72.96 | 156.95 | 142.10 | 145.15, P2 |
+| NORMAL v1 | 66.87 | 73.46 | 157.37 | 139.82 | 166.23, P11 (crashed, lap 1 91 s) |
+| EASY v1 | 67.25 | 73.68 | 157.46 | 143.98 | 141.27, P1 |
+| NORMAL v2 | 69.28 | 73.88 | 160.24 | 144.80 | 145.73, P2 |
+| EASY v2 | 69.55 | 79.45 | 167.37 | 149.07 | 146.02, P1 |
+| ADAPTIVE v1 | 68.13 | 73.72 | 160.03 | 148.15 | 141.05, P1 |
+| ADAPTIVE v2 | 67.57 | 74.20 | 155.96 | **142.35** | 146.13, P2 (leading human: CPUs catch up to about HARD) |
+
+### Fixed roster (the clean A/B): `--dev=ai --n=8 --track=downtown --cpu=<level>`, same 8 cars and personalities
+| level | laps | mean of each car's best lap | vs HARD |
+|---|---|---|---|
+| HARD | 14 | 77.52 s | — |
+| NORMAL | 16 | 79.68 s | +2.8 % |
+| EASY v2 | 16 | 82.84 s | +6.9 % |
+| EASY final | 16 | 82.85 s | +6.9 % (lap avg 83.9 vs 85.8: fewer crashes) |
+Per car NORMAL vs HARD: brute +6 %, stallion +5 %, hauler +6 %, mule +4 %, boxer +10 % (bug/vandal ±1 %, wedge −7 %: its HARD
+best lap had a crash in it).
+
+### Slow human (Boxer Van, the slowest car), Downtown 2 laps: does ADAPTIVE ease off?
+| run | human | CPU avg finish | first CPU | adapt |
+|---|---|---|---|---|
+| NORMAL v1 | 165.07, P6 | 163.83 | 138.67 | — |
+| ADAPTIVE v1 | 168.98, **P12** | 156.79 | 140.77 | down to −14 % but learned away (lesson above) |
+| ADAPTIVE v2 | 168.40, **P9** | 161.09 | 146.50 | min −16 %, avg −3 %; leaders at −12…−14 % |
+
+### Derby: Scrapbowl, 120 s (`--derbyTime=120`; KOs = wrecked/ejected, damage = car-on-car health removed, owner-side)
+| run | KOs | CPU→CPU dmg | CPU→human dmg | human health at end | hunters on the human (avg / while struggling) |
+|---|---|---|---|---|---|
+| before (old code) | 5 | — | — | survived | — |
+| HARD | 5 / 8 (two runs) | 7.22 | **0.61** | 0.29 | 0.67 / 1.0 |
+| NORMAL v1 | 4 | — | — | survived | — |
+| EASY v1 / v2 | 5 / 4 | 5.28 (v2) | 0.50 | 0.45 | 0.58 / 0.50 |
+| ADAPTIVE v1 (human bias 0.3) | 4 / 4 | 6.09 | 0.12 | 0.68 | 0.17 / — (too soft: nobody hit the human) |
+| ADAPTIVE v2 / final | 7 / 5 | 7.46 / 7.30 | **0.33 / 0.33** | 0.42 / 0.46 | 1.42 / 1.33, 1.08 / 1.60 |
+Derby KOs are mostly barrel chains and too rare to separate the levels; the damage columns are the signal: ADAPTIVE hits the
+human about half as hard as HARD while CPU-vs-CPU carnage stays the same. The "hunters" column is sampled every 10 s and is
+noisy (late in a derby fewer cars are left, so hunters per car rise; a human that rams a CPU earns a grudge, which beats the
+bias on purpose).
+
+### Stunts: AIR MAIL, ADAPTIVE, offline house crew (`scratch/stunt_adapt.txt`)
+Human attempts 129.6 / 122.9 / 106.0 m. CPU attempt 1 (seeded, NORMAL skill): 101.8–125.6 m. Attempts 2 and 3 pulled toward
+129.6: e.g. 127.1 → 143.5, 107.6 → 137.7, 115.6 → 122.5, 96.4 → 105.9. Final board: two CPUs beat the human (143.5, 137.7),
+three didn't; human P3 of 6. Before: CPU bests were independent of the human.
+
+### Respawn ghost
+- Race (`--ghostTest=3`, Downtown, 7 CPUs), final build with `CarModel.setGhost`: 6/6 respawns inside another car went
+  ghost → solid after 1.00–2.98 s (overlapped 0.2–2.5 s), **carImpacts=0, dmg=0.000** on every one. Screenshot
+  `scratch/fr_12.4.png`: the player's car is see-through over the road, no shadow.
+- Derby (Scrapbowl, 7 CPUs): 8/8 solid after 1.0–8.5 s, carImpacts=0, dmg=0. (Before the last fix a ghost CPU kept driving
+  through the car it was hunting and stayed a ghost until the end; a ghost CPU now cruises instead of hunting.)
+- Host + join (`scratch/mp.sh`, LAN, Downtown, 7 CPUs): the joiner respawned its car inside the host's car 3 times. The host
+  logged `ON Joinette remote` within 0.07 s each time and `OFF ... ownerFlag=false` only after the joiner had turned it solid
+  and it was clear in the host's own view (1.1–2.9 s), with 0 impacts. The other way round, the joiner ghosted the host's
+  car and the host's CPU respawns the same way (`ON Hosty remote`, `ON Ozzy Oilpan remote`), 0 impacts.
+- `--modeTest=takeover --cpu=adaptive`: AI handed to a fake peer and back, re-created, no errors.
+
+### Regression
+`node src/net/test/{mesh,session,replicator,carnet}.test.mjs` all pass; `node src/ai/difficulty.test.mjs` 24/24;
+`--uiTest` DONE fails=0 (after the final `git merge main`, including fix/cars, fix/perf3, fix/touch).
 
 ## 1. CPU difficulty
 
@@ -25,7 +105,7 @@ Owner requests (Swedish, translated):
 ### What the levels change (`src/ai/difficulty.js` `PRESETS`)
 | | pace (corner grip use) | braking decel | throttle cap | top-speed cap | blunders × | skill + | learned speed-up | aggression × | derby aim | nitro × |
 |---|---|---|---|---|---|---|---|---|---|---|
-| EASY | 0.84 | 0.82 | 0.88 | 86 % | 2.2 | −0.20 | none | 0.60 | 0.50 | 0.45 |
+| EASY | 0.80 | 0.78 | 0.84 | 82 % | 2.2 | −0.20 | none | 0.60 | 0.50 | 0.45 |
 | NORMAL | 0.92 | 0.90 | 0.95 | 94 % | 1.5 | −0.08 | 35 % | 0.82 | 0.78 | 0.75 |
 | HARD | 1 | 1 | 1 | none | 1 | 0 | 100 % | 1 | 1 | 1 |
 | ADAPTIVE | NORMAL + the dynamic terms below ||||||||||
@@ -81,8 +161,9 @@ respawn: all go through `Mode.respawnCar`) the car becomes a **ghost**:
   anyway.
 - **No damage taken** (`Car._damage` returns), **no blasts** (`_onExplosion` returns), **no crash ejection**. It can't
   deal damage either: there is no contact with other cars.
-- **Translucent, gently pulsing** (opacity 0.30–0.46, the car's paint pushed toward a cool cyan-white, no shadow).
-- AI: derby AIs never target a ghost and don't treat it as an incoming threat. Race AIs don't block, follow or ram it, and a
+- **Translucent, gently pulsing** (`car.model.setGhost(0.32…0.50)`: see-through paint, no shadow, glass + driver hidden).
+- AI: derby AIs never target a ghost and don't treat it as an incoming threat; a ghost CPU cruises instead of hunting
+  (driving through its target would keep it a ghost). Race AIs don't block, follow or ram it, and a
   ghost AI doesn't start rams. Scoring: passing through a ghost is no NEAR MISS.
 - **Turns solid** when ALL of these hold: at least 1.0 s since the respawn; no other car inside it, within 0.5 m of it
   (each box grown by 0.5 m, so ~1 m gap), or about to drive into it (relative motion over 0.35 s) for 0.4 s in a row.
@@ -111,12 +192,10 @@ respawn: all go through `Mode.respawnCar`) the car becomes a **ghost**:
 - `Mode.setGhost(car, minSeconds)`, `_endGhost`, `isGhost(car)`, `_updateGhosts(dt)` (every fixed step after
   `car.postPhysics`), `_ghostOverlap(car, margin)`; the old 2.2 s timer and the 14 Hz visibility blink are gone (the blink
   remains only as a fallback for a car without a mesh tree).
-- `src/modes/ghostLook.js` (new): the look is applied **from outside CarModel** (FIX-CARS is rebuilding CarModel). It
-  traverses `car.object` and swaps every mesh to one per-car translucent `MeshStandardMaterial` clone, then puts each mesh's
-  own material back (unless something else replaced it meanwhile). All clones share one shader program;
-  `ghostPrewarmMesh()` is added to the scene during load so the event-load prewarm compiles it (removed at GO).
-  **Lead / FIX-CARS:** nothing in CarModel is needed. If the new model swaps meshes in and out at runtime (LOD), the
-  swap still covers every mesh that exists under `car.object` when the ghost starts.
+- `src/modes/ghostLook.js` (new): `setCarGhostLook(car, on, opacity)` calls **`car.model.setGhost(alpha)`** (fix/cars:
+  translucent paint, no shadow, glass + driver hidden, shader precompiled at load); Mode pulses alpha 0.32–0.50 and calls
+  `setGhost(1)` at the end. Only a model without `setGhost` (stub cars) gets the fallback: a per-car translucent material
+  swap over `car.object`, with a prewarm mesh added during load (only then).
 
 ## How to test
 ```
@@ -136,4 +215,31 @@ Flags (new): `--cpu=<level>`, `--cpuLog` (also on with `--stats`): `[cpu] lap/fi
 damage CPU→CPU / CPU→human / human→CPU), `[cpu] stunt` (CPU attempt scores). `--ghostTest[=N] [--ghostTestAt=s]`,
 `--ghostLog` (also on with `--ghostTest`/`--stats`): `[rghost] ON/OFF/IMPACT` lines.
 
-@@FILES@@
+## Files
+Mine / new: `src/ai/difficulty.js` (new), `src/ai/difficulty.test.mjs` (new), `src/ai/AIDriver.js`, `src/ai/devscene.js`
+(`--cpu`), `src/modes/ghostLook.js` (new).
+
+**Shared files (merge risks), all surgical:**
+| file | change |
+|---|---|
+| `src/modes/Mode.js` | ghost system replaces the 2.2 s timer + blink (`setGhost`, `_endGhost`, `isGhost`, `_updateGhosts`, `_ghostOverlap`, `_ghostGroupsFallback`, `_initGhostTools`, `_ghostTestStep`), `cpuSkill` + `CpuLog` in the constructor/update/dispose, ghost look in `update`, dispose cleanup |
+| `src/vehicle/Car.js` | `this.ghost`; `setGhost(on)` + `get netGhost()` before `reset`; guards in `_damage`, `_onExplosion`, `ejectDriver` (1 line each); `getNetState` builds `s` and adds `gh` |
+| `src/net/SessionCore.js` | `CPU_SKILLS` export, `options.cpuSkill` in `_newState`, validation in `setOptions` (no wire/protocol change) |
+| `src/ui/screens.js` | CPU SKILL row in QUICK RACE / WRECK CUP (menu start index 5 → 6) and the lobby (leader), CPU level in the card chips / NEXT UP line |
+| `src/modes/stunts/StuntMode.js` | import + `stuntCpuSkill` in `_planAI`, `this.cpuAdapt` + plan `s`/`lat`, 6 lines in `_revealAI` |
+| `src/modes/scoring.js` | 1 line: no NEAR MISS through a ghost |
+Not touched: CarModel/materials (uses `car.model.setGhost(alpha)` from fix/cars), Replicator/snapcodec, Game.js, settings.js,
+debug.js, DerbyMode.js, RaceMode.js.
+
+## Known limits / notes
+- Race numbers are noisy because rosters are random per event; the fixed-roster bench says NORMAL ≈ +3 % and EASY ≈ +7 % per
+  lap vs HARD (best laps), more on twisty tracks (Downtown best laps: HARD 64, NORMAL 68.6, EASY 71–72 s). If the owner finds
+  EASY still too hard, lower `PRESETS.easy.top`/`throttle` (robust levers); `pace` alone is learned away.
+- The `--autodrive` "human" is a strong driver (it won most NORMAL/EASY races). Real beginners are slower; ADAPTIVE is what
+  covers them (slow-van test: P12 → P9).
+- Derby gang-up counting sees only the AIs on the counting peer (normally all CPUs are on the leader).
+- Stunt ADAPTIVE: if a human leaves before finishing attempt k−1, CPU attempt k is revealed 40 s late with whatever is known;
+  only that case can differ between peers (the owner's report is what counts for results).
+- A ghost that stays within 1 m of another car stays a ghost up to 5 s, after that only a real overlap keeps it one.
+- Respawning on top of a parked wreck husk keeps the car a ghost until it drives off it (by design: turning solid inside
+  another car would launch both).
