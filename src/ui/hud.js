@@ -615,7 +615,9 @@ export class Hud {
       scale = (R * 0.86) / (ext / 2);
     }
     const centered = !!(fpos && focusCar);
-    const tx = (x, z) => { const dx = x - cx, dz = z - cz; const a = dx * fx + dz * fz, bb = dx * -fz + dz * fx; return [R + bb * scale, R - a * scale]; };
+    // FIX-PERF3: one scratch pair instead of a new [x, y] array per track point / car per frame (~160 per frame)
+    const T = this._mmT || (this._mmT = [0, 0]);
+    const tx = (x, z) => { const dx = x - cx, dz = z - cz; const a = dx * fx + dz * fz, bb = dx * -fz + dz * fx; T[0] = R + bb * scale; T[1] = R - a * scale; return T; };
     // track ribbon
     c.lineJoin = 'round'; c.lineCap = 'round';
     c.beginPath();
