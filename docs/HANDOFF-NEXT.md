@@ -1,6 +1,12 @@
 # WRECKOPOLIS — överlämning (2026-11-28 08:20, uppdaterad 08:45)
 
-## Uppdatering 15:00 (aktuellt läge)
+## Uppdatering 2026-11-29 11:00 (aktuellt läge)
+- Release build 202611291003: `release/Wreckopolis.zip` (exe, update-signerad, 13 låtar) + `release/Wreckopolis-web.zip` / `release/web` (PWA, samma build). Ingen agent eller worktree kvar.
+- Ihopslaget sedan 15:00 (handoffs i `docs/handoff/`): FIX-FOREST (pinecrest, amberwood), FIX-EJECTSTUNTS (curling, fieldgoal, ringoffire, skijump, darts), FIX-DRIVESTUNTS (hillclimb, precision – egen DriveChallengeMode), FIX-STUNTFLOW (hopp i luften, stopräcke i st.f. autolaunch, S-kurva/hinder-ansats, omgångar + tie-break), FIX-DERBY2 (greppigare/snabbare derby, parkinglot, figure8, skydeck), FIX-AIGHOST (CPU SKILL easy/normal/hard/adaptive, spök-respawn), FIX-PERF3 (prop-smack ur Rapier-queryn, cheapHandleSync), FIX-AUDIO (inga ljudavbrott), FIX-CARS (2,15× detalj, skinned mesh 4 draws/bil, LOD, krock-deformation), FIX-WEB (PWA, WebRTC-crossplay med exe, kvalitetsoberoende folk-id:n), FIX-TOUCH (iPhone-kontroller).
+- Webb: ägaren hostar `release/web` själv på Netlify (dra mappen). Lokal test: `node scripts/serve-web.mjs [--https]`. iPhone i Låst läge saknar WebAssembly -> spelet visar instruktion (undanta sidan från Låst läge).
+- Öppet: Sky Deck-AI kör ibland av kanten själv (AIDriver._edgeGuard); EASY bara ~7 % långsammare än HARD; inget testat på riktig iPhone än.
+
+## Uppdatering 15:00
 - Ihopslaget i main sedan 10:35 (handoffs i `docs/handoff/`):
   - FIX-AUTOUPDATE: signerad P2P-självuppdatering (Ed25519). Privat nyckel: `%APPDATA%\Wreckopolis-dev\update-signing-key.pem` (UTANFÖR repot, måste säkerhetskopieras, får aldrig delas). `scripts\release.ps1` stämplar build-nummer och signerar automatiskt. Första releasen med uppdateraren måste delas som zip.
   - FIX-NETVIS: fjärrbilar frös vid klockhopp (replikering använder nu lokal monoton klocka, `net.localTime()`), envägs-LAN-fallback, ~29 % mindre uppström, `--netStats`.
