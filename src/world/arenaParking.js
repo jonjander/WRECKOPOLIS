@@ -13,7 +13,7 @@ import { TrackPath } from './Track.js';
 import { MeshBuilder, col, shade } from './geom.js';
 import { addBuilding, addBillboard, addStaticTree, TINTS } from './buildings.js';
 import { atlasCount } from './textures.js';
-import { makeRampBuilder, onRampFn, rampHeightFn, spawnSafety, canvasTexture, ownMesh, paintMaterial, setSpawns } from './arenaKit.js';
+import { makeRampBuilder, onRampFn, rampHeightFn, spawnSafety, canvasTexture, ownMesh, paintMaterial, setSpawns, chainLinkMaterial } from './arenaKit.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const FWD = new THREE.Vector3(0, 0, 1);
@@ -165,13 +165,7 @@ export async function buildParkingLot(track, rng) {
   const onRamp = onRampFn(rampFoot), rampH = rampHeightFn(rampFoot);
 
   // ---------------------------------------------------------------- fences: concrete base + chain-link (static walls)
-  const linkTex = canvasTexture(track, 64, 64, (g, w, h) => {
-    g.clearRect(0, 0, w, h); g.strokeStyle = 'rgba(205,212,220,1)'; g.lineWidth = 3;
-    g.beginPath(); g.moveTo(0, 0); g.lineTo(w, h); g.moveTo(w, 0); g.lineTo(0, h); g.moveTo(-w / 2, h / 2); g.lineTo(w / 2, -h / 2); g.moveTo(w / 2, h * 1.5); g.lineTo(w * 1.5, h / 2);
-    g.moveTo(w / 2, -h / 2); g.lineTo(w * 1.5, h / 2); g.moveTo(-w / 2, h / 2); g.lineTo(w / 2, h * 1.5); g.stroke();
-  }, { repeat: true });
-  const linkMat = new THREE.MeshStandardMaterial({ map: linkTex, alphaTest: 0.45, transparent: false, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.4 });
-  track.materials.arenaLink = linkMat;
+  const linkMat = chainLinkMaterial(track);
   const lb = new MeshBuilder(), met = sets.get('metal');
   const BASE_H = 0.9, FENCE_H = 3.0;
   const fence = (ax, az, bx, bz) => {

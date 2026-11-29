@@ -150,6 +150,32 @@ export function paintMaterial(track) {
   return track.materials.arenaPaint;
 }
 
+/** Chain-link fence material (alpha-tested diamond mesh on a canvas texture, double sided), one per track. */
+export function chainLinkMaterial(track) {
+  if (track.materials.arenaLink) return track.materials.arenaLink;
+  const tex = canvasTexture(track, 64, 64, (g, w, h) => {
+    g.clearRect(0, 0, w, h); g.strokeStyle = 'rgba(205,212,220,1)'; g.lineWidth = 3;
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(w, h); g.moveTo(w, 0); g.lineTo(0, h); g.moveTo(-w / 2, h / 2); g.lineTo(w / 2, -h / 2); g.moveTo(w / 2, h * 1.5); g.lineTo(w * 1.5, h / 2);
+    g.moveTo(w / 2, -h / 2); g.lineTo(w * 1.5, h / 2); g.moveTo(-w / 2, h / 2); g.lineTo(w / 2, h * 1.5); g.stroke();
+  }, { repeat: true });
+  track.materials.arenaLink = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.4 });
+  return track.materials.arenaLink;
+}
+
+/** Rows of parked spectator cars (static low-poly boxes, no colliders) in the rectangle x0..x1, z0..z1 (rows along x). */
+export function parkedCars(track, rng, x0, z0, x1, z1, yaw = 0, density = 0.8) {
+  const fl = track.sets.get('flat'), gl = track.sets.get('glass');
+  const COLS = [0xe8262a, 0x2a6ad8, 0xffd21a, 0x22b85a, 0xffffff, 0xff7a1a, 0x8a3ad0, 0x18a8d8, 0xd8d4cc, 0x30343c];
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  for (let z = z0; z <= z1; z += 6.5) for (let x = x0; x <= x1; x += 2.8) {
+    if (rng.next() > density) continue;
+    const wx = x * cs + z * sn, wz = -x * sn + z * cs, c = col(rng.pick(COLS)), y = yaw + (rng.next() < 0.5 ? 0 : Math.PI) + rng.range(-0.06, 0.06);
+    fl.box(wx, 0.62, wz, 1.8, 0.62, 4.1, y, { color: c });
+    fl.box(wx, 1.15, wz, 1.6, 0.5, 2.1, y, { color: shade(c, 0.9) });
+    gl.box(wx, 1.17, wz, 1.62, 0.36, 2.0, y, { color: col(0x9fd8ff) });
+  }
+}
+
 /**
  * Straight grandstand segment from (ax, az) to (bx, bz) at ground y0; rows rise AWAY from the arena side (outX, outZ is a
  * unit vector pointing away from the arena). tiers rows of 1.2 m.

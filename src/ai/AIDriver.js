@@ -1038,7 +1038,7 @@ export class AIDriver {
         if (nav) {
           if (nav.drop && nav.edgeDist(e.x, e.z) < -0.5) continue;              // already going over the edge
           if (nav.follow) {                                                       // figure 8: only what we can reach
-            if (dist > 14 && !nav.reachable(me.x, me.z, e.x, e.z)) continue;
+            if (dist > 14 && !nav.reachable(me.x, me.z, e.x, e.z, 3)) continue;
             if (rl && rl.deltaS(me.s, e.s) < -12 && dist > 16) continue;          // behind us: it comes round again
           }
           if (nav.drop) score -= 1.4 * this.aggression * clamp((16 - nav.edgeDist(e.x, e.z)) / 16, 0, 1); // push it off
@@ -1087,7 +1087,7 @@ export class AIDriver {
       wantNitro = Math.abs(ang) < 0.18 && dist < 35 && dist > 6 && v > 8;
     }
     let cruise = false;
-    if (ax !== undefined && nav?.follow && !nav.reachable(me.x, me.z, ax, az)) ax = undefined; // around a bend: follow the 8
+    if (ax !== undefined && nav?.follow && !nav.reachable(me.x, me.z, ax, az, 2.5)) ax = undefined; // around a bend: follow the 8
     if (ax === undefined) {
       // nobody to hit: cruise the arena loop
       cruise = true;
@@ -1120,7 +1120,12 @@ export class AIDriver {
     const hairpin = Math.abs(ang) > 1.2;
     c.throttle = hairpin ? 0.7 : 1; c.brake = 0;
     c.handbrake = hairpin && v > 10 && this.aggression > 0.4;
-    if (cruise && nav?.follow && rl) { const vt = this._plan(me, Math.max(0, v), false); this._vt = vt; this._speedControl(vt, v, dt); c.handbrake = false; } // corner speeds round the 8
+    if (nav?.follow && rl) { // corner speeds round the 8 (a little over them when going for a hit)
+      const vt = this._plan(me, Math.max(0, v), false) * (cruise ? 1 : 1.2) + (cruise ? 0 : 2);
+      this._vt = vt;
+      if (cruise || v > vt) this._speedControl(vt, v, dt);
+      c.handbrake = false; // (no handbrake flicks in the narrow corridor: they ended in the wall)
+    }
     c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < 0.5 + 0.5 * P.nitroHappy;
   }
 

@@ -64,6 +64,9 @@ export async function buildSkyDeck(track, rng) {
   const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, vertexColors: true, roughness: 0.55, metalness: 0.25 });
   const warnMat = new THREE.MeshStandardMaterial({ map: deckTex, vertexColors: true, roughness: 0.5, metalness: 0.2, emissive: 0xff3010, emissiveIntensity: 0.0 });
   track.materials.skyDeck = deckMat; track.materials.skyWarn = warnMat;
+  // (prewarm: the warning material is only put on a sector mid-derby; a tiny always-visible mesh far below the deck gets its
+  // shader compiled behind the loading screen like everything else in the scene)
+  { const pw = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), warnMat); pw.position.set(0, -390, 0); pw.name = 'skydeck_prewarm'; track.group.add(pw); }
   const underMat = track.materials.metal;
   const hazTex = getTex('hazard');
 

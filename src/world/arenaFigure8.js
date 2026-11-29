@@ -13,14 +13,15 @@ import { TrackPath } from './Track.js';
 import { MeshBuilder, col } from './geom.js';
 import { addBillboard, addStaticTree } from './buildings.js';
 import { atlasCount } from './textures.js';
-import { spawnSafety, ownMesh, paintMaterial, addStand, setSpawns } from './arenaKit.js';
+import { spawnSafety, ownMesh, paintMaterial, addStand, setSpawns, chainLinkMaterial, parkedCars } from './arenaKit.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const FWD = new THREE.Vector3(0, 0, 1);
 const TAU = Math.PI * 2, S45 = Math.SQRT1_2;
 const D = 50, R = D * S45, HW = 9, BANK_H = 2.8;
 const TP = D / 2;                                // tangent points at (±TP, ±TP)
-const NOTCH = HW / S45;                          // notch tips at (±NOTCH, 0) (outer walls) and (0, ±NOTCH) (islands)
+const NOTCH = HW / S45;                          // where the corridor edges meet at the crossover: (±NOTCH, 0) and (0, ±NOTCH)
+const CAP = 19;                                  // the wall corners there are cut back to flat caps at this distance
 const OUTER_WALL_H = 1.7, INNER_WALL_H = 1.1;
 const BANK_FADE = 50 * Math.PI / 180;
 
@@ -100,14 +101,17 @@ export async function buildFigure8(track, rng) {
   const vIndex = (i, j) => {
     const k = j * (nx + 1) + i;
     if (vid[k] >= 0) return vid[k];
-    const x = -XM + i * CELL, z = -ZM + j * CELL, y = fig8Height(x, z);
+    const x = -XM + i * CELL, z = -ZM + j * CELL;
+    // (vertices behind the walls drop below the ground, so no banked floor ledge pokes out behind the outer wall)
+    const y = query(x, z).d > HW + 0.9 && (Math.abs(x) > CAP + 1 || Math.abs(z) > CAP + 1) ? -0.4 : fig8Height(x, z);
     const hx = fig8Height(x + 0.5, z) - fig8Height(x - 0.5, z), hz = fig8Height(x, z + 0.5) - fig8Height(x, z - 0.5), l = Math.hypot(hx, 1, hz);
     vid[k] = floor.v(x, y, z, -hx / l, 1 / l, -hz / l, x / 8, z / 8, tint);
     phys.pos.push(x, y, z);
     return vid[k];
   };
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-    if (query(-XM + (i + 0.5) * CELL, -ZM + (j + 0.5) * CELL).d > HW + 2.6) continue;
+    const cx = -XM + (i + 0.5) * CELL, cz = -ZM + (j + 0.5) * CELL;
+    if (query(cx, cz).d > HW + 2.6 && (Math.abs(cx) > CAP + 2 || Math.abs(cz) > CAP + 2)) continue;
     const a = vIndex(i, j + 1), b = vIndex(i + 1, j + 1), c = vIndex(i + 1, j), e = vIndex(i, j);
     floor.idx.push(a, b, c, a, c, e);
     phys.idx.push(a - base0, b - base0, c - base0, a - base0, c - base0, e - base0);
@@ -115,7 +119,7 @@ export async function buildFigure8(track, rng) {
   track._trimesh(phys, 'asphalt', 'concrete', 1.0);
 
   // ---------------------------------------------------------------- walls
-  const sp = sets.get('sponsors');
+  const sp = sets.get('sponsors'), link = new MeshBuilder();
   let spU = 0;
   /** wall along a polyline; the track is on the right-hand side of the walking direction */
   const wall = (pts, h, inner) => {
@@ -132,7 +136,11 @@ export async function buildFigure8(track, rng) {
       fl.quad(V(ob.x, -0.3, ob.z), V(oa.x, -0.3, oa.z), V(oa.x, ya + h, oa.z), V(ob.x, yb + h, ob.z), null, col(0xd0ccc4));
       const yl = Math.min(ya, yb), yh = Math.max(ya, yb);
       track._staticBox((ax + bx) / 2 - nxr * 0.35, (yl - 1 + yh + h) / 2, (az + bz) / 2 - nzr * 0.35, 0.4, (yh + h - yl + 1) / 2, len / 2 + 0.25, Math.atan2(bx - ax, bz - az), 'concrete');
-      if (!inner && ya > 0.8 && k % 2 === 0) met.box(ax - nxr * 0.25, ya + h + 1.2, az - nzr * 0.25, 0.09, 2.4, 0.09, 0, { color: col(0xb8bec6) }); // catch-fence posts on the banking
+      if (!inner && (ya > 0.8 || yb > 0.8)) { // catch fence on the banking
+        if (k % 2 === 0) met.box(ax - nxr * 0.25, ya + h + 1.2, az - nzr * 0.25, 0.09, 2.4, 0.09, 0, { color: col(0xb8bec6) });
+        const fa = V(ax - nxr * 0.25, ya + h, az - nzr * 0.25), fb = V(bx - nxr * 0.25, yb + h, bz - nzr * 0.25);
+        link.quad(fa, fb, V(fb.x, fb.y + 2.4, fb.z), V(fa.x, fa.y + 2.4, fa.z), [0, 0, len / 0.9, 2.4 / 0.9], [1, 1, 1]);
+      }
     }
   };
   /** orient a closed polyline so the track is on its right */
@@ -142,12 +150,17 @@ export async function buildFigure8(track, rng) {
     const dR = query(ax + rx, az + rz).d, dL = query(ax - rx, az - rz).d;
     return dR > dL ? pts.slice().reverse() : pts;
   };
-  const o = HW + 0.3, RO = R + o, RI = R - o, on = o / S45;
-  wall(orient([[on, 0], ...arcPts(-D, RO, Math.PI / 4, -Math.PI * 1.25), [-on, 0], ...arcPts(D, RO, Math.PI * 1.25, -Math.PI / 4), [on, 0]]), OUTER_WALL_H, false);
+  // the four wall corners that point into the crossover are cut back to flat caps CAP m from the centre (sharp V tips
+  // there were where most of the hard wall hits happened)
+  const o = HW + 0.3, RO = R + o, RI = R - o, on = o / S45, cw = CAP - on;
+  wall(orient([[CAP, cw], [CAP, -cw], ...arcPts(-D, RO, Math.PI / 4, -Math.PI * 1.25), [-CAP, -cw], [-CAP, cw], ...arcPts(D, RO, Math.PI * 1.25, -Math.PI / 4), [CAP, cw]]), OUTER_WALL_H, false);
   for (const top of [true, false]) {
     const cz = top ? D : -D, s = top ? 1 : -1;
-    wall(orient([[0, s * on], ...arcPts(cz, RI, top ? -Math.PI / 4 : Math.PI / 4, top ? Math.PI * 1.25 : -Math.PI * 1.25), [0, s * on]]), INNER_WALL_H, true);
+    const arc = arcPts(cz, RI, top ? -Math.PI / 4 : Math.PI / 4, top ? Math.PI * 1.25 : -Math.PI * 1.25);
+    wall(orient([[cw, s * CAP], ...arc, [-cw, s * CAP], [cw, s * CAP]]), INNER_WALL_H, true);
   }
+
+  ownMesh(track, link, chainLinkMaterial(track), { name: 'arena_catchfence' });
 
   // ---------------------------------------------------------------- paint: edge lines, rumble curbs, crossover box, start line
   const paint = new MeshBuilder();
@@ -216,9 +229,17 @@ export async function buildFigure8(track, rng) {
     sets.get('neon').box(x - Math.cos(a) * 0.55, 30.5, z - Math.sin(a) * 0.55, 5.6, 2.6, 0.1, -a + Math.PI / 2, { color: col(0xfffbe8) });
   }
   const nb = atlasCount('billboards');
-  addBillboard(track, V(72, 0, 0), -Math.PI / 2, 1 % nb, 16, 9);
-  addBillboard(track, V(-72, 0, 0), Math.PI / 2, 6 % nb, 16, 9);
+  addBillboard(track, V(96, 0, 0), -Math.PI / 2, 1 % nb, 18, 10);
+  addBillboard(track, V(-96, 0, 0), Math.PI / 2, 6 % nb, 18, 10);
   for (let k = 0; k < 34; k++) { const a = rng.next() * TAU, r = rng.range(125, 190); addStaticTree(track, Math.cos(a) * r * 0.7, 0, Math.sin(a) * r, rng, 'round'); }
+  // spectator parking on both sides (static boxes) + a few RVs with flags
+  parkedCars(track, rng, 54, -40, 86, 40, 0, 0.75);
+  parkedCars(track, rng, -86, -40, -54, 40, 0, 0.75);
+  for (const [x, z] of [[62, 58], [-62, -58], [66, -60], [-66, 60]]) {
+    fl.box(x, 1.6, z, 2.6, 2.8, 8, 0.3, { color: col(0xfff4e0), top: col(0xe8e4dc) });
+    fl.box(x, 1.2, z, 2.62, 0.4, 8.02, 0.3, { color: col(0xe8262a) });
+    met.box(x, 4.5, z, 0.08, 3, 0.08, 0, { color: col(0xe0e0e0) }); fl.box(x + 0.6, 5.6, z, 1.2, 0.8, 0.05, 0, { color: col(0xffd21a) });
+  }
   {
     const w = HW + 1.5, ban = sets.get('banner');
     for (const s of [-1, 1]) met.box(SL.x - S45 * w * s, 3.6, SL.z + S45 * w * s, 0.35, 7.2, 0.35, 0, { color: col(0xb8bec6) });
@@ -251,8 +272,8 @@ export async function buildFigure8(track, rng) {
     if (EXPLOSIVE.has(kind) && unsafeForBoom(x, z, 40)) kind = kind === 'propane' ? 'barrel' : 'barrel_y';
     return track.props.add(kind, x, fig8Height(x, z), z, yaw);
   };
-  // tyre stacks tucked into the four notch corners at the crossover (light: they fly when hit)
-  for (const [x, z] of [[NOTCH + 2.2, 0], [-NOTCH - 2.2, 0], [0, NOTCH + 2.2], [0, -NOTCH - 2.2]]) addProp('tires', x, z, 0);
+  // tyre stacks in front of the four wall caps at the crossover (light: they fly when hit)
+  for (const [x, z] of [[CAP - 1.2, 3], [CAP - 1.2, -3], [-CAP + 1.2, 3], [-CAP + 1.2, -3], [3, CAP - 1.2], [-3, CAP - 1.2], [3, -CAP + 1.2], [-3, -CAP + 1.2]]) addProp('tires', x, z, 0);
   // hay bales on the inside of the lobes, tyres / barrels / crates up the banking, a parked wreck at each lobe end
   for (const top of [true, false]) {
     const cz = top ? D : -D;
@@ -271,6 +292,7 @@ export async function buildFigure8(track, rng) {
   }
   track.ramps = [];
   track.arenaHeightAt = fig8Height;
+  track.damageMul = 0.7; // pacing (DerbyMode): fast same-way traffic + walls everywhere wrecked half the field in 20 s at 1.0
   track.bounds = { min: V(-260, -25, -300), max: V(260, 200, 300) };
   track.derbyNav = {
     kind: 'fig8', drop: false, follow: true, center: { x: 0, z: 0 },
