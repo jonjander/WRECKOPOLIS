@@ -17,8 +17,8 @@ Owner play-test feedback (translated from Swedish):
 | `src/world/arenaSky.js` (new) | **Sky Deck** (`skydeck`) |
 | `src/world/tracks.js` | 3 arena entries, inserted right after `scrapbowl` (FIX-FOREST appends at the end: no overlap) |
 | `src/modes/index.js` | 3 more `derby` entries in `EVENT_TYPES` (cup playlists draw derbies from these) |
-| `src/modes/DerbyMode.js` | arena hooks (`arenaTick`, fall KO, safe respawns, per-arena `damageMul`), eject scale 1.5 → 1.75, `--stats` logs (falls, crossover hits, wall-hit positions, ejections) |
-| `src/ai/AIDriver.js` | derby branches that only run when `track.derbyNav` exists (target filter, push-off aim, aim clamp, figure-8 corner speeds, edge guard). Scrapbowl AI unchanged. **This file is CRLF in the repo** (kept CRLF). |
+| `src/modes/DerbyMode.js` | arena hooks (`arenaTick`, fall KO, no respawn in mid-fall, safe respawns, per-arena `damageMul`), eject scale 1.5 → 1.75, `--stats` logs (falls, crossover hits, wall-hit positions, ejections) |
+| `src/ai/AIDriver.js` | derby branches that only run when `track.derbyNav` exists (target filter, push-off aim, aim clamp, figure-8 corner speeds, open-lot wall guard, Sky Deck edge guard). Scrapbowl AI unchanged. **This file is CRLF in the repo** (kept CRLF). |
 
 Net wire format and `PROTOCOL_VERSION` untouched. No new dependencies. Layouts use `makeRng(seed)`; the Sky Deck crumble schedule is a pure function of seed + derby clock.
 
@@ -89,6 +89,7 @@ All three: `type: 'arena'`, `arena: <builder key>`. They appear in **PLAY → ON
 - **Outside:** street ring, city blocks, billboards, trees, mall pylon sign.
 - **Spawns:** the aisles, facing along the aisle like traffic. Facing the middle gave nose-to-nose head-ons down an aisle and an ejection 3 s after spawn protection ended.
 - **AI nav:** rectangle with the dock area blocked. Minimap: lot outline.
+- **Wall guard (open lots only):** above 50 km/h the AI lifts and brakes if its stopping point is past the fence, unless a car is in the way. Before this, AIs reached 100+ km/h down the long aisles and hit the fence. That caused 156–234 % static damage per 90 s (now about 56 %), and drivers were ejected 3 s after spawn protection ended.
 
 ### Crossover Speedway (`figure8`, seed 7007, theme suburb)
 - **Track:** analytic figure 8: lobe centres (0, ±50), centreline radius 35.4 m, track 18 m wide.
@@ -124,20 +125,25 @@ All three: `type: 'arena'`, `arena: <builder key>`. They appear in **PLAY → ON
   - A shove may continue when the attacker's own wheels are clear of the edge.
   - Cars near the edge become favourite targets. The aim point is moved 2 m outward through them, so hits push them toward the edge.
 - **Respawns** use only slots still on solid floor, falling back to 6 slots on the core.
+- **No escape mid-fall:** a respawn of a car that is already over the edge counts as a fall instead. This covers the reset key, AI resets and the flip timer; the test is y < −1.5 m, or more than 1 m outside solid floor (`DerbyMode.respawnCar`).
 
 ## 3. Results (one Electron at a time; 6 other agents were testing on the same PC)
 `--quick=derby --track=<id> --autodrive --ai=7 --derbyTime=90 --stats` (8 cars, low quality, 960×540):
 
 | arena | run | KOs in 90 s | first KO | survivors' health | notes |
 |---|---|---|---|---|---|
-| Mega Mall Lot | final (merged) | **6** | 22 s | 19, 74 % | 64 car hits (36 > 3 %); static 234 %, car 531 % of damage taken; FPS ≥ 57 in 47/50 samples |
-| | earlier | 3 | 7 s (eject, before the facing/eject fixes) | 4, 14, 27, 53, 56 % | |
-| Crossover Speedway | final (merged) | 4 (+2 just after 90 s) | 24 s | 14, 30, 31, 55 % | 43 car hits, **13 in the crossover**; FPS ≥ 57 in 49/50 |
+| Mega Mall Lot | **final** (main with perf3 + cars merged, wall guard on) | 2 | 48 s | 3, 5, 5, 8, 9, 71 % | 67 car hits (33 > 3 %); static 139 %, car 511 % of damage taken; FPS ≥ 57 in 50/50 samples |
+| | wall guard, earlier merge | 4 | 45 s | 4, 33, 41, 79 % | static 56 %, car 574 %; no early ejection |
+| | before the wall guard | 3–6 | 6–22 s (frontal-smack ejections at 100+ km/h) | | static 156–234 % |
+| Crossover Speedway | **final** (perf3 + cars merged) | **7**, won by elimination at 89 s | 17 s | 67 % | 29 car hits, 4 in the crossover; FPS ≥ 57 in 50/50 |
+| | earlier merges | 4–6 (+1–2 just after 90 s) | 21–42 s | 14–55 % | 33–43 car hits, **8–13 in the crossover** |
 | | others | 4–6 | 21–42 s | | 1–6 crossover hits; the "ejected" KOs are wrecks at speed (`[derby] eject … wrecked at speed`) |
-| Sky Deck | final (merged) | **6** (5 falls: 4 pushed, 1 on its own) | 23 s | 38, 65 % | FPS ≥ 57 in 45/50 |
+| Sky Deck | **final** (perf3 + cars merged) | **7** falls (3 pushed, **4 on their own**), won by elimination at 67 s | 9 s | 81 % | FPS ≥ 57 in 50/50 (see Known issues: self-falls) |
+| | earlier merges | 5–6 (4–5 falls: 4 pushed, 1–2 own) | 12–35 s | 38–67 % | FPS ≥ 57 in 43–50/50 |
 | | run 7 | 7 | 15 s | won by elimination at 87 s | 6 falls (5 pushed, 1 own) |
 | | run 8 | 8 | 15 s | all out at 71 s | 8 falls, all pushed; 3 cars fighting on a warning sector went down with it |
 | Scrapbowl (regression, new handling) | 180 s | 7 | 44 s | won by elimination at 156 s | inside FIX-DERBY's final range (2–7 KOs, first KO 31–124 s); `--derbyTest=ramps` 20/20 on top |
+| | **final** 90 s | 4 | 34 s | 17, 20, 33, 42 % | 59 car hits; tire barriers 93 %; `--propScan` 0/0; FPS ≥ 57 in 50/50 |
 
 - **AI cost:** 0.25–0.35 ms per step.
 - **Draw calls** (low quality, 8 cars, average / max):
@@ -173,7 +179,16 @@ npx electron . --quick=derby --derbyOld ...                                     
 - `[derby] eject X: wrecked at speed | frontal smack`.
 
 ## Known issues / notes
-- **Sky Deck self-falls:** about 0–1 per 90 s derby, usually a RWD car teetering with its driven wheels over the edge after a damage-free shove (no `lastAttacker`, so it counts as "on its own"). A cluster of cars fighting on a warning sector sometimes goes down with it, which is fun.
+- **Sky Deck self-falls:** 0–2 per 90 s derby in most runs, but **4 of 7 in the final run** after merging fix/perf3 + fix/cars. Not investigated further (wrap-up). The `[ai edge: …]` diagnostics show two typical cases:
+  - a car stopped with its centre within about 0.5 m of the edge (v ≈ 0), so its driven wheels hang over and it slides off seconds later;
+  - cars shoving each other on a warning sector that then drops.
+
+  "On its own" also includes damage-free shoves (no `lastAttacker`). Knobs, all in `AIDriver._edgeGuard`:
+  - `margin = halfL + 1.2`;
+  - the stop-distance model (decel 8 m/s²);
+  - the `shoving` exception.
+
+  A bigger margin or a teeter rescue (reverse at full throttle when `dSolid < halfL`) would be the next step.
 - **Figure 8 attrition:** walls cause about half of all damage. Pacing knob: `track.damageMul` in arenaFigure8.js. AIs mostly circulate the same way, so most car hits are rear-enders and side hits; the crossover gets 1–13 hits per 90 s.
 - **Curbs count as wall hits** in the AI telemetry (`wallHits`) on the Parking Lot. They do no damage unless hit hard.
 - **Fallen cars:** no wreck explosion (deliberate). The pusher gets TAKEDOWN points, but no damage-dealt points for the fall itself.
@@ -196,6 +211,7 @@ npx electron . --quick=derby --derbyOld ...                                     
 - `src/ai/AIDriver.js` (CRLF):
   - one line in `_update` (`_edgeGuard` call for drop arenas);
   - the `_derby` target loop / aim / cruise blocks, all behind `nav`;
+  - the open-lot wall guard (7 lines before the nitro line in `_derby`);
   - new `_edgeGuard`.
 
   FIX-AIGHOST's race / rubber-band code untouched.
