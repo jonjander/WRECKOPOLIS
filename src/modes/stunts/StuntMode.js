@@ -197,7 +197,12 @@ export class StuntMode extends Mode {
       try {
         const w = this.toWorld(BARRIER_FACE_S - 0.15, 0, 0, new THREE.Vector3());
         const y = this._heightAt(w, st.rampTop?.position?.y ?? 6);
-        this.barrier = new CrashBarrier(this, y, hw);
+        // width: the stadium's runway description, else probe the deck edges (venues with a narrower inrun, e.g. ski jump)
+        let bhw = sr && sr.halfWidth > 0 ? sr.halfWidth : 0;
+        if (!bhw && typeof st.groundHeightAt === 'function') {
+          for (let lat = 1; lat <= 12; lat += 0.5) { const p = this.toWorld(BARRIER_FACE_S - 0.15, lat, 0, _v2); if (this._heightAt(p, y) < y - 1.2 || this._heightAt(p, y) > y + 1.2) { bhw = lat - 0.25; break; } }
+        }
+        this.barrier = new CrashBarrier(this, y, bhw > 2 ? bhw : hw);
       } catch (e) { console.error('[stunt] crash barrier failed', e && e.stack || e); this.barrier = null; }
     }
   }

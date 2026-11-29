@@ -279,7 +279,9 @@ export class CrashBarrier {
     const parts = [];
     // steel frame: two big posts down to the field + the main beam + a top rail
     for (const sg of [-1, 1]) {
-      parts.push({ geometry: new THREE.BoxGeometry(0.9, rampH + H + 1.3, 0.9), matrix: mat(sg * (W / 2 + 0.2), (rampH + H + 1.3) / 2, s0 + D / 2 + 0.2), color: 0x2b2f55 });
+      // posts reach down to the field on a normal kicker (~6 m); on a high deck (ski-jump table) they stop 7 m below it
+      const below = Math.min(Math.max(0, rampH), 7), PL = below + H + 1.3;
+      parts.push({ geometry: new THREE.BoxGeometry(0.9, PL, 0.9), matrix: mat(sg * (W / 2 + 0.2), rampH - below + PL / 2, s0 + D / 2 + 0.2), color: 0x2b2f55 });
       parts.push({ geometry: new THREE.BoxGeometry(1.0, 0.3, 1.0), matrix: mat(sg * (W / 2 + 0.2), rampH + H + 1.45, s0 + D / 2 + 0.2), color: 0xffcc00 });
     }
     parts.push({ geometry: new THREE.BoxGeometry(W, 0.9, D * 0.7), matrix: mat(0, rampH + 0.75, s0 + D * 0.55), color: 0xe8e8ec });
