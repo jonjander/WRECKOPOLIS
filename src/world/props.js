@@ -238,6 +238,8 @@ export class PropSystem {
     this._ghosts = [];           // {p, until} light props temporarily transparent to cars
     this._carTrack = new Map();  // car -> {x, y, z, stall}
     this._outBreaks = [];        // prop indices broken locally this step (net)
+    this._smackQ = [];           // [prop, car, ...] light props found by a car's swept-body query this step (carHit)
+    this._parked = [];           // disabled bodies of broken props (removed in dispose)
   }
 
   // -------------------------------------------------------------- placement footprints (XZ OBB / circle + Y range)
@@ -591,6 +593,7 @@ export class PropSystem {
 
   /** Post-step: props that were deep in something must not be launched by the solver's depenetration. */
   _postStep() {
+    if (this._smackQ.length) this._flushSmacks();
     const A = this.active, now = this.time;
     for (let i = 0; i < A.length; i++) {
       const p = A[i];
@@ -734,9 +737,32 @@ export class PropSystem {
   /** Car.js swept-body query found light prop `p` in the car's path. Rapier's contact-force events miss many dominance
    *  contacts, so this is the reliable trigger for knock/score/break on light props (same path as a contact event). */
   carHit(p, car) {
-    if (!p || p.broken || !p.body || !p.light || p.popped) return;
-    if (!p.awake) this._activate(p);
-    this._carSmack(p, car, 0);
+    if (!p || p.broken || !p.body || !p.light || p.popped || p.smackQ) return;
+    // FIX-PERF3: this runs INSIDE Car.js's world.intersectionsWithShape callback, i.e. while Rapier's world is borrowed by
+    // the query. Every body/collider mutation in there throws ("recursive use of an object detected which would lead to
+    // unsafe aliasing in rust") and _carSmack swallowed it: the designed kick-clear + car-transparency never happened,
+    // the car's CCD then clamped the chassis against the prop it was ploughing through (0-50 % of the step's travel
+    // for 1-3 steps per hit at 80-160 km/h = the visible hitch "when you drive into objects"; the stall detector freed
+    // it 2 steps later). Queue it; _flushSmacks() runs at the start of fixedUpdate, which every mode calls after the
+    // cars' fixedUpdate (= after the sweeps) and before physics.step, i.e. in the same step as before.
+    p.smackQ = true;
+    this._smackQ.push(p, car);
+  }
+
+  /** Smacks queued by carHit (see there). Also called from the post-step hook in case a host steps props before cars. */
+  _flushSmacks() {
+    const Q = this._smackQ;
+    if (!Q.length) return;
+    for (let i = 0; i < Q.length; i += 2) {
+      const p = Q[i], car = Q[i + 1];
+      p.smackQ = false;
+      if (p.broken || !p.body || p.popped || !car) continue;
+      try {
+        if (!p.awake) this._activate(p);
+        this._carSmack(p, car, 0);
+      } catch (e) { console.error('[props] smack failed', e); }
+    }
+    Q.length = 0;
   }
 
   _carSmack(p, car, impulse) {
@@ -763,7 +789,7 @@ export class PropSystem {
           } else p.body.applyImpulse({ x: cv.x * 0.12 * m, y: (1.5 + sp * 0.16) * m * (p.type.tall ? 0.5 : 1), z: cv.z * 0.12 * m }, true);
           const I = m * (p.type.tall ? 2 : 0.3) * k;
           p.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * I * 6, y: (Math.random() - 0.5) * I * 3, z: (Math.random() - 0.5) * I * 6 }, true);
-        } catch { /* body gone */ }
+        } catch (err) { if (!this._smackErr) { this._smackErr = true; console.warn('[props] smack failed', err && err.message); } }
       }
     }
     if (this.time - p.lastHit > 0.35 && impulse > 15 && p.body) {
@@ -837,7 +863,11 @@ export class PropSystem {
     p.broken = true;
     if (!job.remote && p.gi !== undefined) this._outBreaks.push(p.gi); // smashed here -> smashed on every peer
     this.colliderToProp.delete(p.collider.handle);
-    physics.removeBody(body);
+    // FIX-PERF3: park the body (disabled: out of the simulation, the broad phase and every query) instead of removing it
+    // mid-race. removeRigidBody cost 0.25 ms on average in the race world (0.7 ms worst, 1600 bodies), disabling ~2 us.
+    // Parked bodies are removed in dispose() (the world is freed with the event anyway).
+    physics.unregister(p.collider);
+    try { body.setEnabled(false); this._parked.push(body); } catch { physics.removeBody(body); }
     p.body = null;
     if (p.ghost) { p.ghost = false; const gi = this._ghosts.findIndex((g) => g.p === p); if (gi >= 0) this._ghosts.splice(gi, 1); }
     const e = this.byType.get(p.kind);
@@ -879,6 +909,7 @@ export class PropSystem {
   fixedUpdate(dt) {
     this.time += dt;
     this._stepN = (this._stepN || 0) + 1;
+    this._flushSmacks();
     try {
       // FIX-HITCH: a chain reaction used to break 15-25 props (+10 explosions, each fanning out to FX/audio/cars/blood/
       // debris) inside ONE physics step = a 20-45 ms frame. Spread it: at most BREAK_BUDGET units per step (explosive = 3),
@@ -977,9 +1008,11 @@ export class PropSystem {
     for (const off of this._offs) { try { off(); } catch {} }
     this._offs = [];
     try { const ps = this.ctx.debris?.postStep; const i = ps ? ps.indexOf(this._post) : -1; if (i >= 0) ps.splice(i, 1); } catch {}
-    this._ghosts.length = 0; this._carTrack.clear(); this._outBreaks.length = 0;
+    this._ghosts.length = 0; this._carTrack.clear(); this._outBreaks.length = 0; this._smackQ.length = 0;
     const physics = this.ctx.physics;
     for (const p of this.props) if (p.body) { physics.removeBody(p.body); p.body = null; }
+    for (const b of this._parked) physics.removeBody(b);
+    this._parked.length = 0;
     for (const e of this.byType.values()) { e.mesh.parent?.remove(e.mesh); e.mesh.geometry.dispose(); e.mesh.dispose?.(); }
     this.byType.clear();
     this.material.dispose();

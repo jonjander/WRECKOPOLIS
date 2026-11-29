@@ -17,6 +17,13 @@
 //   --spikeFinish          gl.finish() after every render, timed as R.gpu (distorts pipelining; diagnosis only)
 //   --traceSound=<name>    print the call stack (source modules) of the first plays of one sound
 //   --audioBench           time the Web Audio calls one one-shot needs (logged 3 s after load)
+//   --propTest[=period]    FIX-PERF3 prop gauntlet (needs --spikeProf; use with --quick=race --autodrive): rows of every
+//                          common light/medium prop type (cones, barriers, fence lines, bench rows, bus stops, newsboxes,
+//                          mailboxes, hydrants, crates, pallets, tyres, barrels, lamp posts, signs, stands, gnomes...)
+//                          are placed ACROSS the road every ~70 m of the lap at track build, and every `period` s (default
+//                          2.5) the local car is put 42 m before the next fresh station at 80 / 120 / 160 km/h (cycled).
+//                          The AI cars plough through the stations the player skipped. The summary adds prop event counts
+//                          and the frame cost of the first hit / break of every prop type.
 //
 // Labels: F.* = fixed-step (physics) stages summed over all steps of the frame, U.* = per-frame update, R.* = render,
 // ev:<name> = time spent in bus handlers for that event (inclusive, attributed wherever it was emitted),
@@ -27,8 +34,10 @@
 import * as THREE from 'three';
 import { args, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
+import { PropSystem } from '../world/props.js';
 
 const MAX_SLOTS = 640;
+const RAP_EDGES = [0, 25, 50, 75, 100, 150, 200, 300, 400]; // live-debris bins of the Rapier ms/step summary
 const now = () => performance.now();
 
 // ---------------------------------------------------------------- shared slot registry (module level so the bus can be
@@ -104,7 +113,7 @@ export class SpikeProfiler {
     this.counts = REG.counts;
     this.spikeTot = new Float64Array(MAX_SLOTS);   // summed over spike frames (for "top causes")
     this.sumAll = new Float64Array(MAX_SLOTS); this.maxAll = new Float64Array(MAX_SLOTS); this.cntAll = new Float64Array(MAX_SLOTS); // over all recorded frames
-    this.rapBins = new Float64Array(10);
+    this.rapBins = new Float64Array(RAP_EDGES.length * 2);
     this.gaps = []; this.works = [];
     this.spikes = 0; this.spikeLog = [];
     this.loadedAt = null; this.t = 0;
@@ -115,7 +124,9 @@ export class SpikeProfiler {
     this._wrapLoop();
     bus.on('game:event-loaded', ({ mode }) => {
       this.loadedAt = this.t; this.mode = mode;
-      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0);
+      this.mot = null;
+      if (this.propEv) { for (const k in this.propEv) this.propEv[k] = 0; this._firstSeen.clear(); this._firstLog.length = 0; this._firstNow = null; this._firstPend = null; }
+      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; if (this.simProp) this.simProp.length = 0; if (this.simNoProp) this.simNoProp.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0); this.recMs = 0; this.allocB = 0; this.gcN = 0; this.gcFreed = 0; this.gcWorst = 0;
       this.newProgFrames = 0; this.cal.length = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       console.log(`[prof] event loaded at t=${this.t.toFixed(2)}s, programs=${this._programs().length}`);
@@ -152,10 +163,43 @@ export class SpikeProfiler {
     for (const ev of ['explosion', 'car:explode', 'car:wrecked', 'driver:ejected', 'mode:go']) {
       bus.on(ev, (e) => { if (this.loadedAt !== null) console.log(`[ev] t=${this.rel().toFixed(2)} ${ev}${e?.source ? ' src=' + (typeof e.source === 'string' ? e.source : e.source.name || 'car') : ''}${e?.car?.name ? ' car=' + e.car.name : ''}`); });
     }
+    // FIX-PERF3: prop event counts + the frame cost of the FIRST hit / break of every prop type (first-use costs)
+    this.propEv = { hit: 0, broken: 0, hitCar: 0, brokenCar: 0, frames: 0 };
+    this._firstSeen = new Set(); this._firstNow = null; this._firstLog = []; this._firstPend = null; this._propEvFrame = 0;
+    const onProp = (what) => (e) => {
+      if (this.loadedAt === null) return;
+      this.propEv[what]++; if (e?.car) this.propEv[what + 'Car']++;
+      if (e?.car && e.car === this.game.mode?.localCar) this._localPropT = this.t;
+      this._propEvFrame++;
+      const key = what + ':' + (e?.kind || '?');
+      if (!this._firstSeen.has(key)) { this._firstSeen.add(key); (this._firstNow ||= []).push(key); }
+    };
+    bus.on('prop:hit', onProp('hit'));
+    bus.on('prop:broken', onProp('broken'));
+    // --propTest without --crashTest: the profiler drives the gauntlet (Game.js only creates CrashTest for --crashTest)
+    if (a.propTest && !a.crashTest && !game.crashTest) {
+      const ct = new CrashTest(game);
+      game.crashTest = ct;
+      const upd = game.update;
+      game.update = (dt, scaledDt) => { upd.call(game, dt, scaledDt); try { ct.update(); } catch (e) { console.error(e); } };
+    }
   }
 
   /** seconds since the event loaded */
   rel() { return this.t - (this.loadedAt || 0); }
+
+  /** FIX-PERF3: one physics step of the local car moved `ratio` x |v|*dt (1 = free motion, < 1 = clamped by CCD). */
+  _motion(ratio) {
+    const M = this.mot || (this.mot = { steps: 0, c90: 0, c75: 0, c50: 0, nearProp: 0, min: 1, nearMin: 1 });
+    if (this.t - this.loadedAt <= this.warm) return;
+    M.steps++;
+    const near = this.t - (this._localPropT ?? -9) < 0.15;
+    if (ratio < 0.9) { M.c90++; if (near) M.nearProp++; }
+    if (ratio < 0.75) M.c75++;
+    if (ratio < 0.5) M.c50++;
+    if (ratio < M.min) M.min = ratio;
+    if (near && ratio < M.nearMin) M.nearMin = ratio;
+  }
 
   // ------------------------------------------------------------------ slots
   slot(name) { return regSlot(name); }
@@ -217,6 +261,41 @@ export class SpikeProfiler {
     this.wrap(mode, 'postPhysics', 'F.post');
     this.wrap(mode, 'update', 'U.mode');
     this.wrap(mode, 'getHudState', 'U.hudState');
+    // FIX-PERF3: does the local car advance by |v|*dt every physics step? Full CCD clamps the chassis against a light prop
+    // it touches before the smack makes the prop car-transparent: the speedo doesn't drop, but the car visibly hitches.
+    try {
+      const ph = ctx.physics, stepFn = ph.step, self = this;
+      if (typeof stepFn === 'function' && !stepFn.__mot) {
+        const f = function (dt) {
+          const car = mode.localCar, b = car && car.body;
+          let x0 = 0, y0 = 0, z0 = 0;
+          if (b) { try { const t = b.translation(); x0 = t.x; y0 = t.y; z0 = t.z; } catch {} }
+          const r = stepFn.call(this, dt);
+          if (b && self.loadedAt !== null) {
+            try {
+              const t = b.translation(), v = b.linvel(), sp = Math.hypot(v.x, v.y, v.z);
+              if (sp > 12) {
+                const ratio = Math.hypot(t.x - x0, t.y - y0, t.z - z0) / (sp * dt);
+                self._motion(ratio);
+                if (ratio < 0.6 && args().motionLog && (self._motLogN = (self._motLogN || 0) + 1) <= 40) {
+                  // what is the chassis touching?
+                  const touch = [], pt = mode.track?.props;
+                  try {
+                    for (let k = 0; k < b.numColliders(); k++) ph.world.contactPairsWith(b.collider(k), (c2) => {
+                      const u = ph.userData.get(c2.handle), p = u && u.kind === 'prop' ? u.ref : null;
+                      touch.push(p ? `${p.kind}${p.light ? '' : '(H)'}${p.popped ? ' popped' : ''}${p.ghost ? ' ghost' : ''} smack-${pt ? (pt.time - (p.poppedT ?? -99)).toFixed(2) : '?'}s` : (u ? u.kind : '?'));
+                    });
+                  } catch {}
+                  console.log(`[motion] t=${self.rel().toFixed(2)} ratio=${ratio.toFixed(2)} v=${(sp * 3.6).toFixed(0)} km/h touching [${touch.join(', ')}]`);
+                }
+              }
+            } catch {}
+          }
+          return r;
+        };
+        f.__mot = true; ph.step = f;
+      }
+    } catch {}
     this.wrap(ctx.physics, 'step', 'F.physics');
     this.wrap(ctx.physics.world, 'step', 'F.rapier');
     this.wrap(ctx.debris, 'fixedUpdate', 'F.debris');
@@ -227,6 +306,18 @@ export class SpikeProfiler {
     this.wrap(ctx.fx, 'update', 'U.fx');
     this.wrap(ctx.fx, 'explosion', 'fx.explosion');
     this.wrap(ctx.fx, '_onImpact', 'fx.impact');
+    this.wrap(ctx.fx, '_onPropBroken', 'fx.propBroken');
+    this.wrap(ctx.fx, 'debrisBurst', 'fx.debrisBurst');
+    this.wrap(ctx.physics, 'removeBody', 'phys.removeBody');
+    this.wrap(ctx.physics, 'raycast', 'phys.raycast');
+    // Car.js swept-body prop query (incl. the carHit callbacks); 8 arguments, so not the 5-argument wrap()
+    try {
+      const w = ctx.physics.world, orig = w.intersectionsWithShape, si = this.slot('car.sweep');
+      if (typeof orig === 'function' && !orig.__prof) {
+        const f = function (a, b, c, d, e, f6, g, h) { const t0 = now(); try { return orig.call(this, a, b, c, d, e, f6, g, h); } finally { regAdd(si, now() - t0); } };
+        f.__prof = true; w.intersectionsWithShape = f;
+      }
+    } catch {}
     if (g.renderer.post) this.wrap(g.renderer.post, 'render', 'R.post');
     if (mode.scoring) this.wrap(mode.scoring, 'fixedUpdate', 'F.scoring');
     const tr = mode.track;
@@ -237,6 +328,22 @@ export class SpikeProfiler {
         this.wrap(tr.props, 'update', 'U.props');
         this.wrap(tr.props, '_break', 'props.break');
         this.wrap(tr.props, '_onExplosion', 'props.blast');
+        // FIX-PERF3: the hit path of ordinary props
+        this.wrap(tr.props, 'fixedUpdate', 'F.props');
+        this.wrap(tr.props, 'carHit', 'props.carHit');
+        this.wrap(tr.props, '_onContact', 'props.contact');
+        this.wrap(tr.props, '_unpinCars', 'props.unpin');
+        this.wrap(tr.props, '_separate', 'props.sep');
+        this.wrap(tr.props, '_ghost', 'props.ghost');
+        this.wrap(tr.props, '_carSmack', 'props.smack');
+        if (args().motionLog) {
+          const ps = tr.props, sm = ps._carSmack;
+          ps._carSmack = function (p, car, imp) {
+            const was = p && p.popped, r = sm.call(this, p, car, imp);
+            if (p && !was && p.popped && !p.ghost && car === mode.localCar) { const v = car.velocity; console.log(`[smack] ${p.kind} popped WITHOUT ghost: car v=${v ? Math.hypot(v.x, v.z).toFixed(1) : '?'} m/s imp=${imp}`); }
+            return r;
+          };
+        }
       }
       if (tr.life) this.wrap(tr.life, 'update', 'U.life');
       if (tr.environment) this.wrap(tr.environment, 'update', 'U.env');
@@ -336,17 +443,33 @@ export class SpikeProfiler {
       // FIX-HITCH2: CPU-side work without the render call (the GPU is shared with other apps on the test PC, which
       // inflates R.* by 2-4x in some frames): the A/B metric for simulation-side hitches
       const rt = this.index.get('R.total');
-      (this.sims || (this.sims = [])).push(work - (rt !== undefined ? this.vals[rt] : 0));
+      const sim = work - (rt !== undefined ? this.vals[rt] : 0);
+      (this.sims || (this.sims = [])).push(sim);
+      // FIX-PERF3: SIM of frames with prop events (hit / break) vs the frames without: the per-hit cost, robust to load
+      if (this._propEvFrame) (this.simProp || (this.simProp = [])).push(sim); else (this.simNoProp || (this.simNoProp = [])).push(sim);
       for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; this.cntAll[i] += this.counts[i]; if (v > this.maxAll[i]) this.maxAll[i] = v; }
       if (newProgs) this.newProgFrames++;
+      // FIX-PERF3: JS heap: allocation (sum of per-frame growth) and GC drops (performance.memory; run electron with
+      // --enable-precise-memory-info for exact numbers)
+      this.recMs = (this.recMs || 0) + this.gap;
+      if (dHeap > 0) this.allocB = (this.allocB || 0) + dHeap;
+      else if (dHeap < -262144) { this.gcN = (this.gcN || 0) + 1; this.gcFreed = (this.gcFreed || 0) - dHeap; this.gcWorst = Math.max(this.gcWorst || 0, work); }
       // Rapier cost per step vs live debris pieces (robust A/B metric under machine noise)
       const ri = this.index.get('F.rapier');
       if (ri !== undefined && this.counts[ri]) {
         let dc = 0; try { dc = this.game.ctx.debris.count; } catch {}
-        const b = Math.min(4, Math.floor(dc / 100));
+        let b = 0; while (b < RAP_EDGES.length - 1 && dc >= RAP_EDGES[b + 1]) b++;
         this.rapBins[b * 2] += this.vals[ri] / this.counts[ri]; this.rapBins[b * 2 + 1]++;
       }
     }
+    // FIX-PERF3: first hit / break of a prop type: this frame's work + gap and the NEXT frame's gap (GPU side lands there)
+    if (this._firstPend) { const f = this._firstPend; this._firstPend = null; f.nextGap = this.gap; this._firstLog.push(f); }
+    if (this._firstNow) {
+      const rt = this.index.get('R.total');
+      this._firstPend = { t: this.rel(), keys: this._firstNow, work, gap: this.gap, sim: work - (rt !== undefined ? this.vals[rt] : 0), nextGap: 0, newProgs: newProgs ? newProgs.length : 0 };
+      this._firstNow = null;
+    }
+    if (this._propEvFrame) { if (recording) this.propEv.frames++; this._propEvFrame = 0; }
     const outside = this.gap - this.prevWork; // time between ticks not spent in our own previous tick
     const isSpike = work > this.thr || (this.gap > this.thr && outside > this.thr * 0.6) || (newProgs && work > 8);
     if (isSpike && this.loadedAt !== null) {
@@ -396,7 +519,8 @@ export class SpikeProfiler {
     console.log(`[prof] SIM (work - render) p50=${pct(s, 0.5).toFixed(1)} p95=${pct(s, 0.95).toFixed(1)} p99=${pct(s, 0.99).toFixed(1)} max=${pct(s, 1).toFixed(1)} | >10ms:${over(s, 10)} >16ms:${over(s, 16)} >25ms:${over(s, 25)}`);
     try { const d = this.game.ctx?.debris; if (d?.stats) console.log(`[prof] debris live=${d.live.length} rubble=${d.rubble?.length} stats=${JSON.stringify(d.stats)}`); } catch {}
     const rb = this.rapBins;
-    console.log('[prof] rapier ms/step by live debris: ' + [0, 1, 2, 3, 4].map((b) => `${b * 100}${b === 4 ? '+' : '-' + (b * 100 + 99)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
+    console.log('[prof] rapier ms/step by live debris: ' + RAP_EDGES.map((e, b) => `${e}${b === RAP_EDGES.length - 1 ? '+' : '-' + (RAP_EDGES[b + 1] - 1)}:${rb[b * 2 + 1] ? (rb[b * 2] / rb[b * 2 + 1]).toFixed(2) : '-'}(${rb[b * 2 + 1]})`).join(' '));
+    if (this.recMs) console.log(`[prof] heap: alloc ~${((this.allocB || 0) / 1048576 / (this.recMs / 1000)).toFixed(2)} MB/s, GC drops ${this.gcN || 0} (freed ${((this.gcFreed || 0) / 1048576).toFixed(1)} MB, worst work in a GC frame ${(this.gcWorst || 0).toFixed(1)} ms)`);
     const tops = [];
     for (let i = 0; i < this.names.length; i++) if (this.spikeTot[i] > 1) tops.push([this.names[i], this.spikeTot[i]]);
     tops.sort((x, y) => y[1] - x[1]);
@@ -409,10 +533,24 @@ export class SpikeProfiler {
     const ev = [];
     for (let i = 0; i < this.names.length; i++) {
       const n = this.names[i];
-      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.|blood\.|ui\.)/.test(n) && this.sumAll[i] > 2) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
+      if (/^(h:|play:|ev:|props\.|car\.|debris\.|fx\.|carModel\.|audio\.|blood\.|ui\.|phys\.)/.test(n) && this.sumAll[i] > 1) ev.push([n, this.sumAll[i], this.cntAll[i], this.maxAll[i]]);
     }
     ev.sort((x, y) => y[1] - x[1]);
-    console.log('[prof] handlers total ms/calls/maxFrame: ' + ev.slice(0, 40).map(([n, v, c, mx]) => `${n}=${v.toFixed(0)}/${c}/${mx.toFixed(1)}`).join(' '));
+    console.log('[prof] handlers total ms/calls/maxFrame: ' + ev.slice(0, 60).map(([n, v, c, mx]) => `${n}=${v.toFixed(0)}/${c}/${mx.toFixed(1)}`).join(' '));
+    // FIX-PERF3: prop events + first-use frames
+    if (this.propEv) {
+      const P = this.propEv;
+      console.log(`[prof] props: hit=${P.hit} (by car ${P.hitCar}) broken=${P.broken} (by car ${P.brokenCar}) framesWithPropEvents=${P.frames}`);
+      const sp = this.simProp || [], sn = this.simNoProp || [], avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+      console.log(`[prof] SIM prop-event frames (${sp.length}) avg=${avg(sp).toFixed(2)} p50=${pct(sp, 0.5).toFixed(1)} p95=${pct(sp, 0.95).toFixed(1)} max=${pct(sp, 1).toFixed(1)} | other frames (${sn.length}) avg=${avg(sn).toFixed(2)} p50=${pct(sn, 0.5).toFixed(1)} p95=${pct(sn, 0.95).toFixed(1)} max=${pct(sn, 1).toFixed(1)}`);
+      const M = this.mot;
+      if (M) console.log(`[prof] local car motion (steps > 12 m/s): ${M.steps}, moved < 0.9 v*dt: ${M.c90} (${M.nearProp} within 0.15 s of its prop hit), < 0.75: ${M.c75}, < 0.5: ${M.c50}, min ratio ${M.min.toFixed(2)} (near props ${M.nearMin.toFixed(2)})`);
+      const F = this._firstLog;
+      if (F.length) {
+        const mw = Math.max(...F.map((f) => f.work)), mg = Math.max(...F.map((f) => Math.max(f.gap, f.nextGap))), ms = Math.max(...F.map((f) => f.sim));
+        console.log(`[prof] first-use frames: ${F.length}, worst work=${mw.toFixed(1)} sim=${ms.toFixed(1)} gap(this/next)=${mg.toFixed(1)} newProgs=${F.reduce((a, f) => a + f.newProgs, 0)} | ` + F.map((f) => `t${f.t.toFixed(1)}[${f.keys.join(',')}] w${f.work.toFixed(1)}/s${f.sim.toFixed(1)}/g${f.gap.toFixed(0)}+${f.nextGap.toFixed(0)}`).join(' '));
+      }
+    }
   }
 
   /** --audioBench: cost of the Web Audio calls one audio.play() makes (main thread). */
@@ -467,8 +605,9 @@ export class CrashTest {
     this.game = game;
     this.period = typeof a.crashTest === 'string' ? parseFloat(a.crashTest) || 2.5 : 2.5;
     this.cycle = (a.crashOnly ? String(a.crashOnly).split(',') : ['barrels', 'wall', 'car', 'wreck']);
-    this.step = 0; this.next = 0; this.usedProps = new Set();
-    bus.on('game:event-loaded', ({ mode }) => { this.mode = mode; this.next = 0; this.step = 0; this.usedProps.clear(); });
+    if (a.propTest && !a.crashTest) { this.cycle = ['props']; this.period = typeof a.propTest === 'string' ? parseFloat(a.propTest) || 2.5 : 2.5; }
+    this.step = 0; this.next = 0; this.usedProps = new Set(); this.propN = 0;
+    bus.on('game:event-loaded', ({ mode }) => { this.mode = mode; this.next = 0; this.step = 0; this.propN = 0; this.usedProps.clear(); });
   }
 
   update() {
@@ -484,7 +623,7 @@ export class CrashTest {
     try { this[kind]?.(m); } catch (e) { console.error("[crash] action failed", kind, e); }
   }
 
-  _place(car, pos, dir, speed) {
+  _place(car, pos, dir, speed, hold = 1.6) {
     _d.copy(dir).setY(0).normalize();
     _q.setFromUnitVectors(_fwd, _d);
     const tr = this.mode.track;
@@ -496,7 +635,7 @@ export class CrashTest {
     this._held ||= new Map();
     const h = this._held.get(car.id);
     if (ai || h) {
-      this._held.set(car.id, { ai: h ? h.ai : ai, until: m.elapsed + 1.6 });
+      this._held.set(car.id, { ai: h ? h.ai : ai, until: m.elapsed + hold });
       m.ais.delete(car.id);
     }
     car.controls.throttle = 1; car.controls.brake = 0; car.controls.steer = 0; car.controls.handbrake = false;
@@ -568,9 +707,85 @@ export class CrashTest {
     console.log(`[crash] wreck ${other.name} (explodes after fuse)`);
   }
 
+  /** --propTest: put the local car 42 m before the next fresh gauntlet station (even stations first, the AI pack gets
+   *  the odd ones), straight down the road at 80 / 120 / 160 km/h; the autodrive takes over again after the station. */
+  props(m) {
+    const car = m.localCar, tr = m.track, st = tr?.propTestStations;
+    if (!st || !st.length || !tr.path) { console.log('[crash] no prop stations'); return this.wall(m); }
+    const L = tr.path.length, c = tr.path.getClosest(car.position);
+    let best = null, bestScore = Infinity;
+    for (const s of st) {
+      let ds = (s.t - c.t) * L; if (ds < 0) ds += L;
+      if (ds < 70) continue; // the run-up must be ahead of us
+      const score = (s.visits || 0) * 1e6 + ((s.k & 1) ? 1e5 : 0) + ds;
+      if (score < bestScore) { bestScore = score; best = s; }
+    }
+    if (!best) return;
+    best.visits = (best.visits || 0) + 1;
+    const n = this.propN++;
+    const speed = [22.2, 33.3, 44.4][n % 3], lat = [0, -3, 3][Math.floor(n / 3) % 3];
+    const s0 = tr.path.sample(best.t - 42 / L);
+    const start = s0.position.clone().addScaledVector(s0.right, lat);
+    this._place(car, start, s0.tangent, speed, 0.4 + 70 / speed);
+    console.log(`[crash] props -> station ${best.k} (${best.theme}, visit ${best.visits}) at ${(speed * 3.6).toFixed(0)} km/h lateral ${lat}`);
+  }
+
   _pickAI(m) {
     const list = [...m.cars.values()].filter((c) => c !== m.localCar && c.isLocal && !c.wrecked && c.body);
     if (!list.length) return null;
     return list[this.step % list.length];
   }
 }
+
+// ======================================================================================================================
+// FIX-PERF3 prop gauntlet (--propTest): stations of ordinary light / medium props placed ACROSS the road at track build
+// (PropSystem.testHook is called by Track.build right before props.finalize). Items: [kind, lateral m (+ = right of the
+// centre line), along m (+ = in the driving direction)]. No explosives (the explosion path is --crashTest's job), no heavy
+// props (they stop cars).
+const _row = (kind, along, from, to, step, kinds = null) => {
+  const out = []; let i = 0;
+  for (let x = from; x <= to + 1e-6; x += step) out.push([kinds ? kinds[i++ % kinds.length] : kind, x, along]);
+  return out;
+};
+const GAUNTLET = [
+  { theme: 'cones', items: [..._row('cone', 0, -8, 8, 1.6), ..._row('cone', 5, -7.2, 7.2, 1.6), ..._row('barrier', 12, -7.5, 7.5, 2.5)] },
+  { theme: 'fences', items: [..._row('woodfence', 0, -7.5, 7.5, 3), ..._row('picket', 9, -7.5, 7.5, 3)] },
+  { theme: 'benches', items: [..._row('bench', 0, -7.2, 7.2, 2.4), ..._row('trash', 6, -8, 8, 2)] },
+  { theme: 'busstop', items: [['busstop', -4, 0], ['busstop', 4, 0], ..._row('newsbox', -7, -7, 7, 2), ..._row('mailbox', 7, -7.5, 7.5, 2.5), ..._row('hydrant', 12, -6, 6, 4)] },
+  { theme: 'yard', items: [..._row('crate', 0, -7.5, 7.5, 2.5), ..._row('pallets', 5, -6, 6, 3), ..._row('tires', 10, -7, 7, 3.5), ..._row(null, 15, -8, 8, 1.6, ['barrel', 'barrel_y', 'barrel_g']), ['hay', -4, 20], ['hay', 0, 20], ['hay', 4, 20], ['cart', -7, 20], ['cart', 7, 20]] },
+  { theme: 'poles', items: [..._row('lamp', 0, -6, 6, 4), ..._row('sign', 6, -7, 7, 2), ['traffic', -4, 12], ['traffic', 4, 12], ['phone', 0, 17], ['potty', -5, 17], ['potty', 5, 17]] },
+  { theme: 'market', items: [['stand', -5, 0], ['stand', 0, 0], ['stand', 5, 0], ..._row('gnome', 6, -8, 8, 2), ['planter', -6, 11], ['planter', 0, 11], ['planter', 6, 11], ['ball', -3, 16], ['ball', 3, 16], ..._row('cone', 16, -8, 8, 4)] },
+];
+
+export function placePropGauntlet(track) {
+  if (!track || track.isArena || !track.path || !track.props) return;
+  const P = track.path, L = P.length, ps = track.props;
+  const spacing = parseFloat(args().propSpacing) || 70;
+  const stations = [];
+  let added = 0, rejected = 0;
+  const _c = new THREE.Vector3(), _r = new THREE.Vector3();
+  for (let s = 130, k = 0; s < L - 90; s += spacing) {
+    const t = s / L;
+    // straight-ish road only (the car is launched 42 m before the station along the tangent), never on a jump
+    let maxC = 0; for (let d = -48; d <= 26; d += 4) maxC = Math.max(maxC, P.curvatureAt(t + d / L));
+    if (maxC > 1 / 90) continue;
+    if ((track.jumps || []).some((j) => t > j.t0 - 60 / L && t < j.t1 + 30 / L)) continue;
+    const smp = P.sample(t);
+    const g = GAUNTLET[k % GAUNTLET.length];
+    _r.copy(smp.right);
+    const fwd = smp.tangent.clone().setY(0).normalize();
+    const yaw = Math.atan2(-_r.z, _r.x); // local +X along the road's right vector, local +Z back toward the oncoming car
+    const hw = (smp.width || 18) / 2 - 0.6;
+    for (const [kind, lat, along] of g.items) {
+      if (Math.abs(lat) > hw) continue;
+      _c.copy(smp.position).addScaledVector(_r, lat).addScaledVector(fwd, along);
+      const y = track.groundHeightAt ? track.groundHeightAt(_c.x, _c.z) : _c.y;
+      if (ps.add(kind, _c.x, y, _c.z, yaw)) added++; else rejected++;
+    }
+    stations.push({ k, t, theme: g.theme, visits: 0 });
+    k++;
+  }
+  track.propTestStations = stations;
+  console.log(`[proptest] ${stations.length} stations on ${track.def?.id} (${L.toFixed(0)} m lap): ${added} props added, ${rejected} rejected (overlap)`);
+}
+try { if (args().propTest) PropSystem.testHook = placePropGauntlet; } catch { /* env not ready */ }
