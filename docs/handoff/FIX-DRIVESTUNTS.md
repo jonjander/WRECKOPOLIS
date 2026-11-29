@@ -24,10 +24,11 @@ lobby ONE EVENT stunt list, cup playlists, parallel play, the live leaderboard, 
      half opens onto the course after the see-saw).
   4. **Mud bath**: 30 m of slippery mud (`grass` grip 0.6) with brown spray from the rear wheels.
   5. **Narrow bridge**: a 3.6 m plank bridge, 1.2 m up, over the **gator pond**. Fall off and you crawl through the
-     pond (`sand` drag) with splashes ("SPLASHDOWN! THE GATORS SAY HI").
+     pond (`sand` drag) with splashes ("SPLASHDOWN! THE GATORS SAY HI"). Four cartoon gator heads watch from the water.
   6. **The hill**: 212 m of road from 3° to **48°** at the top, ~**89 m** high. Walls on both sides, a white line and a
-     board ("30 M") every 10 m of height, a yellow line every 50 m, the summit arch, a checkered line, and a row of
-     explosive barrels in front of the end wall ("summit fireworks" if you overshoot).
+     board ("30 M") every 10 m of height, a yellow line every 50 m, grassy flanks banded in two greens with a rocky band
+     and a snow cap near the top, the summit arch, a checkered line, and a row of explosive barrels in front of the end
+     wall ("summit fireworks" if you overshoot).
 * **Score**: 10 points per metre of height reached (the road height at the furthest point you reached, so bouncing
   doesn't count). **Summit** = 10 × hill height + 400 + time bonus (`(72 − t) × 12`), e.g. 1681 at 42.7 s.
 * **Attempt over**: summit, rolling back (backwards along the slope for 1 s), stalling on the hill (2.5 s), flipped
@@ -45,11 +46,14 @@ lobby ONE EVENT stunt list, cup playlists, parallel play, the live leaderboard, 
   between two solid red/white posts (static colliders), a number board above it and yellow chevrons + kerbs on the road.
 * **Openings** shrink geometrically from car width + 3.6 m to **car width + 0.3 m** (15 cm per side). The width is
   relative to the local car's `dims.width`, so every car gets the same challenge. Gate centres are seeded
-  (`makeRng(seed + ':precision')`): wide slalom first, smaller offsets later, the last four in a straight line.
+  (`makeRng(seed + ':precision')`): a wide slalom at 55, smaller offsets at 70, and at 85 one small step (≤ 2 m) and
+  then the last five gates in a straight line. (With lateral steps at 85 km/h the keyboard-steering test overshot by
+  0.3–0.4 m against 15–27 cm of room and crashed at gate 14 every time; now it clears all 18 in 2 of 3 attempts.)
 * **Speed steps up per section**: gates 1–6 at 55, 7–12 at 70, 13–18 at 85 km/h ("SPEED UP!"). Arches announce each
   section.
 * **Crash**: the car's footprint (OBB from the physics body) touching a post or a wall inside the gate slab ends the
-  attempt at once (sparks, clang, crowd "ooh", 0.9 s slow-mo). The car then really hits the post.
+  attempt at once (sparks, clang, crowd "ooh", 0.9 s slow-mo). The car then really hits the post. Hitting the lane
+  wall, flipping, or spinning round (facing backwards for 1.2 s, "WRONG WAY!") also ends it.
 * **Score**: 100 per gate + up to 50 centre bonus (how close to the middle you crossed) + 500 for all 18. Max ~3500.
 
 ### Both
@@ -65,7 +69,7 @@ lobby ONE EVENT stunt list, cup playlists, parallel play, the live leaderboard, 
   their results. Offline with no CPU players a "house crew" of 5 joins the leaderboard (like StuntMode).
 * **Other humans**: `stunt:attempt` events → leaderboard rows + flags + a small feed line; **live ghosts** through the
   existing `StuntGhosts` (translucent car + name tag). When you are done the camera glances at the most interesting live
-  ghost, otherwise it orbits the venue.
+  ghost, otherwise a slow side-on camera sweep keeps the whole venue in view (the results screen shows it too).
 
 ## How it works
 | File | What |
@@ -108,6 +112,8 @@ npx electron . --quick=stunt --stunt=precision --autodrive --driveLog --quality=
 #   --driveShots=scratch/x   screenshots at every hill section, at 30 m height and 0.35/1.8 s after each attempt end
 #   --driveLog               per gate: offset, room, points, speed vs lock; per hill section/10 m: time, speed, slope
 #   --car=<id>               try other drivetrains (hauler AWD, bug FWD, vandal RWD)
+#   --kbdSteer               the autopilot steers through a digital keyboard (Mode._kbdSteer: PWM taps + input.js smoothing)
+#   --apClean                precision autopilot without its planned mistake (for --kbdSteer playability checks)
 # host + join (ghosts, remote results):
 npx electron . --instance=dsh --name=Hosty --host --autostart=12 --autoevent=stunt:precision --autodrive --netNoRtc --ghostLog --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
 npx electron . --instance=dsj --name=Joinette --join=lan --autodrive --netNoRtc --ghostLog --ghostFollow=20 --quality=low --width=960 --height=540 --noAttract --exitAfter=175 --timeout=230
