@@ -1,5 +1,5 @@
 ﻿// Track catalog (owned by WORLD agent). Each def is generated deterministically from its seed.
-// type: 'circuit' (race laps), 'arena' (derby bowl), 'stunt' (stunt arenas are built by modes/stunts using environment)
+// type: 'circuit' (race laps), 'arena' (derby arena; `arena`: builder key in arena.js, default the Scrapbowl), 'stunt' (stunt arenas are built by modes/stunts using environment)
 // theme: 'downtown' | 'suburb' | 'industrial' | 'beach' | 'arena'   timeOfDay: 'day' | 'sunset' | 'dawn' | 'overcast' | 'night'
 // USER REQUIREMENT: the game must be BRIGHT and cheerful â€” sunny days / golden hour. No dark or depressing default tracks.
 //
@@ -52,6 +52,10 @@ export const TRACKS = [
     },
   },
   { id: 'scrapbowl', name: 'The Scrapbowl', type: 'arena', theme: 'arena', timeOfDay: 'day', seed: 4004 },
+  // FIX-DERBY2 derby arenas (`arena` picks the builder in arena.js)
+  { id: 'parkinglot', name: 'Mega Mall Lot', type: 'arena', arena: 'parking', theme: 'downtown', timeOfDay: 'day', seed: 6006 },
+  { id: 'figure8', name: 'Crossover Speedway', type: 'arena', arena: 'figure8', theme: 'suburb', timeOfDay: 'day', seed: 7007 },
+  { id: 'skydeck', name: 'Sky Deck', type: 'arena', arena: 'sky', theme: 'sky', timeOfDay: 'day', seed: 8008 },
   {
     id: 'boardwalk', name: 'Surfside Boardwalk', type: 'circuit', theme: 'beach', timeOfDay: 'day', laps: 3, seed: 5005,
     layout: {

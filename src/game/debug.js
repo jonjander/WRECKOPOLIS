@@ -15,7 +15,7 @@
 //   --join=<code|ip[:port]|lan>           join a room on start ('lan' = first LAN room found, retried until found)
 //   --autostart=<sec>                     (host) start after N seconds:  --autoevent=race:downtown | derby:scrapbowl | stunt:longjump | tournament
 //   --lobbyEvent=kind:id[:laps]           (host) lobby PLAY = ONE EVENT (e.g. derby:scrapbowl); --autoevent=tournament starts it
-//   --quick=cup [--events=5 --ai=7 --laps=2]   single-player WRECK CUP (offline tournament) straight away
+//   --quick=cup [--events=5 --ai=7 --laps=2]   single-player WRECK CUP (offline tournament) straight away  [--cupKinds=stunt,derby --cupSeed=<str>]
 //   --eventSecs=N                         flow testing: the leader ends every event N s after GO (missing results = DNF)
 //   --autoflow                            flow testing: confirm results/podium screens after ~4 s (drives the real UI path)
 //   --uiTest                              scripted menu smoke test (src/ui/uitest.js)
@@ -70,7 +70,7 @@ export class DebugTools {
     const a = this.a, g = this.game;
     if (a.stats) this.stats = true;
     if (a.quick === 'cup') {
-      setTimeout(() => g.startCup({ events: a.events ? parseInt(a.events, 10) : 5, aiCount: a.ai !== undefined ? parseInt(a.ai, 10) : 7, laps: a.laps ? parseInt(a.laps, 10) : 2 }), 50);
+      setTimeout(() => g.startCup({ events: a.events ? parseInt(a.events, 10) : 5, aiCount: a.ai !== undefined ? parseInt(a.ai, 10) : 7, laps: a.laps ? parseInt(a.laps, 10) : 2, allowedKinds: a.cupKinds ? String(a.cupKinds).split(',') : undefined, seed: a.cupSeed }), 50);
       return true;
     }
     if (a.quick) {

@@ -537,6 +537,12 @@ function setupTunnelDyno(ctx, args, { world, fixed, cars, parked, local, log }) 
 //                    sideways offset (= turn diameter) at 180°
 //   st               from standstill: full throttle + full lock: time to 90° / 180°, diameter
 //   rv               from standstill: hold brake (reverse) + full lock: time to 90°, radius, top reverse speed
+// FIX-DERBY2 ("too slippery, more speed"):
+//   acc              from standstill, full throttle straight: time to 50 / 80 / 100 km/h, speed after 60 m / 120 m, after 8 s
+//   sl               50 km/h, then FULL THROTTLE + full lock for 1.2 s, then wheel straight (throttle stays on): peak slide,
+//                    average slide while turning, recovery time (|slide| < 3° and yaw rate < 8°/s for 0.2 s)
+//   ft               30 km/h, then full throttle + full lock for 4 s (what derby drivers do): avg/max slide, radius, spins
+//   (c20/c35/c50 also report the average slide 1.5-4 s and the lateral acceleration v²/R in g)
 function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log }) {
   const { physics } = ctx;
   if (args.derby) ctx.derby = true;
@@ -549,8 +555,9 @@ function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log 
   const D = 180 / Math.PI;
   const headOf = (c) => Math.atan2(c.forward.x, c.forward.z);
   const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
-  const TESTS = ['c20', 'c35', 'c50', 'hb', 'st', 'rv'];
+  const TESTS = ['c20', 'c35', 'c50', 'hb', 'st', 'rv', 'acc', 'sl', 'ft'];
   const only = typeof args.tests === 'string' ? args.tests.split(',') : TESTS;
+  const DUR = { acc: 9, sl: 4.5, ft: 4 };
   const entries = [];
   let k = 0;
   for (const test of TESTS) {
@@ -560,7 +567,7 @@ function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log 
       const x = -1400 + (k % 40) * 70, z = -1200 + Math.floor(k / 40) * 400; k++;
       const car = new Car({ ctx, spec: s, id: 'dt' + k, name: s.id, color: CAR_COLORS[i % CAR_COLORS.length], position: new THREE.Vector3(x, 0.8, z), quaternion: yawQ(0), isLocal: true });
       cars.set(car.id, car);
-      const vT = test === 'c20' ? 20 : test === 'c35' ? 35 : test === 'c50' ? 50 : test === 'hb' ? 40 : 0;
+      const vT = test === 'c20' ? 20 : test === 'c35' ? 35 : test === 'c50' ? 50 : test === 'hb' ? 40 : test === 'sl' ? 50 : test === 'ft' ? 30 : 0;
       entries.push({ car, test, x, vT: vT / 3.6, vKmh: vT, phase: vT > 0 ? 'accel' : 'settle', t: 0, hold: 0, sm: 0 });
     });
   }
@@ -584,14 +591,30 @@ function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log 
       if (e.phase === 'start') {
         e.phase = 'turn'; e.t0 = e.t; e.h0 = headOf(c); e.prevH = e.h0; e.dh = 0; e.p0 = c.position.clone();
         e.f0 = c.forward.clone().setY(0).normalize(); e.maxB = 0; e.rs = 0; e.vs = 0; e.n = 0; e.sm = 0; e.vMin = 0;
+        e.bs = 0; e.bn = 0; e.calmT = 0;
       }
       if (e.phase !== 'turn') { if (e.phase === 'done') { kc.throttle = 0; kc.brake = 1; kc.steer = 0; } continue; }
       const tt = e.t - e.t0;
-      e.sm = smoothKeySteer(e.sm, 1, dt); kc.steer = e.sm;
+      const steerT = e.test === 'acc' ? 0 : e.test === 'sl' && tt >= 1.2 ? 0 : 1;
+      e.sm = smoothKeySteer(e.sm, steerT, dt); kc.steer = e.test === 'acc' ? THREE.MathUtils.clamp(headOf(c) * 3 + (c.position.x - e.x) * 0.05, -1, 1) : e.sm;
+      if (e.test === 'acc' || e.test === 'sl' || e.test === 'ft') { kc.throttle = 1; kc.brake = 0; }
+      if (e.test === 'acc') {
+        const v = c.speedKmh, d = Math.hypot(c.position.x - e.p0.x, c.position.z - e.p0.z);
+        if (!e.t50 && v >= 50) e.t50 = tt; if (!e.t80 && v >= 80) e.t80 = tt; if (!e.t100 && v >= 100) e.t100 = tt;
+        if (!e.v60 && d >= 60) e.v60 = v; if (!e.v120 && d >= 120) e.v120 = v; if (!e.v8 && tt >= 8) e.v8 = v;
+      }
+      if (e.test === 'sl') {
+        const b = Math.abs(c.driftAngle), yr = Math.abs(c.angularVelocity.y);
+        if (tt < 1.2) { e.bs += b; e.bn++; }
+        else if (e.tRec === undefined) {
+          if (b < 0.052 && yr < 0.14) e.calmT += dt; else e.calmT = 0;
+          if (e.calmT >= 0.2) e.tRec = tt - 1.2 - 0.2;
+        }
+      }
       if (e.test === 'hb') { kc.throttle = tt < 0.8 ? 0 : 0.5; kc.brake = 0; kc.handbrake = tt < 0.8; }
       else if (e.test === 'st') { kc.throttle = 1; kc.brake = 0; }
       else if (e.test === 'rv') { kc.throttle = 0; kc.brake = 1; }
-      else speedCtl(c, e.vT);
+      else if (e.test[0] === 'c') speedCtl(c, e.vT);
       const h = headOf(c); e.dh += wrap(h - e.prevH); e.prevH = h;
       const adh = Math.abs(e.dh);
       if (!e.t90 && adh >= Math.PI / 2) e.t90 = tt;
@@ -603,24 +626,31 @@ function setupDerbyTurnDyno(ctx, args, { world, fixed, cars, parked, local, log 
       if (!e.r1 && tt >= 1) e.r1 = Math.abs(c.angularVelocity.y);
       e.maxB = Math.max(e.maxB, Math.abs(c.driftAngle));
       e.vMin = Math.min(e.vMin, c.speed);
-      if (tt >= 1.5 && tt < 4) { e.rs += Math.abs(c.angularVelocity.y); e.vs += Math.abs(c.speed); e.n++; }
-      if (e.test[0] === 'c' && Math.abs(c.driftAngle) > 1.2) e.spun = true;
+      if (tt >= 1.5 && tt < 4) { e.rs += Math.abs(c.angularVelocity.y); e.vs += Math.abs(c.speed); e.n++; if (e.test !== 'sl') { e.bs += Math.abs(c.driftAngle); e.bn++; } }
+      if ((e.test[0] === 'c' || e.test === 'ft' || e.test === 'sl') && Math.abs(c.driftAngle) > 1.2) e.spun = true;
       if (e.test === 'hb' && tt < 3 && adh > 1.75 * Math.PI) e.spun = true; // past 315° in 3 s = lost it
-      if (tt >= 5) { e.phase = 'done'; e.adh = adh; }
+      if (tt >= (DUR[e.test] || 5)) { e.phase = 'done'; e.adh = adh; }
     }
-    if (!reported && (entries.every((e) => e.phase === 'done') || T > 34)) {
+    if (!reported && (entries.every((e) => e.phase === 'done') || T > 38)) {
       reported = true;
       const f = (x, d = 2) => (x ? x.toFixed(d) : '--');
+      const GG = 9.81 * 1.25;
+      const avgB = (e) => (e.bn ? e.bs / e.bn * D : 0);
+      const latG = (e) => { const v = e.n ? e.vs / e.n : 0, r = e.n ? e.rs / e.n : 0; return r > 0.01 ? v * r / GG : 0; };
       for (const e of entries) {
         const R = e.n && e.rs > 0.01 ? (e.vs / e.n) / (e.rs / e.n) : 0;
-        log(`DTURN ${e.test.padEnd(3)} ${e.car.spec.id.padEnd(9)} t90=${f(e.t90)} t180=${f(e.t180)} r1=${((e.r1 || 0) * D).toFixed(0)}deg/s R=${R ? R.toFixed(1) : '--'}m maxSlide=${(e.maxB * D).toFixed(0)} v180=${f(e.v180, 0)} diam=${f(e.diam, 1)} vRev=${(-e.vMin * 3.6).toFixed(0)} turned=${((e.adh || 0) * D).toFixed(0)}${e.spun ? ' SPUN' : ''}`);
+        if (e.test === 'acc') { log(`DTURN acc ${e.car.spec.id.padEnd(9)} t50=${f(e.t50)} t80=${f(e.t80)} t100=${f(e.t100)} v@60m=${f(e.v60, 0)} v@120m=${f(e.v120, 0)} v@8s=${f(e.v8, 0)}`); continue; }
+        log(`DTURN ${e.test.padEnd(3)} ${e.car.spec.id.padEnd(9)} t90=${f(e.t90)} t180=${f(e.t180)} r1=${((e.r1 || 0) * D).toFixed(0)}deg/s R=${R ? R.toFixed(1) : '--'}m maxSlide=${(e.maxB * D).toFixed(0)} avgSlide=${avgB(e).toFixed(1)} latG=${latG(e).toFixed(2)} rec=${e.test === 'sl' ? f(e.tRec) : '-'} v180=${f(e.v180, 0)} diam=${f(e.diam, 1)} vRev=${(-e.vMin * 3.6).toFixed(0)} turned=${((e.adh || 0) * D).toFixed(0)}${e.spun ? ' SPUN' : ''}`);
       }
       for (const test of TESTS) {
         const es = entries.filter((e) => e.test === test);
         if (!es.length) continue;
         const avg = (fn) => es.reduce((a, e) => a + fn(e), 0) / es.length;
         const Rof = (e) => (e.n && e.rs > 0.01 ? (e.vs / e.n) / (e.rs / e.n) : 0);
-        log(`DTURN-AVG ${test.padEnd(3)} [${surface}${args.derby ? ' derby' : ''}] t90=${avg((e) => e.t90 || 5).toFixed(2)}s t180=${avg((e) => e.t180 || 5).toFixed(2)}s r1=${avg((e) => (e.r1 || 0) * D).toFixed(0)}deg/s R=${avg(Rof).toFixed(1)}m maxSlide=${avg((e) => e.maxB * D).toFixed(0)}deg diam=${avg((e) => e.diam || 0).toFixed(1)}m v180=${avg((e) => e.v180 || 0).toFixed(0)} vRev=${avg((e) => -e.vMin * 3.6).toFixed(0)} spins=${es.filter((e) => e.spun).length}/${es.length}`);
+        const tag = `[${surface}${args.derby ? ' derby' : ''}]`;
+        if (test === 'acc') { log(`DTURN-AVG acc ${tag} t50=${avg((e) => e.t50 || 9).toFixed(2)}s t80=${avg((e) => e.t80 || 9).toFixed(2)}s t100=${avg((e) => e.t100 || 9).toFixed(2)}s v@60m=${avg((e) => e.v60 || 0).toFixed(0)} v@120m=${avg((e) => e.v120 || 0).toFixed(0)} v@8s=${avg((e) => e.v8 || 0).toFixed(0)}km/h`); continue; }
+        if (test === 'sl') { log(`DTURN-AVG sl  ${tag} peakSlide=${avg((e) => e.maxB * D).toFixed(1)}deg avgSlideTurning=${avg(avgB).toFixed(1)}deg recovery=${avg((e) => e.tRec ?? 3.3).toFixed(2)}s (unrecovered ${es.filter((e) => e.tRec === undefined).length}) turned=${avg((e) => (e.adh || 0) * D).toFixed(0)}deg spins=${es.filter((e) => e.spun).length}/${es.length}`); continue; }
+        log(`DTURN-AVG ${test.padEnd(3)} [${surface}${args.derby ? ' derby' : ''}] t90=${avg((e) => e.t90 || 5).toFixed(2)}s t180=${avg((e) => e.t180 || 5).toFixed(2)}s r1=${avg((e) => (e.r1 || 0) * D).toFixed(0)}deg/s R=${avg(Rof).toFixed(1)}m maxSlide=${avg((e) => e.maxB * D).toFixed(0)}deg avgSlide=${avg(avgB).toFixed(1)}deg latG=${avg(latG).toFixed(2)} diam=${avg((e) => e.diam || 0).toFixed(1)}m v180=${avg((e) => e.v180 || 0).toFixed(0)} vRev=${avg((e) => -e.vMin * 3.6).toFixed(0)} spins=${es.filter((e) => e.spun).length}/${es.length}`);
       }
     }
   };

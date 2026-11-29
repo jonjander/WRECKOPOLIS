@@ -35,7 +35,7 @@ export function stuntList() {
   try {
     const ev = MODES.EVENT_TYPES;
     const s = Array.isArray(ev) ? ev.filter((e) => e && e.kind === 'stunt' && (e.stuntId || e.id)) : [];
-    if (s.length) return s.map((e) => ({ stuntId: e.stuntId || e.id, name: String(e.name || e.stuntId).toUpperCase(), desc: e.desc || '' }));
+    if (s.length) return s.map((e) => ({ stuntId: e.stuntId || e.id, name: String(e.name || e.stuntId).toUpperCase(), desc: e.desc || '', flow: e.flow || null }));
   } catch {}
   return FALLBACK_STUNTS;
 }
@@ -199,7 +199,7 @@ export class QuickRaceScreen extends Screen {
     let big, desc, chips = [];
     if (s.kind === 'stunt') {
       const st = stuntList().find((x) => x.stuntId === s.stuntId) || stuntList()[0];
-      big = st?.name || 'STUNT'; desc = st?.desc || k.desc; chips = ['3 ATTEMPTS', 'DRIVER LAUNCH'];
+      big = st?.name || 'STUNT'; desc = st?.desc || k.desc; chips = ['3 ATTEMPTS', st?.flow === 'drive' ? 'DRIVING CHALLENGE' : 'DRIVER LAUNCH'];
     } else {
       const t = TRACKS.find((x) => x.id === s.trackId) || {};
       big = (t.name || s.trackId || '').toUpperCase(); desc = k.desc;
