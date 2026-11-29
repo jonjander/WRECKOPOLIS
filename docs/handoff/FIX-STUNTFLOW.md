@@ -211,7 +211,31 @@ hits (`obstacle hit hay at s=-138 car 26.8 m/s`); before the margin fix it clipp
     - Once every human's series is complete, `_settleCpu()` recomputes all CPU shots with the full data before the
       tie-break decision, so every peer decides on identical totals.
     - Player rows expose `scores` as an alias of `shots`, which is what the adapter reads.
-- Final batch on the merged branch: see the report (all 10 stunts, `--stuntKeyTest`, `--uiTest`).
+- Third merge (fix/touch, fix/web):
+  - Only `debug.js` conflicted: both flag-doc blocks kept, plus main's import line.
+  - fix/touch's touch `EJECT` key label in the hud.js stunt prompt merged cleanly with my prompt changes.
+  - The `StuntCpuAdapter` hook is kept (see above).
+- Final batch on the fully merged branch: see "Final verification" below.
+
+### Final verification (fully merged branch, main @ b7299eb + this branch)
+- All 10 stunts with `--autodrive`, low quality, one at a time: **0 errors**, every event completed.
+  | Event | Shots → result |
+  |---|---|
+  | longjump (obstacles) | 84.4 / 57.9 (crash) / 86.1 m |
+  | highjump (S-curve) | 21.0 / 26.4 / 41.8 m |
+  | darts | 25 + 0 + 0 |
+  | hoops | 129 + 33 + 168 = 330 |
+  | skipping | 510 / 481 / 784 |
+  | curling | 40 + 49 + 0 |
+  | fieldgoal | 84 + 108 + 134 = 326 |
+  | ringoffire | 129 / 0 (crash) / 145; a CPU-only tie-break (Kate 294 vs Hannah 329) settled at once |
+  | skijump | 144 + 183.2 = 327.2 |
+  | bowling | 3 frames, 6 balls incl. 2 crash balls, 13 pins |
+- `--stuntKeyTest`:
+  - attempt 1: release at the HUD angle (16.2 = 16.2), then 2 taps → 2 hops;
+  - attempt 2: held → crash at 34.4 m/s, no hop while held, release + tap → 1 hop;
+  - attempt 3: never pressed → crash.
+- `--uiTest` fails=0. `catalog.test` all passed. `ghosts.test` 49/49. `format.test` 41/41. `session.test` all passed.
   `difficulty.test` all passed.
 
 ## How to test
