@@ -40,7 +40,7 @@ export function resolveCpuSkill(ctx) {
 //   aggr      x aggression (rams, nudges)  aim      derby intercept accuracy (1 = perfect lead)   nitro  x nitro eagerness
 //   humanBias derby: + target score for human cars (they are picked less), gangUp: + per AI already hunting that human
 export const PRESETS = {
-  easy: { pace: 0.84, brake: 0.82, throttle: 0.88, top: 0.86, mistakes: 2.2, skill: -0.2, learn: 0, aggr: 0.6, aim: 0.5, nitro: 0.45, humanBias: 0.7, gangUp: 0.9 },
+  easy: { pace: 0.8, brake: 0.78, throttle: 0.84, top: 0.82, mistakes: 2.2, skill: -0.2, learn: 0, aggr: 0.6, aim: 0.5, nitro: 0.45, humanBias: 0.7, gangUp: 0.9 },
   normal: { pace: 0.92, brake: 0.9, throttle: 0.95, top: 0.94, mistakes: 1.5, skill: -0.08, learn: 0.35, aggr: 0.82, aim: 0.78, nitro: 0.75, humanBias: 0.3, gangUp: 0.5 },
   hard: { pace: 1, brake: 1, throttle: 1, top: 1, mistakes: 1, skill: 0, learn: 1, aggr: 1, aim: 1, nitro: 1, humanBias: 0, gangUp: 0 },
 };

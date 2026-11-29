@@ -57,9 +57,9 @@ smoothing starts at the current target, so the AI doesn't lose its adaptation wh
   100 %, comeback nitro): about HARD pace. Scaled by the personality's `rubber`
   (Pros ease off least). Rate-limited to 0.03 per second, nothing in the first 12 s after GO, nothing when no human races.
   It replaces the old ±4 %/+3 % human term of the rubber band; the pack terms (leader −4 %, trailing +7 %) stay.
-- **Derby** (`derbyTargetBias`, `derbyAim`): a struggling human (health below 55 %, fully "struggling" at 20 %) is
-  avoided: +1.4 target score, plus +1.2 for every AI already hunting them on top of the gang-up term, and the AI aims worse
-  at them (aim −0.35). A dominant human (strictly most points, > 300, healthy) gets −0.9 and better aim (+0.2).
+- **Derby** (`derbyTargetBias`, `derbyAim`): a struggling human (health below 65 %, fully "struggling" at 25 %) is
+  avoided: up to +2 target score, plus up to +1.5 for every AI already hunting them on top of the gang-up term, and the AI
+  aims worse at them (aim −0.35). (For scale: the base score is distance/25 m + angle·0.6 + health·1.5·bullyWeak.) A dominant human (strictly most points, > 300, healthy) gets −0.9 and better aim (+0.2).
 - **Stunts** (`StuntCpuAdapter`, hook in `StuntMode._planAI` / `_revealAI`): CPU attempt 1 is the seeded score (NORMAL
   skill). CPU attempt k ≥ 2 is pulled 65 % toward `bestHuman × (0.72 … 1.22)` (a seeded draw per CPU and attempt), where
   bestHuman is the best human score of attempts 1 … k−1. Every peer gets those scores from the reliable `stunt:attempt`

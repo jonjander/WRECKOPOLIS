@@ -35,7 +35,7 @@ import { args } from '../core/env.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
 import { BloodSystem } from '../blood/BloodSystem.js';
 import { resolveCpuSkill, CpuLog } from '../ai/difficulty.js';
-import { setCarGhostLook, ghostPrewarmMesh } from './ghostLook.js';
+import { setCarGhostLook, ghostPrewarmMesh, needsGhostFallback } from './ghostLook.js';
 
 // Respawn ghost (FIX-AIGHOST): after every respawn the car passes through other cars (it keeps colliding with the static
 // world, props and triggers), takes and deals no damage and is drawn translucent. It stays a ghost for at least GHOST_MIN s
@@ -346,7 +346,7 @@ export class Mode {
       if (typeof car.setGhost === 'function') { try { car.setGhost(true); } catch (e) { console.error('[mode] setGhost', e); } }
       else this._ghostGroupsFallback(car, cs, true);
       if (!setCarGhostLook(car, true)) cs.blink = true;
-      if (GHOST_LOG) { const o = this._ghostOverlap(car, GHOST_MARGIN); console.log(`[rghost] ON ${car.name}${car === this.localCar ? ' (player)' : ''} ${car.isLocal ? 'local' : 'remote'} ${car.color} t=${this.elapsed.toFixed(2)}${o ? ' inside ' + o.name : ''} look=${car._ghostLook ? car._ghostLook.saved.length / 3 + ' meshes' : 'blink'}`); }
+      if (GHOST_LOG) { const o = this._ghostOverlap(car, GHOST_MARGIN); console.log(`[rghost] ON ${car.name}${car === this.localCar ? ' (player)' : ''} ${car.isLocal ? 'local' : 'remote'} ${car.color} t=${this.elapsed.toFixed(2)}${o ? ' inside ' + o.name : ''} look=${cs.blink ? 'blink' : (car._ghostLook ? car._ghostLook.saved.length / 3 + ' meshes swapped' : 'model.setGhost')}`); }
     }
     cs.ghostMinUntil = Math.max(cs.ghostMinUntil, this.time + seconds);
   }
@@ -420,7 +420,8 @@ export class Mode {
 
   /** Ghost shader prewarm + (--ghostLog/--ghostTest) impact/damage bookkeeping while ghost. */
   _initGhostTools() {
-    try { this._ghostWarm = ghostPrewarmMesh(); this.ctx.scene?.add(this._ghostWarm); } catch { this._ghostWarm = null; }
+    // (CarModel.setGhost precompiles its own ghost shader; the prewarm mesh is only for the fallback material swap)
+    if ([...this.cars.values()].some(needsGhostFallback)) { try { this._ghostWarm = ghostPrewarmMesh(); this.ctx.scene?.add(this._ghostWarm); } catch { this._ghostWarm = null; } }
     if (!GHOST_LOG) return;
     this.subs.on('car:impact', (e) => {
       if (!e || e.otherKind !== 'car' || !e.car || !e.other) return;
@@ -670,7 +671,7 @@ export class Mode {
       if (cs && cs.ghost) {
         // translucent, gently pulsing (blink only for cars without a mesh tree to restyle)
         if (cs.blink) { if (car.object) car.object.visible = (Math.floor(this.time * 14) & 1) === 0; }
-        else setCarGhostLook(car, true, 0.3 + 0.16 * (0.5 + 0.5 * Math.sin(this.time * 7)));
+        else setCarGhostLook(car, true, 0.32 + 0.18 * (0.5 + 0.5 * Math.sin(this.time * 7)));
       }
     }
     if (this._ghostWarm && this.started) { this.ctx.scene?.remove(this._ghostWarm); this._ghostWarm.geometry.dispose(); this._ghostWarm = null; }
