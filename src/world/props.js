@@ -215,7 +215,7 @@ const BREAK_MS_FRAME = 2.5; // FIX-PERF3: ms of breaks per rendered frame once 2
 // FIX-PERF3 neighbour wake watch (see PropSystem._watchAround)
 const WATCH_R = 4.5;  // m around a prop that wakes
 const WATCH_S = 1.5;  // s a neighbour stays on the watch list
-const WATCH_MAX = 320; // cap (an explosion wakes dozens of props at once; the round-robin scan still covers the rest)
+const WATCH_MAX = 200; // cap (the round-robin scan still covers the rest)
 
 // FIX-HANDLING: props up to this mass are "light" — they get Rapier dominance group -1, so in a car contact the car acts as
 // an infinitely heavy body: the prop is flung away at the car's speed while the car's velocity, line and heading are
@@ -831,11 +831,11 @@ export class PropSystem {
     }
   }
 
-  _activate(p) {
+  _activate(p, watch = true) {
     if (p.awake || p.broken) return;
     p.awake = true; p.moved = true;
     this.active.push(p);
-    this._watchAround(p);
+    if (watch) this._watchAround(p);
   }
 
   // ---------------------------------------------------------- FIX-PERF3: neighbour wake watch
@@ -893,7 +893,7 @@ export class PropSystem {
           this.pendingBreaks.push({ p, car: e.car || null, impulse: p.type.brk * 2, blast: { c, F: F * fall } });
           continue;
         }
-        this._activate(p);
+        this._activate(p, false); // (a blast wakes everything in its radius itself; what flies further is caught by _onCollide)
         p.blastT = this.time;
         const m = p.body.mass();
         // spectacle: sqrt falloff keeps mid-range props flying, strong upward kick so the blast reads as a dome of junk
