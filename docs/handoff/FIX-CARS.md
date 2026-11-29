@@ -52,6 +52,17 @@ comparison here. What the change controls: draw calls -59 % for the whole race f
 in every pair despite the heavier contention, triangles +10 % (far LOD). The clean car-only comparison is the showroom
 above (20 cars on screen: 39 -> 60 FPS, render CPU 20.6 -> 8.9 ms).
 
+**After merging main (audio + eject-stunt merges), quieter moment of the PC**, same 20-car race, interleaved:
+
+| run (base / new) | FPS avg | frame gap p95 | p99 | frames > 33 ms | > 50 ms | draws | render CPU | F.rapier (contention) |
+|---|---|---|---|---|---|---|---|---|
+| pair 1 | 58.7 / **60.0** | 30.6 / **17.2** | 39.7 / **22.5** | 52 / **1** | 5 / **0** | 479 / 266 | 7.36 / **3.12 ms** | 3.5 / 2.5 ms |
+| pair 2 | 52.7 / 55.9 | 24.9 / 52.2 | 39.5 / 84.6 | 32 / 156 | 5 / 76 | 364 / 237 | 4.65 / 4.88 ms | 3.0 / **5.5 ms** (contention burst during the new run) |
+
+Pair 1 is the cleanest comparison of the session: the 20-car race holds 60 FPS with the new cars (p99 22.5 ms).
+Crash test on the merged build (30 s): p99 33 ms, 3 frames > 50 ms, newProgFrames 0, **car.dent 6 ms / 30 calls, worst
+frame 1.2 ms**, car.detach 12 / 48 / 3.9.
+
 **Crash test** (`--quick=race --track=downtown --autodrive --crashTest --spikeProf`, 40 s, ~55 explosions, 8 cars):
 
 | run (base / new) | frame gap p50 | p99 | frames > 50 ms | render CPU | car.dent ms total/calls/worst frame | car.detach | new programs |
