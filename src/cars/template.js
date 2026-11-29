@@ -206,8 +206,20 @@ function buildDeformData(G, nDeform) {
   const n1 = new Float32Array(nDeform), n2 = new Float32Array(nDeform), n3 = new Float32Array(nDeform);
   for (let v = 0; v < nDeform; v++) {
     const x = pos[v * 3], y = pos[v * 3 + 1], z = pos[v * 3 + 2];
-    n1[v] = h3(x * 7.1, y * 7.3, z * 6.7); n2[v] = h3(z * 5.3, x * 3.1, y * 4.7); n3[v] = h3(z * 2.1 + 1.7, x * 1.9, y * 2.3);
+    // smooth value noise (cells of 12-25 cm): neighbouring vertices get similar values -> lumpy crumple, not spikes
+    n1[v] = vnoise(x * 6.5, y * 6.5, z * 6.5); n2[v] = vnoise(x * 4.1 + 17.3, y * 4.1, z * 4.1); n3[v] = vnoise(x * 8.3 + 5.1, y * 8.3 + 2.2, z * 8.3);
   }
   return { nDeform, grid: { min, cell, dims, start: count, items }, adjStart, adjTris, n1, n2, n3 };
 }
 function h3(x, y, z) { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); }
+/** Trilinear value noise (smoothstep-weighted) in 0..1. */
+function vnoise(x, y, z) {
+  const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+  let u = x - xi, v = y - yi, w = z - zi;
+  u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v); w = w * w * (3 - 2 * w);
+  const c = (a, b, d) => h3(xi + a, yi + b, zi + d);
+  const x00 = c(0, 0, 0) + (c(1, 0, 0) - c(0, 0, 0)) * u, x10 = c(0, 1, 0) + (c(1, 1, 0) - c(0, 1, 0)) * u;
+  const x01 = c(0, 0, 1) + (c(1, 0, 1) - c(0, 0, 1)) * u, x11 = c(0, 1, 1) + (c(1, 1, 1) - c(0, 1, 1)) * u;
+  const y0 = x00 + (x10 - x00) * v, y1 = x01 + (x11 - x01) * v;
+  return y0 + (y1 - y0) * w;
+}

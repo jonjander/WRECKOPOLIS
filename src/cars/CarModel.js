@@ -32,7 +32,7 @@
 import * as THREE from 'three';
 import { getCarTemplate, BONE, BONE_NAMES } from './template.js';
 import { DeformTarget } from './deform.js';
-import { makeCarMaterial, carGlassMaterial, setCarMaterialGhost, carPrewarmObjects, carPrewarmMaterials } from './materials.js';
+import { makeCarMaterial, carGlassMaterial, setCarMaterialGhost, carPrewarmObjects } from './materials.js';
 import { getLiveryTexture, releaseLiveryTexture, flareTexture, seededRand } from './textures.js';
 import { createSeatedDriver, pickVariant } from '../ragdoll/character.js';
 import { Ragdoll } from '../ragdoll/Ragdoll.js';
@@ -43,8 +43,12 @@ import { args } from '../core/env.js';
 function defaultQuality() { try { const a = args().quality; return (typeof a === 'string' && a) || settings.quality || 'high'; } catch { return 'high'; } }
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
-/** Shared materials used only by detached pieces (non-skinned meshes): compiled/uploaded at event load (Game._prewarm). */
-export function prewarmCarMaterials() { return carPrewarmMaterials(defaultQuality()); }
+/**
+ * Game._prewarm hook (FIX-HITCH). Nothing to add any more: detached pieces are skinned meshes on a shared identity
+ * skeleton (same programs as the cars), cracked glass is a vertex attribute. Lazily used variants (ghost) come from
+ * prewarmCarObjects() via src/render/prewarm.js.
+ */
+export function prewarmCarMaterials() { return []; }
 /** Extra prewarm objects (skinned ghost variant etc.), used by src/render/prewarm.js. */
 export function prewarmCarObjects() { return carPrewarmObjects(defaultQuality()); }
 
@@ -76,6 +80,13 @@ const _f = new THREE.Vector3(), _P = new THREE.Vector3(), _D = new THREE.Vector3
 const _n3 = new THREE.Matrix3();
 const ID = new THREE.Matrix4();
 const DEG = Math.PI / 180;
+
+let _identSkel = null;
+/** One 1-bone identity skeleton shared by every detached piece (updated once per frame by three, never changes). */
+function identitySkeleton() {
+  if (!_identSkel) { const b = new THREE.Bone(); b.updateMatrixWorld(true); _identSkel = new THREE.Skeleton([b]); }
+  return _identSkel;
+}
 
 function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
@@ -306,7 +317,7 @@ export class CarModel {
     const ends = Math.min(1, Math.max(0, (cz - 0.45) * 2.5)); // crumple zones front/rear take more
     const R = 0.3 + 0.36 * Math.min(s, 1.6);
     const amount = 0.135 * s * corner;
-    const maxD = (0.24 + 0.12 * ends) * corner;
+    const maxD = (0.2 + 0.1 * ends) * (1 + (corner - 1) * 0.5);
     this.deformO.dent(_P, _D, R, amount, maxD, s);
     this.deformG.dent(_P, _D, R, amount, maxD, s);
     // zone credit (so update() knows the damage got a dent already)
@@ -324,11 +335,14 @@ export class CarModel {
     }
     let broken = null;
     // popped lamps (lens goes dark + tinkle FX position)
-    if (s > 0.42) {
+    if (s > 0.36) {
+      let nb = 0, lb = 0; _v3.set(0, 0, 0);
       for (const l of this.lamps) {
         if (l.broken || !LAMP_KIND_BREAK[l.kind]) continue;
-        if (l.center.distanceTo(_P) < R * 0.75) { this._breakLamp(l); (broken ||= []).push(this._worldOf(l.center, l.bone)); }
+        if (l.center.distanceTo(_P) < R * 0.95) { this._breakLamp(l); _v3.add(l.center); nb++; lb = l.bone; }
       }
+      // one glass-tinkle position per hit for all lamps it popped (FX bursts are not free)
+      if (nb) (broken ||= []).push(this._worldOf(_v3.multiplyScalar(1 / nb), lb));
     }
     // glass: hard hits shatter nearby panes, medium hits crack them
     if (s > 0.25) {
@@ -443,6 +457,10 @@ export class CarModel {
         g.setAttribute('aMat', new THREE.BufferAttribute(A.aMat.array.slice(v0 * 4, v1 * 4), 4, true));
         g.setAttribute('aDmg', new THREE.BufferAttribute(A.aDmg.array.slice(v0, v1), 1));
       }
+      // rigid skinning on the shared identity skeleton: the piece uses the exact programs the cars already compiled
+      g.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint8Array(nv * 4), 4));
+      const sw = new Uint8Array(nv * 4); for (let v = 0; v < nv; v++) sw[v * 4] = 255;
+      g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4, true));
       g.setIndex(new THREE.BufferAttribute(idx, 1));
       return g;
     };
@@ -456,7 +474,9 @@ export class CarModel {
       if (!g) continue;
       g.translate(-center.x, -center.y, -center.z);
       g.computeBoundingSphere();
-      const m = new THREE.Mesh(g, mat);
+      const m = new THREE.SkinnedMesh(g, mat);
+      m.bindMode = THREE.DetachedBindMode; m.bind(identitySkeleton(), ID);
+      m.boundingSphere = g.boundingSphere.clone();
       m.castShadow = !glass; m.receiveShadow = !glass; if (glass) m.renderOrder = 2;
       obj.add(m); geos.push(g);
     }

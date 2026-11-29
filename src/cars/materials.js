@@ -7,8 +7,10 @@
 //   setCarMaterialGhost(mat, alpha)       translucent "ghost" mode (respawn ghosts): alpha < 1 -> transparent, no depth
 //                                        write; alpha >= 1 -> back to opaque. Program variants are prewarmed
 //                                        (carPrewarmObjects), so toggling never compiles mid-race.
-//   carPrewarmObjects()                   throwaway objects with every lazily used program variant (detached parts =
-//                                        non-skinned, ghost = transparent skinned, detached door glass) for prewarm.js.
+//   carPrewarmObjects()                   throwaway objects with the lazily used program variants (ghost = transparent
+//                                        skinned car material; skinned opaque/glass duplicates) for prewarm.js.
+// Every car mesh (cars AND detached pieces, which are bound to a shared identity skeleton) is a SkinnedMesh, so the
+// program set is fixed: {car material, glass} x skinned (+ depth), + the ghost variant.
 import * as THREE from 'three';
 import { glassTexture, crackTexture } from './textures.js';
 
@@ -47,9 +49,9 @@ if (vDmg > 0.01 && cKind < 1.5) {
   // impact scuffs: dark scorched blotches + bare-metal scrape streaks around dents
   float nz = carHash(floor(vCarPos * vec3(23.0, 17.0, 21.0)));
   cDmg = smoothstep(0.12, 0.85, vDmg + (nz - 0.5) * 0.4);
-  float streak = step(0.6, carHash(floor(vCarPos * vec3(55.0, 7.0, 13.0)) + 1.3)) * cPaint;
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.075, 0.07, 0.065), cDmg * 0.5);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.64, 0.61), streak * cDmg * 0.75);
+  float streak = step(0.84, carHash(floor(vCarPos * vec3(48.0, 9.0, 11.0)) + 1.3)) * cPaint;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.09, 0.08, 0.075), cDmg * 0.42);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.5, 0.49, 0.47), streak * cDmg * 0.6);
 }`;
 const ROUGH = `float roughnessFactor = clamp(vMat.x + uGrime * 0.3 * cPaint + cDmg * 0.3, 0.04, 1.0);`;
 const METAL = `float metalnessFactor = vMat.y * (1.0 - cDmg * 0.4);`;
@@ -105,7 +107,7 @@ function makeGlassMaterial() {
       if (vCrack.x > 0.01) {
         vec4 ck = texture2D(uCrack, vCrack.yz);
         float c = ck.a * vCrack.x;
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.22, 0.3), vCrack.x * 0.35) + vec3(c * 0.75);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.22, 0.3), vCrack.x * 0.35) + vec3(c * 0.5);
         diffuseColor.a = max(diffuseColor.a, min(1.0, c * 1.1 + vCrack.x * 0.08));
       }`);
   };
@@ -149,28 +151,12 @@ function dummyMap() {
   return t;
 }
 
-const _pwMats = new Map();
-/** Materials (cached, never disposed) whose NON-skinned variants detached pieces use: Game._prewarm wraps them in meshes. */
-export function carPrewarmMaterials(quality = 'high') {
-  let m = _pwMats.get(quality);
-  if (!m) { m = [makeCarMaterial(dummyMap(), quality), carGlassMaterial()]; _pwMats.set(quality, m); }
-  return m;
-}
-
 /**
  * Objects for the event-load prewarm (prewarm.js keeps them alive): the program variants cars only use after load.
  * Their materials are kept alive by prewarm.js for a few loads (three releases a program with its last material).
  */
 export function carPrewarmObjects(quality = 'high') {
   const out = [];
-  // detached part: non-skinned car material, casts a shadow
-  const part = new THREE.Mesh(dummyGeometry(false, false), makeCarMaterial(dummyMap(), quality));
-  part.castShadow = true; part.receiveShadow = true;
-  out.push(part);
-  // detached door glass: non-skinned glass (own material instance: prewarm.js disposes these after a few loads)
-  const gl = new THREE.Mesh(dummyGeometry(false, true), makeGlassMaterial());
-  gl.renderOrder = 2;
-  out.push(gl);
   // ghost: transparent skinned car material
   const bone = new THREE.Bone();
   bone.updateMatrixWorld(true);

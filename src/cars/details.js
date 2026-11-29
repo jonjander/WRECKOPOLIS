@@ -11,8 +11,6 @@ const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const CHROME = [0.95, 0.95, 0.97], BLACK = [0.045, 0.045, 0.05], DARK = [0.025, 0.025, 0.03];
 const HEAD_VC = [1.0, 0.97, 0.9], TAIL_VC = [0.62, 0.035, 0.025], REV_VC = [0.85, 0.85, 0.85], AMBER_VC = [1.0, 0.5, 0.06];
 
-/** Mirror a geometry to the car's right side (x -> -x) keeping winding. */
-function mirrorX(g) { g.scale(-1, 1, 1); const idx = g.index; if (idx) { const a = idx.array; for (let i = 0; i < a.length; i += 3) { const t = a[i + 1]; a[i + 1] = a[i + 2]; a[i + 2] = t; } } else { const p = g.attributes.position; for (let i = 0; i < p.count; i += 3) for (const k of ['position', 'normal', 'uv']) { const at = g.attributes[k]; if (!at) continue; for (let c = 0; c < at.itemSize; c++) { const t = at.getComponent(i + 1, c); at.setComponent(i + 1, c, at.getComponent(i + 2, c)); at.setComponent(i + 2, c, t); } } } g.computeVertexNormals(); return g; }
 
 export function buildDetails(ctx) {
   const { B, T, S, d, rnd, bone, out } = ctx;
@@ -204,7 +202,7 @@ export function buildDetails(ctx) {
   // model badge on the tail
   {
     const by = Math.min(TL.y + TL.h / 2 + 0.07, tail.top - 0.06);
-    add(quad(0.26, 0.065, sx0(TL) * 0, by, zR - 0.008, Math.PI), { bone: S.trunkZones || S.tailCapPanel === 'trunk' ? bone.trunk : bone.root, mat: MAT.chrome, uv: { rect: DETAIL_UV.badge }, lod: 'near' });
+    add(quad(0.26, 0.065, 0, by, zR - 0.008, Math.PI), { bone: S.trunkZones || S.tailCapPanel === 'trunk' ? bone.trunk : bone.root, mat: MAT.paint, uv: { rect: DETAIL_UV.badge }, lod: 'near' });
   }
 
   // ================================================================= mirrors (detachable)
@@ -234,10 +232,9 @@ export function buildDetails(ctx) {
   // ================================================================= door handles, fuel cap, side details
   for (const sx of [1, -1]) {
     const db = sx > 0 ? bone.doorL : bone.doorR;
-    const hz = S.doors[1] + 0.16, p = T.ringAt(hz, 9), y = S.belt - 0.065;
+    const hz = S.doors[1] + 0.16, y = S.belt - 0.065;
     const hx = sx * (T.ringAt(hz, 8).x + 0.006);
     add(xf(chamferBox(0.016, 0.03, 0.15, 0.006), hx, y, hz), { bone: db, mat: MAT.chrome, vc: chromeTrim ? CHROME : [0.15, 0.15, 0.16], lod: 'near' });
-    void p;
     if (S.rearDoor) {
       const hz2 = S.rearDoor[1] + 0.14, hx2 = sx * (T.ringAt(hz2, 8).x + 0.006);
       add(xf(chamferBox(0.016, 0.03, 0.15, 0.006), hx2, y, hz2), { mat: MAT.chrome, vc: chromeTrim ? CHROME : [0.15, 0.15, 0.16], lod: 'near' });
@@ -257,8 +254,6 @@ export function buildDetails(ctx) {
   {
     const cabZones = new Set(['wind', 'roof', 'back', 'cabback']);
     const cab = T.stations.filter((s) => cabZones.has(s.zone));
-    const sideCab = T.stations.filter((s) => s.zone === 'roof' || (s.zone === 'back' && false));
-    void sideCab;
     const winZ0 = T.windSt ? T.windSt.z : null;
     const backEnd = (() => { let last = null; for (let i = 0; i < T.stations.length - 1; i++) if (cabZones.has(T.stations[i].zone)) last = T.stations[i + 1]; return last; })();
     if (cab.length && backEnd) {
@@ -570,9 +565,10 @@ export function buildInterior(ctx) {
     const mz = (ws.z + rs.z) / 2 - 0.08, my = rs.p.top - 0.09;
     I(xf(chamferBox(0.2, 0.05, 0.02, 0.008), 0, my, mz), [0.05, 0.05, 0.05]);
   }
-  // far LOD: a dark cabin block so the windows read as tinted glass with something behind
+  // far LOD: a dark seat-height block so the windows read as a cabin with something in it (kept low so the
+  // translucent stunt ghosts, which bake every triangle, do not get a solid box in the cabin)
   if (ws && be) {
-    const y0 = yFloor, y1 = roofTop - 0.06;
+    const y0 = yFloor, y1 = Math.min(belt + 0.12, roofTop - 0.2);
     B.add(box(cabW * 1.9, y1 - y0, zFront - zBack - 0.1, 0, (y0 + y1) / 2, (zFront + zBack) / 2), { mat: MAT.interior, vc: [0.07, 0.07, 0.08], lod: 'far' });
   }
 }
@@ -580,5 +576,3 @@ export function buildInterior(ctx) {
 // ------------------------------------------------------------------ helpers
 function xf(g, x, y, z) { g.translate(x, y, z); return g; }
 function circle(r, n) { const o = []; for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2; o.push([Math.cos(a) * r, Math.sin(a) * r]); } return o; }
-function sx0() { return 0; }
-export { mirrorX };
