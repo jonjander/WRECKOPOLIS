@@ -116,10 +116,10 @@ export function derbyHumanState(o, mode) {
       for (const c of mode.cars.values()) {
         if (c === o) continue;
         const pt = mode.pointsOf(c); sum += pt; n++;
-        if (pt > mine) top = false;
+        if (pt >= mine) top = false;
       }
       const avg = n ? sum / n : 0;
-      dominant = (top ? 0.5 : 0) + clamp((mine - avg) / 1500, 0, 0.5);
+      dominant = (top && mine > 300 ? 0.5 : 0) + clamp((mine - avg) / 1500, 0, 0.5);
       if (h < 0.5) dominant *= 0.3;
     }
   } catch {}
@@ -160,9 +160,11 @@ export function stuntCpuSkill(skill, level) {
 export class StuntCpuAdapter {
   constructor(level, seedKey) { this.level = normCpuSkill(level); this.seedKey = String(seedKey || '1'); }
   score(plan, rows, all = false, elapsed = 0) {
-    if (this.level !== 'adaptive') return plan.score;
     const k = Math.max(0, (plan.attempt | 0) - 1);
-    if (k === 0) return plan.score;
+    if (this.level !== 'adaptive' || k === 0) {
+      if (CpuLog.enabled()) console.log(`[cpu] stunt ${plan.playerId} attempt ${k + 1}: ${plan.score} (${this.level}${this.level === 'adaptive' ? ', seeded' : ''})`);
+      return plan.score;
+    }
     let ref = null, waiting = false;
     for (const r of rows) {
       if (!r || r.isAI || !Array.isArray(r.scores)) continue;
@@ -173,8 +175,9 @@ export class StuntCpuAdapter {
     if (ref === null || !(ref > 0)) return plan.score;
     const u = makeRng(`${this.seedKey}:adapt:${plan.playerId}:${k}`).next();
     const target = ref * (0.72 + 0.5 * u);              // CPUs spread around the human's best: some beat it, most don't
-    const s = plan.score + (target - plan.score) * 0.65; // pulled toward it, keeping the CPU's own form
-    return Math.round(Math.max(0, s) * 10) / 10;
+    const s = Math.round(Math.max(0, plan.score + (target - plan.score) * 0.65) * 10) / 10; // pulled toward it, keeping the CPU's own form
+    if (CpuLog.enabled()) console.log(`[cpu] stunt ${plan.playerId} attempt ${k + 1}: base ${plan.score} -> ${s} (human best of attempts 1-${k}: ${ref})`);
+    return s;
   }
 }
 
@@ -195,6 +198,14 @@ export class CpuLog {
     this.subs.on('race:finish', (e) => { if (e?.car && mode.cars.get(e.car.id) === e.car) console.log(`[cpu] finish ${nm(e.car)} ${tag(e.car)} pos=${e.position} t=${(+e.time).toFixed(2)}`); });
     this.subs.on('car:wrecked', (e) => { if (e?.car && mode.cars.get(e.car.id) === e.car && mode.started) console.log(`[cpu] wreck ${nm(e.car)} ${tag(e.car)} t=${mode.elapsed.toFixed(1)}`); });
     this.subs.on('driver:ejected', (e) => { if (e?.car && mode.cars.get(e.car.id) === e.car && mode.started) console.log(`[cpu] eject ${nm(e.car)} ${tag(e.car)} t=${mode.elapsed.toFixed(1)}`); });
+    // car-on-car damage (owner-side, so complete offline): how hard the CPUs hit, and how much of it lands on humans
+    this.dmg = { cpuToCpu: 0, cpuToHuman: 0, humanToCpu: 0 };
+    this.subs.on('car:damage', (e) => {
+      const src = e?.source;
+      if (!e?.car || !src || !src.spec || !(e.amount > 0) || !mode.started) return;
+      const s = tag(src), v = tag(e.car);
+      if (s === 'A') this.dmg[v === 'H' ? 'cpuToHuman' : 'cpuToCpu'] += e.amount; else if (v === 'A') this.dmg.humanToCpu += e.amount;
+    });
   }
   update(dt) {
     const m = this.mode;
@@ -203,11 +214,30 @@ export class CpuLog {
     if (this.t < 10) return;
     this.t = 0;
     const parts = [];
+    const d = this.dmg;
+    if (d) console.log(`[cpu] dmg t=${m.elapsed.toFixed(0)} cpu->cpu=${d.cpuToCpu.toFixed(2)} cpu->human=${d.cpuToHuman.toFixed(2)} human->cpu=${d.humanToCpu.toFixed(2)}`);
+    if (m.kind === 'derby') {
+      // derby: each human's health, derby points and how many CPU drivers are currently hunting them
+      const players = m.ctx?.session?.state?.players || {};
+      for (const car of m.cars.values()) {
+        if (!isHumanPlayer(players[car.playerId])) continue;
+        let hunters = 0;
+        for (const ai of m.ais.values()) if (ai && ai._target === car && ai.car !== car) hunters++;
+        const st = derbyHumanState(car, m);
+        parts.push(`${String(car.name).replace(/\s+/g, '_')} hp=${(car.health ?? 1).toFixed(2)} pts=${m.pointsOf?.(car) ?? 0} hunters=${hunters} struggle=${st.struggle.toFixed(2)} dominant=${st.dominant.toFixed(2)}${m.carState?.get(car.id)?.out ? ' OUT' : ''}`);
+      }
+      if (parts.length) console.log(`[cpu] derbyH t=${m.elapsed.toFixed(0)} ${parts.join(' | ')}`);
+      return;
+    }
     for (const [id, ai] of m.ais) {
       const car = m.cars.get(id); if (!car || !ai) continue;
       parts.push(`${String(car.name).split(' ')[0]}:${((ai._adapt || 0) * 100).toFixed(0)}/${((ai._rb || 0) * 100).toFixed(0)}`);
     }
     if (parts.length) console.log(`[cpu] adapt t=${m.elapsed.toFixed(0)} ${parts.join(' ')}`);
   }
-  dispose() { this.subs.dispose(); }
+  dispose() {
+    const d = this.dmg, m = this.mode;
+    if (d && m.started) console.log(`[cpu] summary kind=${m.kind} level=${m.cpuSkill} t=${m.elapsed.toFixed(0)} carDamage cpu->cpu=${d.cpuToCpu.toFixed(2)} cpu->human=${d.cpuToHuman.toFixed(2)} human->cpu=${d.humanToCpu.toFixed(2)}`);
+    this.subs.dispose();
+  }
 }

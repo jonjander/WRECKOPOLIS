@@ -429,15 +429,25 @@ export class Mode {
     this.subs.on('car:damage', (e) => { const cs = e?.car && this.carState.get(e.car.id); if (cs && cs.ghost) cs.ghostDmg += e.amount || 0; });
   }
 
-  /** --ghostTest[=N]: N times (8 s after GO, then every 12 s) respawn the local car inside the nearest car, and an AI car
-   *  this peer owns inside another car, through the real respawnCar path; [rghost] lines log ghost -> solid. */
+  /** --ghostTest[=N] [--ghostTestAt=s]: N times (s=8 s after GO, then every 12 s) respawn the local car inside the nearest
+   *  other HUMAN's car (else the nearest car), and an AI car this peer owns inside another car, through the real respawnCar
+   *  path; [rghost] lines log ghost -> solid (and on remote peers the remote ghost). */
   _ghostTestStep() {
     const a = args();
     if (!a.ghostTest || !this.started || this.isAttract) return;
-    const n = parseInt(a.ghostTest, 10) || 2;
-    if ((this._gtDone || 0) >= n || this.elapsed < 8 + (this._gtDone || 0) * 12) return;
+    const n = parseInt(a.ghostTest, 10) || 2, t0 = parseFloat(a.ghostTestAt) || 8;
+    if ((this._gtDone || 0) >= n || this.elapsed < t0 + (this._gtDone || 0) * 12) return;
     this._gtDone = (this._gtDone || 0) + 1;
-    const nearest = (car) => { let best = null, bd = Infinity; for (const o of this.cars.values()) { if (o === car || this._cs(o).out) continue; const d = o.position.distanceToSquared(car.position); if (d < bd) { bd = d; best = o; } } return best; };
+    const players = this.ctx.session?.state?.players || {};
+    const nearest = (car) => {
+      let best = null, bd = Infinity;
+      for (const o of this.cars.values()) {
+        if (o === car || this._cs(o).out) continue;
+        const d = o.position.distanceToSquared(car.position) + (players[o.playerId]?.isAI ? 1e6 : 0); // humans first
+        if (d < bd) { bd = d; best = o; }
+      }
+      return best;
+    };
     const into = (car, tgt) => {
       if (!car || !tgt) return;
       const cs = this._cs(car); cs.lastRespawn = -99;
