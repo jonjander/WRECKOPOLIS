@@ -225,10 +225,21 @@ export class DriveChallengeMode extends Mode {
     console.log(`[mode] drive: done, best=${row?.best} attempts=${row ? row.scores.join(',') : '-'}`);
   }
 
+  /** End-of-event / spectator view: a slow side-on sweep (angle0 ± sweep around the venue centre) so the whole course
+   *  stays in frame (a full orbit would fly over the mountain and look away from it). */
   _overviewCam() {
     let o = null; try { o = this.ch.overview(); } catch {}
-    if (!o) o = { center: this.startPos.clone(), radius: 80, height: 40 };
-    return makeOrbitCam(o.center, { radius: o.radius, height: o.height, speed: 0.05, lookY: o.lookY || 0 });
+    if (!o) return makeOrbitCam(this.startPos.clone(), { radius: 80, height: 40, speed: 0.05 });
+    const c = o.center, look = new THREE.Vector3(c.x, c.y + (o.lookY || 0), c.z);
+    let t = 0;
+    return (cam, dt) => {
+      t += Math.min(0.1, dt || 0.016);
+      const a = (o.angle0 || 0) + Math.sin(t * (o.speed || 0.07)) * (o.sweep ?? 0.6);
+      cam.position.set(c.x + Math.cos(a) * o.radius, c.y + o.height, c.z + Math.sin(a) * o.radius);
+      cam.lookAt(look);
+      if (Math.abs(cam.fov - 60) > 0.05) { cam.fov += (60 - cam.fov) * Math.min(1, dt * 3); cam.updateProjectionMatrix(); }
+      return true;
+    };
   }
 
   // ------------------------------------------------------------------ markers / popups / remote

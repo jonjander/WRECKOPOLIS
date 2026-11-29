@@ -236,6 +236,16 @@ export function createHillClimb(mode) {
         }
         for (let z = BR.z1; z <= BR.z2; z += 5) for (const sg of [-1, 1]) met.box(sg * (BR.hw - 0.3), BR.y / 2, z, 0.3, BR.y, 0.3, 0, { color: col(0x8a5a30) });
         for (let z = POND0 + 4; z < POND1 - 2; z += 9) for (const sg of [-1, 1]) { fl.cylinder(sg * (W - 1.2), 0, z, 0.25, 0.25, 1.4, 6, col(0x8a5a30)); V.fl.sphere(sg * (W - 1.2), 1.5, z, 0.32, col(0xff3b30), 6, 4); }
+        // the gators (cartoon heads peeking out of the pond, eyeing the bridge)
+        for (const [gxp, gzp] of [[3.9, 312], [-4.1, 327], [3.6, 341], [-3.5, 351]]) {
+          // local +z (snout) points at the bridge (world -sign(x)), local x runs along world z
+          const s = Math.sign(gxp), yaw = -s * Math.PI / 2;
+          const box = (lx, y, lz, sx, sy, sz, c) => fl.box(gxp - s * lz, y, gzp + lx, sx, sy, sz, yaw, { color: col(c) });
+          box(0, 0.08, 0.2, 0.9, 0.22, 1.6, 0x3aa83a);      // head
+          box(0, 0.12, 1.15, 0.6, 0.16, 0.6, 0x48b848);     // snout
+          for (const ex of [-0.28, 0.28]) { box(ex, 0.3, -0.2, 0.26, 0.26, 0.26, 0xffffff); box(ex, 0.34, -0.06, 0.12, 0.14, 0.04, 0x16163a); }
+          for (const tx of [-0.22, -0.07, 0.07, 0.22]) box(tx, 0.06, 1.42, 0.06, 0.1, 0.06, 0xffffff); // teeth
+        }
       }
       // ---- the hill: road + walls (trimesh), flanks (visual), height lines + boards
       const hz = V.sets.get('hazard');
@@ -263,7 +273,8 @@ export function createHillClimb(mode) {
           physWall.pos.push(x, ya - 0.3, za, x, yb - 0.3, zb, x, yb + WALL, zb, x, ya + WALL, za); physWall.idx.push(pb, pb + 1, pb + 2, pb, pb + 2, pb + 3);
           // flank down to the ground (grass, rocky where steep)
           const wa = xo + sg * (ya + WALL) / FL, wb = xo + sg * (yb + WALL) / FL;
-          const fc = col(steep > 26 ? 0x8fb070 : 0x6cc04a);
+          const band = Math.floor((ya + yb) / 2 / 9);
+          const fc = col(ya > H_TOP - 20 ? (band % 2 ? 0xffffff : 0xe4eefa) : ya > H_TOP - 34 ? 0xb8c4a8 : band % 2 ? 0x7ed458 : 0x64be44); // grass bands, rock, snow cap
           if (sg < 0) terrain.quad(V3(xo, ya + WALL, za), V3(xo, yb + WALL, zb), V3(wb, 0, zb), V3(wa, 0, za), [za / 6, 0, zb / 6, (ya + WALL) / 3 + 1], fc);
           else terrain.quad(V3(xo, yb + WALL, zb), V3(xo, ya + WALL, za), V3(wa, 0, za), V3(wb, 0, zb), [zb / 6, 0, za / 6, (ya + WALL) / 3 + 1], fc);
         }
@@ -513,7 +524,7 @@ export function createHillClimb(mode) {
     },
 
     groundY(x, z) { return roadY(x, z); },
-    overview() { return { center: V3(0, H_TOP * 0.4, HZ - 40), radius: 170, height: 90, lookY: 0 }; },
+    overview() { return { center: V3(0, 22, (HZ + Z_SUMMIT) / 2 - 90), radius: 300, height: 55, angle0: 0, sweep: 0.75 }; },
     intro() { return { from: V3(36, H_TOP + 30, Z_SUMMIT + 30), look: V3(0, 0, 200) }; },
 
     dispose() {

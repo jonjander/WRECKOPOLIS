@@ -350,7 +350,7 @@ export function createPrecision(mode) {
     },
 
     groundY() { return 0; },
-    overview() { return { center: V3(0, 0, (Z0 + gz[N - 1]) / 2), radius: 130, height: 70 }; },
+    overview() { return { center: V3(0, 0, (Z0 + gz[N - 1]) / 2), radius: 260, height: 75, angle0: 0, sweep: 0.8 }; },
     intro() { return { from: V3(28, 40, gz[N - 1] + 30), look: V3(0, 0, gz[8]) }; },
 
     fixedUpdate() {},
