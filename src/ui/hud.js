@@ -725,9 +725,9 @@ export class Hud {
     const fmt = (v) => (v === undefined || v === null ? '—' : (typeof v === 'number' ? (Math.abs(v) < 100 && v % 1 ? v.toFixed(1) : fmtNum(v)) : v) + unit);
     // LAST shot + the series score (BEST / TOTAL / PINS) + the bowling scorecard (marks, running total)
     const sl = s.scoreLabel || 'BEST', sv = s.format && s.format !== 'best' ? s.total : s.best;
-    const ck = (s.card ? s.card.map((c) => c.m + ':' + c.t).join('|') : '') + '|' + s.lastScore + '|' + sv + '|' + sl;
-    if (p.stSc !== ck) {
-      p.stSc = ck;
+    // (the mode keeps the same card array until a ball is added: identity check, no per-frame strings)
+    if (p.stScCard !== s.card || p.stScLast !== s.lastScore || p.stScV !== sv || p.stScL !== sl) {
+      p.stScCard = s.card; p.stScLast = s.lastScore; p.stScV = sv; p.stScL = sl;
       let card = '';
       if (s.card && s.card.length) {
         card = '<div style="display:flex;gap:.25rem;margin-top:.35rem">' + s.card.map((c, i) => `<div style="min-width:2.6rem;text-align:center;background:rgba(21,18,31,.55);border:2px solid ${c.m ? '#ffd21a' : 'rgba(255,255,255,.25)'};border-radius:.3rem;padding:.05rem .2rem;line-height:1.05"><div style="font-size:.62em;opacity:.75">F${i + 1}</div><div style="color:#ffd21a">${escapeHtml(c.m || '·')}</div><div style="font-size:.8em">${c.t === null || c.t === undefined ? '' : c.t}</div></div>`).join('') + '</div>';

@@ -599,7 +599,7 @@ export class StuntMode extends Mode {
     const g = this.D.add(new THREE.RingGeometry(0.42, 0.62, 28)); g.rotateX(-Math.PI / 2);
     const m = this.D.add(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, fog: false }));
     const mesh = new THREE.Mesh(g, m);
-    mesh.frustumCulled = false; mesh.renderOrder = 6; mesh.position.set(0, -5000, 0);
+    mesh.renderOrder = 6; mesh.position.set(0, -5000, 0); // parked far below = culled (no draw call) until a hop
     this.ctx.scene.add(mesh);
     this._puff = { mesh, t: 9 };
   }
@@ -857,9 +857,11 @@ export class StuntMode extends Mode {
   }
 
   /** Series bookkeeping while the local player has nothing to shoot: wait for the others, start tie-breaks, finish. */
-  _updateSeries() {
+  _updateSeries(dt = 0.1) {
     if (!this.started || this.localFinished) return;
     if (this.localCar && this.phase !== 'done') return;
+    if ((this._seriesT = (this._seriesT || 0) + dt) < 0.1) return; // 10 Hz is plenty (rows only change on attempts)
+    this._seriesT = 0;
     if (this.elapsed > this.timeLimit - 3) { this._finalize('time limit'); return; }
     const { rows, waiting } = this._contenders();
     if (waiting) { if (this.phase === 'done' && !this._glance) this.setMessage('Waiting for the other stuntmen...', 9999); return; }
@@ -930,7 +932,8 @@ export class StuntMode extends Mode {
     const row = this.leader.get(this.localId);
     if (this.localCar) {
       const rank = this._ranked().indexOf(row) + 1;
-      if (!this._glance) this.setMessage(`FINAL: ${rank}${rank === 1 ? 'ST' : rank === 2 ? 'ND' : rank === 3 ? 'RD' : 'TH'} PLACE · waiting for the results...`, 9999);
+      this._finalMsg = `${rank}${rank === 1 ? 'ST' : rank === 2 ? 'ND' : rank === 3 ? 'RD' : 'TH'} PLACE · waiting for the results...`;
+      this._finalMsgAt = this.time + 2.8; // after the tie-break / ALL DONE callouts
     }
     console.log(`[mode] stunt: final (${why}) total=${row ? row.total : '-'} rank=${row ? this._ranked().indexOf(row) + 1 : '-'} t=${this.elapsed.toFixed(1)}`);
   }
@@ -1389,8 +1392,9 @@ export class StuntMode extends Mode {
       }
     }
     if (this.phase === 'done' && this.phaseT > 3 && this._popups.length) this._clearPopups();
+    if (this._finalMsgAt && this.time > this._finalMsgAt) { this._finalMsgAt = 0; if (!this._glance) this.setMessage(this._finalMsg, 9999); }
     if (this.started) this._revealAI((this.phase === 'done' || !this.localCar) && this.phaseT > 1);
-    if (this.started) { try { this._updateSeries(); } catch (e) { console.error('[stunt] series', e && e.stack || e); this._finalize('error'); } }
+    if (this.started) { try { this._updateSeries(realDt); } catch (e) { console.error('[stunt] series', e && e.stack || e); this._finalize('error'); } }
     try { this.event?.update(dt); } catch (e) { console.error('[stunt] event.update', e); }
     try { this.stadium?.update(dt, this.ctx.camera); } catch (e) { console.error('[stunt] stadium.update', e); }
     if (this.ghosts) {
@@ -1539,7 +1543,7 @@ export class StuntMode extends Mode {
     this.spectating = true;
     const row = this.leader.get(this.localId);
     const v = this.fmt.type === 'best' ? row?.best : row?.total;
-    if (this.tbRound > 0) this.flash(`TIE-BREAK ${this.tbRound} DONE`, `${fmtScore(row?.tb[this.tbRound - 1] ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' M' : ' PTS'} · waiting for the others`, 'big', 2200);
+    if (this.tbRound > 0) this.flashSmall(`TIE-BREAK SHOT: ${fmtScore(row?.tb[this.tbRound - 1] ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' M' : ''}`);
     else this.flash('ALL DONE!', `${scoreLabel(this.fmt)}: ${fmtScore(v ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 1800);
     this.setMessage('Waiting for the other stuntmen...', 9999);
     this.ctx.cameraRig.setOverride(makeOrbitCam(this._markerCenter(), { radius: 50, height: 30, speed: 0.08, lookY: 2 }));
@@ -1624,7 +1628,13 @@ export class StuntMode extends Mode {
     // FIX-STUNTFLOW: series format, round label, totals, bowling card, tie-break, mid-air hops, run-up variant
     s.format = this.fmt.type; s.scoreLabel = scoreLabel(this.fmt); s.total = row ? row.total : null;
     const ts = this._ts;
-    s.tie = ts && ts.state === 'pending' ? { round: ts.round, names: ts.group.map((id) => (id === this.localId ? 'YOU' : String(this.leader.get(id)?.name || '?'))), mine: ts.group.includes(this.localId), playing: !!(sh && sh.tb === ts.round && this.phase !== 'done') } : null;
+    if (ts && ts.state === 'pending') {
+      // (cached: rebuilt only when the tie-break state changes)
+      const tk = ts.round * 1000 + ts.group.length;
+      if (this._tieHudKey !== tk || !this._tieHud) { this._tieHudKey = tk; this._tieHud = { round: ts.round, names: ts.group.map((id) => (id === this.localId ? 'YOU' : String(this.leader.get(id)?.name || '?'))), mine: ts.group.includes(this.localId), playing: false }; }
+      this._tieHud.playing = !!(sh && sh.tb === ts.round && this.phase !== 'done');
+      s.tie = this._tieHud;
+    } else s.tie = null;
     s.roundLabel = sh && this.phase !== 'done' ? sh.label : s.tie ? `TIE-BREAK ${s.tie.round}` : this.localFinished ? 'FINISHED' : this.phase === 'done' ? 'SERIES COMPLETE' : (sh ? sh.label : '');
     s.card = this.fmt.type === 'bowling' && row ? this._bowlCard(row) : null;
     s.nudges = this._nudges; s.nudgeMax = NUDGE_MAX;
@@ -1635,7 +1645,7 @@ export class StuntMode extends Mode {
     s.barrier = !!this.barrier;
     s.phase = this.phase; s.aimAngle = this.aimAngle; s.aimMin = this.stunt.aim.min; s.aimMax = this.stunt.aim.max;
     s.lastScore = this.lastResult ? this.lastResult.score : null; s.lastText = this.lastResult ? this.lastResult.text : null;
-    s.best = row ? row.best : null; s.unit = this.stunt.unit; s.hint = this.stunt.hint;
+    s.best = row ? row.best : null; s.unit = this.fmt.type === 'bowling' ? 'pins' : this.stunt.unit; s.hint = this.stunt.hint;
     s.attemptTimeLeft = this.phase === 'runup' && this.started ? Math.max(0, ATTEMPT_TIME - this.attemptT) : null;
     s.distanceToRamp = this.localCar && (this.phase === 'runup' || this.phase === 'aim') ? Math.max(0, -this.frameOf(this.localCar.position).s) : null;
     s.canEject = this.phase === 'runup' && this.started && s.distanceToRamp !== null && s.distanceToRamp < EJECT_ZONE;
