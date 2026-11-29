@@ -182,14 +182,21 @@ export class ObstacleCourse {
       it.ref.popped = false; it.ref._thudBy = null; it.ghostUntil = 0; it.awake = true; // one matrix write below
     }
     this.hits = 0; this.slowTotal = 0; this.pending = 0;
+    if (this._q) this._q.length = 0;
     this.sync(true);
   }
 
   /** Car.js swept-body query: the car is about to hit this obstacle. Knock it clear, queue the speed loss, make noise. */
   carHit(ref, car) {
+    // called from inside Car.js' Rapier shape query: only queue it (FIX-PERF3 rule: no Rapier writes inside the
+    // query); fixedStep() smacks it later in the same step, before the physics step
     if (!ref || ref.popped || !car || car !== this.mode.localCar) return;
-    const it = ref.item; if (!it || !it.body) return;
     ref.popped = true;
+    (this._q || (this._q = [])).push(ref, car);
+  }
+
+  _smack(ref, car) {
+    const it = ref.item; if (!it || !it.body) return;
     const T = it.T, cv = car.velocity, sp = Math.hypot(cv.x, cv.z);
     try {
       const t = it.body.translation(), cp = car.position;
@@ -219,6 +226,7 @@ export class ObstacleCourse {
 
   /** Fixed step: apply the queued speed loss to the car (before the physics step), restore ghosted obstacles. */
   fixedStep(car) {
+    if (this._q && this._q.length) { const q = this._q; for (let i = 0; i < q.length; i += 2) { try { this._smack(q[i], q[i + 1]); } catch (e) { console.error('[stunt] obstacle', e); } } q.length = 0; }
     if (this.pending > 0 && car && car.body) {
       try { const v = car.body.linvel(), k = 1 - this.pending; car.body.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true); } catch {}
       this.pending = 0;
