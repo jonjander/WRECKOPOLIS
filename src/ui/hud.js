@@ -713,8 +713,11 @@ export class Hud {
     else if (s.phase === 'aim' && s.aimHeld) { prompt = `RELEASE ${key} TO LAUNCH!`; sub = s.perfectNow ? 'PERFECT ZONE · +SPEED!' : `AT THE ANGLE ON THE METER${wall ? ' ·' + wall : ''}`; hot = true; }
     else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = 'AT THE ANGLE ON THE METER'; hot = true; }
     else if (s.phase === 'flight' && s.canNudge) { prompt = `TAP ${key} TO HOP!`; sub = `HOPS LEFT ${'●'.repeat(s.nudges || 0)}${'○'.repeat(Math.max(0, (s.nudgeMax || 2) - (s.nudges || 0)))}`; }
-    else if (s.phase === 'done' && s.tie && s.tie.mine) { prompt = s.tie.round > 1 ? `STILL TIED! TIE-BREAK ${s.tie.round}` : 'TIE-BREAK!'; sub = `SUDDEN DEATH · ${s.tie.names.join(' vs ')}`; hot = true; }
-    else if (s.phase === 'done' && s.tie) { prompt = `TIE-BREAK ${s.tie.round}`; sub = s.tie.names.join(' vs '); }
+    else if (s.phase === 'done' && s.tie) {
+      const nm = s.tie.names.slice(0, 3).join(' vs ') + (s.tie.names.length > 3 ? ` +${s.tie.names.length - 3}` : '');
+      if (s.tie.mine) { prompt = s.tie.round > 1 ? `STILL TIED! TIE-BREAK ${s.tie.round}` : 'TIE-BREAK! GET READY'; sub = `SUDDEN DEATH · ONE SHOT · ${nm}`; hot = true; }
+      else { prompt = `TIE-BREAK ${s.tie.round}`; sub = nm; }
+    }
     toggleCls(this.stPrompt, 'wk-hide', !prompt);
     toggleCls(this.stPrompt, 'hot', hot);
     if (prompt) setHtml(this.stPrompt, escapeHtml(prompt) + (sub ? `<small style="display:block;font-size:.42em;line-height:1.2;white-space:normal;letter-spacing:.03em;margin:.05em 0 .15em">${escapeHtml(String(sub).toUpperCase())}</small>` : ''));

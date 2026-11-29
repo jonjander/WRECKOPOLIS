@@ -5,6 +5,7 @@ import { DerbyMode } from './DerbyMode.js';
 import { AttractMode } from './AttractMode.js';
 import { StuntMode } from './stunts/StuntMode.js';
 import { STUNTS } from './stunts/events.js';
+import { getFormat, formatSub } from './stunts/format.js';
 
 const REGISTRY = {
   race: RaceMode,
@@ -22,7 +23,8 @@ export function createMode(def, ctx) {
 export const EVENT_TYPES = [
   { kind: 'race', name: 'Race', desc: 'Laps around town. Trade paint, take shortcuts, first across the line wins.' },
   { kind: 'derby', trackId: 'scrapbowl', name: 'Demolition Derby', desc: 'Three minutes in the Scrapbowl. Last car rolling wins, otherwise most carnage.' },
-  ...STUNTS.map((s) => ({ kind: 'stunt', stuntId: s.id, name: s.name, desc: s.desc, unit: s.unit })),
+  // (sub/format: FIX-STUNTFLOW scoring series, e.g. "3 FRAMES · STRIKES & SPARES COUNT" for the loading screen)
+  ...STUNTS.map((s) => ({ kind: 'stunt', stuntId: s.id, name: s.name, desc: s.desc, unit: s.unit, format: getFormat(s).type, sub: formatSub(getFormat(s)) })),
 ];
 
 export const STUNT_IDS = STUNTS.map((s) => s.id);

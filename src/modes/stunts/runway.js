@@ -90,7 +90,7 @@ export class ObstacleCourse {
       const theme = THEMES[Math.floor(rng.next() * THEMES.length)];
       gates.push({ s, gc, gapW, theme });
       // racing line: the inner part of the gap (least swing), car half width + margin from the obstacles
-      line.push([s, gc - side * (gapW / 2 - 1.55)]);
+      line.push([s, gc - side * (gapW / 2 - 2.05)]);
       side = -side;
     }
     line.push([S1 + 40, 0]); line.push([0, 0]);

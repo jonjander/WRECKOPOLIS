@@ -292,7 +292,7 @@ export class StuntMode extends Mode {
     const ac = args().autoCrash, ar = ac === 'never' ? 0.12 : ac !== undefined ? 0 : Math.random();
     this._autoToLip = ar < 0.1;                 // holds through: crash in slow-mo
     this._autoNever = ar >= 0.1 && ar < 0.17;   // never presses: crash at full speed
-    this._autoRelD = 8 + Math.random() * 30; // only lets go (on a meter crossing) once this close to the barrier
+    this._autoRelD = 14 + Math.random() * 24; // only lets go (on a meter crossing) once this close to the barrier
     this._autoTgt = null;
     this._autoNudgeAt = null;
     this._disposeRagdoll();
@@ -308,6 +308,7 @@ export class StuntMode extends Mode {
     try { this.obstacles?.reset(); } catch (e) { console.error('[stunt] obstacles reset', e); }
     const car = this.localCar;
     if (car) {
+      this.spectating = false; // (a tie-break attempt after the 'done' wait)
       this._restoreCarGroups();
       try { car.restoreDriver?.(); } catch {}
       car.model?.setDriverVisible?.(true);
@@ -621,11 +622,13 @@ export class StuntMode extends Mode {
     let want = false;
     const tgt = this._autoTgt;
     if (tgt) {
-      // ballistic landing estimate at the target's height vs the target distance
+      // ballistic landing estimate at the target's height vs the target distance (or: the arc never gets that high)
       const g = -(this.ctx.physics.gravityY || -12.26), dy = R.pos.y - tgt.y;
-      if (dy > 0) {
+      const sNow = this.frameOf(R.pos).s, vS = R.vel.x * this.L.dir.x + R.vel.z * this.L.dir.z;
+      const apex = R.pos.y + Math.max(0, R.vel.y) ** 2 / (2 * g);
+      if (sNow < tgt.s - 3 && apex < tgt.y + 0.3) want = R.vel.y < 6;
+      else if (dy > 0) {
         const t = (R.vel.y + Math.sqrt(R.vel.y * R.vel.y + 2 * g * dy)) / g;
-        const sNow = this.frameOf(R.pos).s, vS = R.vel.x * this.L.dir.x + R.vel.z * this.L.dir.z;
         want = sNow + vS * t < tgt.s - 2.5 && R.vel.y < 4;
       }
     } else if (this.stunt.unit === 'm') want = R.vel.y < 1;
@@ -749,6 +752,7 @@ export class StuntMode extends Mode {
     if (this._flightCam) { this._flightCam.state.mode = 'replay'; this._flightCam.state.orbitSpeed = 0.45; }
     const me = this.leader.get(this.localId);
     this._addMarker(me ? me.name : 'YOU', me ? me.color : '#ffffff', res.score, res.landing.x, res.landing.z, true);
+    if (this.fmt.type !== 'best') this._debugShot('scored', [0.9]);
     // (tb / total: extra fields, older builds ignore them)
     const payload = { playerId: this.localId, name: me ? me.name : 'Player', color: me ? me.color : '#fff', attempt: this.attempt, score: res.score, landing: [res.landing.x, res.landing.z], tb, total: me ? me.total : null };
     try { this.ctx.replicator?.sendEvent?.('stunt:attempt', payload); } catch (e) { console.error(e); }
@@ -812,7 +816,7 @@ export class StuntMode extends Mode {
         t.done = true;
         this._recordShot(row, t.score, 0, +k);
         this._addMarker(row.name, row.color, t.score, t.landing[0], t.landing[1], false);
-        if (this.localCar && this.phase !== 'flight') this.flashSmall(`TIE-BREAK · ${row.name}: ${fmtScore(t.score, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
+        if (this.localCar && this.phase !== 'flight' && !t.now) this.flashSmall(`TIE-BREAK · ${row.name}: ${fmtScore(t.score, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ''}`);
         console.log(`[mode] stunt: tie-break ${k} CPU ${row.name} scored ${t.score}`);
       }
     }
@@ -860,31 +864,36 @@ export class StuntMode extends Mode {
     const { rows, waiting } = this._contenders();
     if (waiting) { if (this.phase === 'done' && !this._glance) this.setMessage('Waiting for the other stuntmen...', 9999); return; }
     this._revealAI(true);
-    const ts = this.fmt.tiebreak ? tieState(rows) : { state: 'none', group: [], need: [] };
+    let ts = this.fmt.tiebreak ? tieState(rows) : { state: 'none', group: [], need: [] };
+    const humansIn = (t) => t.group.some((id) => { const r = this.leader.get(id); return r && !r.isAI; });
+    // CPU-only tie-break rounds are settled at once (nobody to watch): plan + reveal every round now
+    for (let g = 0; g < 4 && ts.state === 'pending' && !humansIn(ts); g++) {
+      for (const id of ts.need) this._planCpuTb(id, ts.round, 0);
+      this._revealAI(false);
+      ts = tieState(rows);
+    }
     this._ts = ts;
     if (ts.state === 'pending') {
       const k = ts.round;
-      const humansIn = ts.group.some((id) => { const r = this.leader.get(id); return r && !r.isAI; });
-      for (const id of ts.need) if (this.cpu.has(id)) this._planCpuTb(id, k, humansIn ? 8 + Math.random() * 9 : 0);
+      for (const id of ts.need) if (this.cpu.has(id)) this._planCpuTb(id, k, 8 + Math.random() * 9);
       if (this._tbAnnounced !== k) {
         this._tbAnnounced = k;
         const names = ts.group.map((id) => (id === this.localId ? 'YOU' : String(this.leader.get(id)?.name || '?').toUpperCase()));
         const vs = names.length > 3 ? `${names.slice(0, 3).join(' vs ')} +${names.length - 3}` : names.join(' vs ');
-        if (humansIn) {
+        {
           this.flash(k === 1 ? 'TIE-BREAK!' : `STILL TIED! TIE-BREAK ${k}`, `SUDDEN DEATH: ${vs}`, 'warn', 2600);
           try { this.ctx.audio.play('crowd_ooh', { volume: 0.8 }); this.stadium.show?.cheer?.(0.7); this.stadium.show?.setScreen?.(['TIE-BREAK!', `ROUND ${k}`, vs]); } catch {}
         }
+        this._debugShot('tb', [0.6, 2.2]);
         console.log(`[mode] stunt: TIE-BREAK round ${k}: group=[${ts.group.join(',')}] need=[${ts.need.join(',')}] t=${this.elapsed.toFixed(1)}`);
       }
       this._revealAI(false);
       if (ts.need.includes(this.localId) && this.localCar) {
-        if (this._tbStartAt === null) this._tbStartAt = this.time + TB_ANNOUNCE;
-        this.setMessage(`TIE-BREAK ${k}! GET READY...`, 9999);
+        if (this._tbStartAt === null) { this._tbStartAt = this.time + TB_ANNOUNCE; this.setMessage(null, 0); } // (the HUD prompt says it)
         if (this.time >= this._tbStartAt) {
           this._tbStartAt = null;
           this.tbRound = k;
           this.attempt++;
-          this.setMessage(null, 0);
           try { this._beginAttempt(); } catch (e) { console.error('[stunt] tie-break attempt failed', e && e.stack || e); this._finalize('tb error'); }
         }
         return;
@@ -903,6 +912,7 @@ export class StuntMode extends Mode {
       if (w) this.flash(w.isLocal ? 'YOU WIN THE TIE-BREAK!' : `${String(w.name).toUpperCase()} WINS THE TIE-BREAK`, mine && !w.isLocal ? 'So close. The crowd loved it anyway.' : 'SUDDEN DEATH SETTLED IT', w.isLocal ? 'good' : 'big', 2600);
       else this.flash('DEAD HEAT!', 'Still tied after the tie-breaks: shared win', 'big', 2600);
       try { this.stadium.show?.setScreen?.(['TIE-BREAK', w ? String(w.name).toUpperCase() : 'DEAD HEAT', w ? 'WINS!' : 'SHARED WIN']); this.stadium.show?.cheer?.(1); } catch {}
+      this._debugShot('tbdone', [0.6]);
       console.log(`[mode] stunt: TIE-BREAK decided in round ${ts.round}: winner=${ts.winner || 'shared'} group=[${ts.group.join(',')}]`);
     }
     this._finalize(ts.state === 'done' ? 'tie-break decided' : 'no tie');
@@ -910,7 +920,8 @@ export class StuntMode extends Mode {
 
   /** The local player's result is final: report it (Game -> session) and, on the leader, the CPU results. */
   _finalize(why) {
-    if (this.localFinished) return;
+    if (this.localFinished || this._finalOnce) return;
+    this._finalOnce = true; // (spectators never set localFinished: run once)
     if (this.localCar) this.localFinished = true;
     this._revealAI(true);
     for (const c of this.cpu.values()) for (const k in c.tb) c.tb[k].now = true;
@@ -1127,7 +1138,10 @@ export class StuntMode extends Mode {
     c.throttle = sp > vmax * 1.04 ? 0 : 1; c.brake = sp > vmax * 1.18 ? 0.35 : 0; c.handbrake = false;
     // hold the (virtual) eject key once inside this attempt's chosen press distance; update() releases it on the meter
     const d = -this.frameOf(car.position).s;
-    if (d < EJECT_ZONE && d <= this._autoHoldAt && !this._autoNever) this._autoKey = true;
+    if (d < EJECT_ZONE && d <= this._autoHoldAt && !this._autoNever) {
+      if (!this._autoKey && args().keyDebug) console.log(`[keydbg] autoplay presses at d=${d.toFixed(1)} attempt=${this.attempt} en=${this.inputEnabled} needRelease=${this._needRelease} holdPrev=${this._holdPrev}`);
+      this._autoKey = true;
+    }
   }
 
   /** Pure pursuit along the run-up line (runway.line: centre / S-curve racing line / slalom through the gaps). */
@@ -1158,10 +1172,12 @@ export class StuntMode extends Mode {
     const car = this.localCar, { min, max } = this.stunt.aim;
     let ang = null;
     const tgt = this._autoTgt;
+    this._autoReach = true;
     if (tgt && car) {
       const P = this._launchParams(car, this._perfectNow());
       const f = this.frameOf(car.position);
       ang = this._solveAngle(f.s + (this._lOffS ?? 0.6), car.position.y + (this._lOffY ?? 1.3), P.speed, tgt.s, tgt.y);
+      if (ang === null) { this._autoReach = false; ang = 42; } // target out of reach from here: keep holding (closer = higher, faster)
     }
     if (ang === null) ang = this._autoAngle;
     return THREE.MathUtils.clamp(ang + this._autoErr, min, max);
@@ -1184,8 +1200,11 @@ export class StuntMode extends Mode {
     if (this.autoplay && this._aimHeld && !this._autoToLip && this._aimRealT > 0.3 && this.localCar && -this.frameOf(this.localCar.position).s < this._autoRelD) {
       // let go when the meter crosses the wanted angle; the launch happens next frame at exactly the angle shown now
       const want = this._autoDesired();
-      if ((prev - want) * (this.aimAngle - want) <= 0 || Math.abs(this.aimAngle - want) < 0.3) this._autoKey = false;
+      const close = !!this.barrier && this._noseS(this.localCar) > this.barrier.faceS - 12; // out of reach: wait until close
+      if ((this._autoReach || close) && ((prev - want) * (this.aimAngle - want) <= 0 || Math.abs(this.aimAngle - want) < 0.3)) this._autoKey = false;
     }
+    // a human lets go before the wall even when the meter is off (only the "hold through" autoplay attempts crash)
+    if (this.autoplay && this._aimHeld && !this._autoToLip && this.localCar && this.barrier && this._noseS(this.localCar) > this.barrier.faceS - 2.2) this._autoKey = false;
   }
 
   fixedUpdate(dt) {
@@ -1347,6 +1366,7 @@ export class StuntMode extends Mode {
     const down = held && !this._holdPrev, up = !held && this._holdPrev;
     this._holdPrev = held;
     if (!held) this._needRelease = false;
+    if (args().keyDebug && this.phase === 'runup' && this.autoplay && this._autoKey && !(held && !this._needRelease) && (this._kdT = (this._kdT || 0) + realDt) > 0.5) { this._kdT = 0; console.log(`[keydbg] key held but no aim: held=${held} en=${en} started=${this.started} car=${!!car} needRelease=${this._needRelease}`); }
     if (this.phase === 'runup' && held && !this._needRelease && car) {
       if (-this.frameOf(car.position).s < EJECT_ZONE) this._enterAim('hold');
       else if (down) this.flashSmall(`TOO EARLY! HOLD ${this._keyName()} IN THE EJECT ZONE`);
@@ -1520,7 +1540,7 @@ export class StuntMode extends Mode {
     const row = this.leader.get(this.localId);
     const v = this.fmt.type === 'best' ? row?.best : row?.total;
     if (this.tbRound > 0) this.flash(`TIE-BREAK ${this.tbRound} DONE`, `${fmtScore(row?.tb[this.tbRound - 1] ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' M' : ' PTS'} · waiting for the others`, 'big', 2200);
-    else this.flash('ALL DONE!', `${scoreLabel(this.fmt)}: ${fmtScore(v ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 2500);
+    else this.flash('ALL DONE!', `${scoreLabel(this.fmt)}: ${fmtScore(v ?? 0, this.stunt.unit)}${this.stunt.unit === 'm' ? ' m' : ' pts'}`, 'good', 1800);
     this.setMessage('Waiting for the other stuntmen...', 9999);
     this.ctx.cameraRig.setOverride(makeOrbitCam(this._markerCenter(), { radius: 50, height: 30, speed: 0.08, lookY: 2 }));
     console.log(`[mode] stunt: done, best=${row?.best} total=${row?.total} tb=[${row ? row.tb.join(',') : ''}] t=${this.elapsed.toFixed(1)}`);
