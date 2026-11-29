@@ -16,6 +16,10 @@
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../../physics/physics.js';
 import { Disposer, canvasTexture, drawSignText, mergeColored, mat } from './art.js';
+import { createCurling } from './ev_curling.js';
+import { createFieldGoal } from './ev_fieldgoal.js';
+import { createRingOfFire } from './ev_ringoffire.js';
+import { createSkiJump } from './ev_skijump.js';
 
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -322,7 +326,12 @@ function dartScore(ds, dl) {
 
 function createDarts(mode) {
   const B = baseEvent(mode);
-  const S_C = 96;
+  // FIX-EJECTSTUNTS: the board now leans back at TILT facing the runway (was flat on the grass: invisible from the run-up,
+  // and you scored wherever you happened to land). The driver flies INTO it; the hit point on the board face scores and
+  // he sticks in the cork. Aim higher = hit higher on the board.
+  const S_C = 84, TILT = 28 * Math.PI / 180, ct = Math.cos(TILT), stt = Math.sin(TILT);
+  const Y_C = DART_R.board * stt + 0.4;                   // bottom rim just above the grass
+  const toBoard = (p, out) => { const f = mode.frameOf(p); const ds = f.s - S_C, dy = p.y - Y_C; out.v = ds * ct + dy * stt; out.u = f.lat; out.n = -ds * stt + dy * ct; return out; };
   const tex = canvasTexture(1024, 1024, (g, w, h) => {
     const cx = w / 2, cy = h / 2, k = (w / 2) / DART_R.board;
     g.fillStyle = '#16163a'; g.beginPath(); g.arc(cx, cy, w / 2, 0, Math.PI * 2); g.fill();
@@ -349,42 +358,78 @@ function createDarts(mode) {
       g.restore();
     }
   }, { disposer: B.D });
+  // board: a disc on an easel, its face (texture "up" = far end) tilted up toward the runway
+  const pivot = new THREE.Group();
   const geo = B.D.add(new THREE.CircleGeometry(DART_R.board, 80)); geo.rotateX(-Math.PI / 2);
-  const board = new THREE.Mesh(geo, B.D.add(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, polygonOffset: true, polygonOffsetFactor: -2 })));
-  board.receiveShadow = true;
-  B.place(board, S_C, 0, 0.05, Math.PI);
+  const board = new THREE.Mesh(geo, B.D.add(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.12 })));
+  board.rotation.y = Math.PI; board.position.y = 0.32; board.receiveShadow = true;
+  pivot.add(board);
+  const rimGeo = B.D.add(new THREE.CylinderGeometry(DART_R.board + 0.6, DART_R.board + 0.6, 0.6, 64, 1, true));
+  const rimMat = B.D.add(new THREE.MeshStandardMaterial({ color: 0x2a3a8a, roughness: 0.5, metalness: 0.3, side: THREE.DoubleSide }));
+  const rim = new THREE.Mesh(rimGeo, rimMat); rim.position.y = 0.05; rim.castShadow = true; pivot.add(rim);
+  const back = new THREE.Mesh(B.D.add(new THREE.CircleGeometry(DART_R.board + 0.6, 48)), rimMat);
+  back.rotation.x = Math.PI / 2; back.position.y = -0.26; pivot.add(back);
+  B.place(pivot, S_C, 0, Y_C);
+  pivot.rotation.order = 'YXZ'; pivot.rotation.x = -TILT; // -X tilt raises the far (downfield) edge: the face looks at the runway
+  // easel legs behind the board
+  const legGeo = B.D.add(new THREE.BoxGeometry(1.2, 1, 1.2)), legMat = B.D.add(new THREE.MeshStandardMaterial({ color: 0xffcc00, roughness: 0.5 }));
+  for (const sg of [-1, 1]) {
+    const topS = S_C + DART_R.board * 0.55 * ct, topY = Y_C + DART_R.board * 0.55 * stt, footS = topS + 9;
+    const len = Math.hypot(footS - topS, topY);
+    const leg = new THREE.Mesh(legGeo, legMat); leg.scale.set(1, len, 1); leg.castShadow = true;
+    B.place(leg, (topS + footS) / 2, sg * DART_R.board * 0.55, topY / 2);
+    leg.rotation.order = 'YXZ'; leg.rotation.x = -Math.atan2(footS - topS, topY);
+  }
+  // collider: a thin disc (cylinder) with its axis along the board normal; cork-ish friction so the dart sticks
+  {
+    const c = mode.toWorld(S_C, 0, Y_C, new THREE.Vector3());
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-TILT, B.yaw, 0, 'YXZ'));
+    const cd = RAPIER.ColliderDesc.cylinder(0.3, DART_R.board + 0.6).setTranslation(c.x, c.y, c.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+      .setFriction(1.2).setRestitution(0.02).setCollisionGroups(DEFAULT_GROUPS.static);
+    const col = mode.ctx.physics.world.createCollider(cd, B.fixed);
+    mode.ctx.physics.register(col, { kind: 'static', material: 'wood', surface: 'asphalt' });
+  }
   const sign = mode.makeLabel(['BULLSEYE BLAST'], '#1f9e3c', 16);
-  B.place(sign.sprite, S_C + DART_R.board + 6, 0, 7);
-  const st = { stuck: false, stickT: 0 };
+  B.place(sign.sprite, S_C + DART_R.board * ct + 4, 0, Y_C + DART_R.board * stt + 6);
+  const st = { stuck: false, stickT: 0, hit: null, bd: { u: 0, v: 0, n: 0 } };
+  const scoreHit = () => (st.hit ? dartScore(st.hit.v, st.hit.u) : { score: 0, label: 'MISSED THE BOARD' });
   return {
-    reset() { st.stuck = false; st.stickT = 0; }, onLaunch() {},
+    reset() { st.stuck = false; st.stickT = 0; st.hit = null; }, onLaunch() {},
     step(dt, R) {
-      if (!R.touchdown) return;
-      if (!st.stuck) {
-        const f = mode.frameOf(R.touchdown);
-        if (Math.hypot(f.s - S_C, f.lat) > DART_R.doubleOut + 1) return;
-        st.stuck = true; st.stickT = 0;
-        mode.flashSmall('THUNK!');
-        try { mode.ctx.audio.play('thump', { position: R.touchdown, volume: 1 }); mode.ctx.audio.play('wood', { position: R.touchdown, volume: 0.8 }); } catch {}
-        mode.ctx.fx?.dust?.(R.touchdown.clone(), 0.5, '#f4e6c4');
+      if (!st.hit && !R.touchdown) {
+        // first contact with the board face (COM within ~1.3 m of the plane, inside the disc)
+        const b = toBoard(R.pos, st.bd);
+        if (Math.abs(b.n) < 1.3 && Math.hypot(b.u, b.v) < DART_R.board + 0.8 && R.t > 0.3) {
+          st.hit = { u: b.u, v: b.v };
+          if (Math.hypot(b.u, b.v) <= DART_R.doubleOut + 0.6) {
+            st.stuck = true; st.stickT = 0;
+            mode.flashSmall('THUNK!');
+            try { mode.ctx.audio.play('thump', { position: R.pos, volume: 1 }); mode.ctx.audio.play('wood', { position: R.pos, volume: 0.8 }); } catch {}
+            mode.ctx.fx?.dust?.(R.pos.clone(), 0.5, '#f4e6c4');
+            if (dartScore(b.v, b.u).score >= 50) { mode.cheer(); mode.ctx.fx?.confetti?.(R.pos.clone()); }
+          }
+        }
       }
-      st.stickT += dt;
-      if (st.stickT < 1.2) for (const b of mode.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x * 0.55, y: Math.min(v.y, 0.5) * 0.55, z: v.z * 0.55 }, true); } catch {} }
+      if (st.stuck) {
+        st.stickT += dt;
+        // stuck in the cork: kill the motion (gravity included) so the dart stays where it hit
+        if (st.stickT < 2.5) for (const b of mode.ragdollBodies()) { try { const v = b.linvel(); b.setLinvel({ x: v.x * 0.35, y: v.y * 0.35 + 0.18, z: v.z * 0.35 }, true); } catch {} }
+      }
     },
-    done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.0; },
+    done(R) { return (st.stuck && st.stickT > 2.0) || (!!R.touchdown && R.t - R.touchdownT > 2.0); },
     result(R) {
+      const d = scoreHit();
       const p = R.touchdown || R.pos;
-      const f = mode.frameOf(p);
-      const d = dartScore(f.s - S_C, f.lat);
-      return { score: d.score, text: d.score ? d.label : 'MISS!', sub: d.score >= 50 ? 'Pub legend status!' : d.score ? `${d.score} points` : 'The board says no', landing: landingOf(R), great: d.score >= 40 };
+      const sub = d.score >= 50 ? 'Pub legend status!' : d.score >= 40 ? 'Treble trouble!' : d.score ? `${d.score} points` : st.hit ? 'Off the edge of the board' : 'The board is the big round thing, champ';
+      return { score: d.score, text: d.score ? d.label : 'MISS!', sub, landing: { x: p.x, z: p.z }, great: d.score >= 40 };
     },
     aiAttempt(rng, skill) {
       const sig = 9.5 - skill * 6; // (FIX-STUNTFLOW: hops let humans correct the line a little)
       const ds = rng.gauss() * sig, dl = rng.gauss() * sig;
-      return { score: dartScore(ds, dl).score, s: S_C + ds, lat: dl };
+      return { score: dartScore(ds, dl).score, s: S_C + ds * ct, lat: dl };
     },
-    aimTarget() { return { s: S_C + (Math.random() - 0.5) * 5, y: 0.3 }; },
-    liveLabel(R) { if (!R.touchdown) return null; const f = mode.frameOf(R.touchdown); const d = dartScore(f.s - S_C, f.lat); return d.score ? d.label : 'MISS!'; },
+    aimTarget() { const v = (Math.random() - 0.5) * 6; return { s: S_C + v * ct, y: Y_C + v * stt }; },
+    liveLabel() { if (!st.hit) return null; const d = scoreHit(); return d.score ? d.label : 'MISS!'; },
     update() {},
     dispose() { sign.dispose(); B.disposeBase(); },
   };
@@ -547,9 +592,15 @@ export const STUNTS = [
   // FIX-STUNTFLOW: events where everybody maxes out play a series: bowling = 3 real frames (strikes + spares), darts and
   // hoops = 3 rounds that add up; every event gets sudden-death tie-breaks when the top total is shared (./format.js)
   { id: 'bowling', name: 'STRIKE KING', desc: 'You are the bowling ball. Ten giant pins, three frames, real bowling rules.', unit: 'pts', variant: 'field', aim: { min: 3, max: 50, def: 16 }, autoAngle: [14, 19], hint: 'Low and fast, slide into the pins', format: { type: 'bowling', frames: 3 }, create: createBowling },
-  { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart. Three darts, total score.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 22 }, autoAngle: [18, 26], hint: 'Bullseye = 50, treble ring x3', format: { type: 'sum', rounds: 3, noun: 'DART' }, create: createDarts },
+  { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart. Three darts, total score.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 28 }, autoAngle: [26, 34], hint: 'Fly INTO the board · bullseye = 50, treble x3', format: { type: 'sum', rounds: 3, noun: 'DART' }, create: createDarts },
   { id: 'hoops', name: 'SLAM DUNK', desc: 'Fly through a giant basketball hoop. Three shots, total score. Nothing but net!', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 20 }, autoAngle: [17, 23], hint: 'Drop through the rim from above', format: { type: 'sum', rounds: 3, noun: 'SHOT' }, create: createHoops },
   { id: 'skipping', name: 'STONE COLD SKIP', desc: 'Skip across the lake like a pebble. Skips x distance.', unit: 'pts', variant: 'water', aim: { min: 2, max: 45, def: 8 }, autoAngle: [5, 11], hint: 'Flat angle + big speed = skips', create: createSkipping },
+  // FIX-EJECTSTUNTS (event code in ev_*.js). Catalog keys follow FIX-STUNTFLOW's (ignored by older StuntModes):
+  // format = scoring series (./format.js), runways = allowed run-up variants, crashAngle/crashSpeedK = crash-barrier throw.
+  { id: 'curling', name: 'BROOM BROOM', desc: 'Human curling! Skip onto the ice, slide into the house. Closest to the button wins.', unit: 'pts', variant: 'field', aim: { min: 2, max: 32, def: 8 }, autoAngle: [4, 10], hint: 'Launch low · HOLD GAS while sliding = SWEEP', format: { type: 'sum', rounds: 3, noun: 'STONE' }, create: createCurling },
+  { id: 'fieldgoal', name: 'SPLIT THE UPRIGHTS', desc: 'Human field goal! Over the bar, between the posts. The posts move back every kick.', unit: 'pts', variant: 'field', aim: { min: 10, max: 65, def: 35 }, autoAngle: [36, 46], hint: 'Over the crossbar · posts at 60 / 85 / 110 m', format: { type: 'sum', rounds: 3, noun: 'KICK' }, create: createFieldGoal },
+  { id: 'ringoffire', name: 'BLAZING HOOPS', desc: 'Three burning circus hoops high above the field. Fly through the fire, try not to get singed.', unit: 'pts', variant: 'field', aim: { min: 8, max: 60, def: 32 }, autoAngle: [30, 38], hint: 'Mid angle · steer LEFT/RIGHT in the air', create: createRingOfFire },
+  { id: 'skijump', name: 'SNOW WAY!', desc: 'A real ski-jump hill. Roll down the inrun, eject at the table, fly past the K-point. Distance + style.', unit: 'pts', variant: 'skijump', aim: { min: 0, max: 22, def: 6 }, autoAngle: [4, 9], hint: 'Low launch at the table · HOLD GAS in the air = V-STYLE', format: { type: 'sum', rounds: 2, noun: 'JUMP' }, runways: ['straight'], crashAngle: 3, crashSpeedK: 0.72, create: createSkiJump },
 ];
 
 export const STUNT_BY_ID = Object.fromEntries(STUNTS.map((s) => [s.id, s]));

@@ -32,17 +32,19 @@ Everything is synthesized in real time with the Web Audio API — no sample file
 ## Spatial / voices
 - Listener = camera (`setListener`), position/orientation each frame from `matrixWorld`, smoothed velocity for doppler.
 - Focus car = `setFocusCar(car)` → else `window.__game.cameraRig.target` → else nearest car. Focus car always gets a voice, full detail, larger ref distance, wind layer.
-- Voice pool of 6 full voices, re-assigned every 0.2 s by distance (hysteresis 20 %); other cars are silent except their one-shots. Cars > 400 m never get a voice.
+- Voice pool of 6 full voices, re-assigned every 0.2 s by distance (hysteresis 20 %); other cars are silent except their one-shots. Cars > 200 m (240 m for a car that already has a voice) never get a voice (FIX-AUDIO).
+- FIX-AUDIO render-cost rules (see FIX-AUDIO.md): every panner / filter / listener param is **k-rate** (src/audio/nodes.js; a-rate + per-frame automation made every panner run per sample); a voice without a car is unplugged from the buses; each loop layer is only wired in while audible; params are only re-automated when the value changes (far voices every 2nd/3rd frame); other cars' road/whine (> 45 m) and gravel (> 70 m) layers are dropped.
 - Doppler: engine rpm param and squeal playback rate × `343/(343+v_radial)` (clamped 0.7–1.4). Panner cone: exhaust louder from behind.
 
 ## Mix
-`engine → engineDuck ┐`, `sfx → sfxDuck ┐`, `big (explosions) ┘` → worldMix (+ convolution city reverb, generated impulse w/ slap-back) → slow-mo low-pass → pause gate → master → compressor → brick-wall limiter → out. `ui` and `music → musicDuck` go to master directly (unaffected by pause/slow-mo).
+`engine → engineDuck ┐`, `sfx → sfxDuck ┐`, `big (explosions) ┘` → worldMix (+ convolution city reverb, generated 1.2 s impulse w/ slap-back) → slow-mo low-pass → pause gate → master → compressor → brick-wall limiter → out. `ui` and `music → musicDuck` go to master directly (unaffected by pause/slow-mo).
 - `setVolumes({master,sfx,music,engine})`, `setPaused(bool)` (world muted, music ducked to 60 %), `setSlowmo(0..1)` (= amount; 1 → pitch ×0.55 + LP 900 Hz), `duck(strength, recover)` used by explosions (distance-scaled) and very hard focus-car impacts.
 - Far one-shots get a distance low-pass; explosions > 50 m arrive with speed-of-sound delay (≤ 0.45 s).
 - Context resumes on first pointer/key gesture as a fallback.
 
 ## One-shots (`audio.play(name, {position, volume, pitch, variant?, refDistance?, bus?})`)
-All pre-rendered at boot into an `SfxBank` (≈2.2 s in the background, 38 sounds, 1–5 variants each, loudness-normalized); until ready, recipes run live. Concurrency limits per name + global 56.
+All pre-rendered at boot into an `SfxBank` (≈3 s in the background, 3–6 renders in flight, 1–5 variants each, loudness-normalized). World sounds are never synthesized live: until a sound is rendered its plays are skipped and it jumps the render queue (UI stingers may run live).
+Voice manager (FIX-AUDIO): ≤ 30 world one-shots, per-category caps (boom 5, impact 9, debris 8, body 6, voice 4, crowd 2, amb 3, misc 6) + per-name caps; priority = level at the listener × category weight (fading over the sound); a new sound steals the least important voice of its group or is dropped; the same sound within 50 ms / 8 m merges into one louder voice; < −50 dB at the listener is skipped. Counters: `audio.stats().v`.
 Names: `thump crunch_light crunch_heavy (impact_light impact_heavy) tinkle (debris) glass wood plastic clang (metal) concrete water explosion scream oof ragdoll_thud crowd_cheer crowd_groan crowd_ooh land part nitro_burst whoosh horn ui_move ui_select ui_back countdown go checkpoint lap finish wrecked (sad trombone) nitro_pickup score combo`.
 
 Bus events handled automatically:
@@ -102,13 +104,14 @@ node_modules\electron\dist\electron.exe . --dev=audio --audioAnalyze=scratch/rec
 node_modules\electron\dist\electron.exe . --dev=audio --musicDir=some/folder       # music folder playback
 node_modules\electron\dist\electron.exe . --quick=race --autodrive --exitAfter=20
 ```
+Audio-thread load / dropout / voice metrics, capture + offline replay benchmark, bus recorder: see FIX-AUDIO.md (`--audioProbe`, `--audioBurn`, `--audioCapture`, `--audioReplay`, `--audioRec`). Context latency hint: 20 ms (`--audioLatency=` overrides).
 Robustness modes: `--dev=audio --audioFuzz` (garbage event payloads + a car full of NaN/undefined → no exceptions, voice limits hold),
 `--dev=audio --audioLeak` (30 scene load/unload cycles with 20 cars + 25 one-shots each → 0 active one-shots, 0 busy voices after).
 
 The offline test checks every engine character at 4 rpm × 2 throttle points (peak/RMS/NaN, HPS f0 must be an exact engine order → pitch tracks rpm, spectral centroid per character), renders a gear-run sweep per character (with limiter + lift-off crackle) to WAV + spectrogram PNG, every one-shot (tail decay check) and 13 s of radio. Current result: 0 problems.
 
 ## Known issues / notes
-- Cars beyond the 6 nearest are silent (no cheap distant drone).
+- Cars beyond the 6 nearest (or > 200 m) are silent (no cheap distant drone).
 - The stub `Car` has no gearbox (gear always 1), so shift dips are only audible with the real vehicle (or via `car:shift`).
   Integration with the VEHICLE branch (`mod/vehicle`) was tested in a scratch merge: gears/shift cuts/limiter/slip units all line up,
   20-car race at 60 FPS, no console errors. `car:impact` events flagged `scrape:true` are ignored (the grind loop covers scrapes);
