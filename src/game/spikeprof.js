@@ -149,7 +149,7 @@ export class SpikeProfiler {
       this.loadedAt = this.t; this.mode = mode;
       this.mot = null; this.wake = null;
       if (this.propEv) { for (const k in this.propEv) this.propEv[k] = 0; this._firstSeen.clear(); this._firstLog.length = 0; this._firstNow = null; this._firstPend = null; }
-      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; if (this.simProp) this.simProp.length = 0; if (this.simNoProp) this.simNoProp.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0); REG.alloc.fill(0); PROGCHK.calls.clear(); PROGCHK.frames = 0; PROGCHK.total = 0; this.recMs = 0; this.allocB = 0; this.gcN = 0; this.gcFreed = 0; this.gcWorst = 0;
+      this.gaps.length = 0; this.works.length = 0; if (this.sims) this.sims.length = 0; if (this.simProp) this.simProp.length = 0; if (this.simNoProp) this.simNoProp.length = 0; if (this.outProp) this.outProp.length = 0; if (this.outNoProp) this.outNoProp.length = 0; this.spikes = 0; this.spikeLog.length = 0; this.spikeTot.fill(0); this.sumAll.fill(0); this.maxAll.fill(0); this.cntAll.fill(0); this.rapBins.fill(0); REG.alloc.fill(0); PROGCHK.calls.clear(); PROGCHK.frames = 0; PROGCHK.total = 0; this.recMs = 0; this.allocB = 0; this.gcN = 0; this.gcFreed = 0; this.gcWorst = 0;
       this.newProgFrames = 0; this.cal.length = 0;
       try { this._instrumentScene(mode); } catch (e) { console.error('[prof] instrument failed', e); }
       if (args().forceSinglePass) { // A/B experiment: transparent DoubleSide materials re-run getProgram twice per object per frame
@@ -484,6 +484,11 @@ export class SpikeProfiler {
       (this.sims || (this.sims = [])).push(sim);
       // FIX-PERF3: SIM of frames with prop events (hit / break) vs the frames without: the per-hit cost, robust to load
       if (this._propEvFrame) (this.simProp || (this.simProp = [])).push(sim); else (this.simNoProp || (this.simNoProp = [])).push(sim);
+      // ...and the time outside our tick (style/layout/paint of HUD changes, compositor, GPU) of the frame AFTER a prop-event
+      // frame vs the others
+      const outsideNow = this.gap - this.prevWork;
+      if (this._prevPropFrame) (this.outProp || (this.outProp = [])).push(outsideNow); else (this.outNoProp || (this.outNoProp = [])).push(outsideNow);
+      this._prevPropFrame = this._propEvFrame > 0;
       for (let i = 0; i < this.names.length; i++) { const v = this.vals[i]; this.sumAll[i] += v; this.cntAll[i] += this.counts[i]; if (v > this.maxAll[i]) this.maxAll[i] = v; }
       if (newProgs) this.newProgFrames++;
       // FIX-PERF3: JS heap: allocation (sum of per-frame growth) and GC drops (performance.memory; run electron with
@@ -604,6 +609,8 @@ export class SpikeProfiler {
       console.log(`[prof] props: hit=${P.hit} (by car ${P.hitCar}) broken=${P.broken} (by car ${P.brokenCar}) framesWithPropEvents=${P.frames} collisionStartEvents=${this.game.mode?.track?.props?.runStats?.collide ?? "-"}`);
       const sp = this.simProp || [], sn = this.simNoProp || [], avg = (a) => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
       console.log(`[prof] SIM prop-event frames (${sp.length}) avg=${avg(sp).toFixed(2)} p50=${pct(sp, 0.5).toFixed(1)} p95=${pct(sp, 0.95).toFixed(1)} max=${pct(sp, 1).toFixed(1)} | other frames (${sn.length}) avg=${avg(sn).toFixed(2)} p50=${pct(sn, 0.5).toFixed(1)} p95=${pct(sn, 0.95).toFixed(1)} max=${pct(sn, 1).toFixed(1)}`);
+      const op = this.outProp || [], on = this.outNoProp || [];
+      console.log(`[prof] outside-tick time of the frame after a prop-event frame (${op.length}) avg=${avg(op).toFixed(2)} p95=${pct(op, 0.95).toFixed(1)} max=${pct(op, 1).toFixed(1)} | other frames avg=${avg(on).toFixed(2)} p95=${pct(on, 0.95).toFixed(1)}`);
       const W = this.wake;
       if (W) console.log(`[prof] wake lag: ${W.lagFrames}/${W.frames} frames had moving props not yet synced (prop-frames ${W.propFrames}, max ${W.max} at once)`);
       const M = this.mot;

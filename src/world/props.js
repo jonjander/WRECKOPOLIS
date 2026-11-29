@@ -209,6 +209,7 @@ const BREAK_BUDGET = 7; // FIX-HITCH: prop breaks per physics step (explosive = 
 // FIX-HITCH2: ...and per rendered frame. A slow frame is followed by 2-5 catch-up steps in ONE frame, so a per-step budget
 // alone let a chain break 3-5x as much in exactly the frames that were already late (spiral). Steps of one frame share it.
 const BREAK_BUDGET_FRAME = 7;
+const BREAK_MS_FRAME = 2.5; // FIX-PERF3: ms of breaks per rendered frame once 2 breaks are done (see fixedUpdate)
 // FIX-PERF3 neighbour wake watch (see PropSystem._watchAround)
 const WATCH_R = 4.5;  // m around a prop that wakes
 const WATCH_S = 1.5;  // s a neighbour stays on the watch list
@@ -246,6 +247,7 @@ export class PropSystem {
     this._outBreaks = [];        // prop indices broken locally this step (net)
     this._smackQ = [];           // [prop, car, ...] light props found by a car's swept-body query this step (carHit)
     this._parked = [];           // disabled bodies of broken props (removed in dispose)
+    this._frameBrkMs = 0; this._frameBrkN = 0;
     this._grid = null;           // resting props in 4 m cells (neighbour wake watch, see _watchAround)
     this._watch = [];            // props watched for a wake every frame
   }
@@ -968,13 +970,20 @@ export class PropSystem {
       // the rest stays queued for the next steps (a 25-prop chain now ripples out over ~0.1 s instead of one frame).
       // frame share (update() resets it; a host that never calls update() gets it back after 6 steps)
       this._stepsNoUpd = (this._stepsNoUpd | 0) + 1;
-      if (this._stepsNoUpd > 6) { this._frameUsed = 0; this._stepsNoUpd = 0; }
+      if (this._stepsNoUpd > 6) { this._frameUsed = 0; this._stepsNoUpd = 0; this._frameBrkMs = 0; this._frameBrkN = 0; }
       let budget = Math.min(BREAK_BUDGET, BREAK_BUDGET_FRAME - (this._frameUsed || 0));
       const budget0 = budget;
       if (budget > 0 && this.pendingBreaks.length) {
         const jobs = this.pendingBreaks; this.pendingBreaks = [];
         let k = 0;
-        for (; k < jobs.length && budget > 0; k++) { const j = jobs[k]; if (!j.p.broken && j.p.body) budget -= j.p.type.explosive ? 3 : 1; this._break(j); }
+        for (; k < jobs.length && budget > 0; k++) {
+          const j = jobs[k];
+          // FIX-PERF3: and a time budget per rendered frame: once 2 breaks are done this frame and they took more than
+          // BREAK_MS_FRAME, the rest waits for the next frame (a car through a fence line / bench row breaks 5-7 props in
+          // one step; a late frame on a busy PC was made later still). Chains keep their pace (2 explosives per frame).
+          if (this._frameBrkN >= 2 && this._frameBrkMs > BREAK_MS_FRAME) break;
+          if (!j.p.broken && j.p.body) { budget -= j.p.type.explosive ? 3 : 1; const t0 = performance.now(); this._break(j); this._frameBrkMs += performance.now() - t0; this._frameBrkN++; }
+        }
         if (k < jobs.length) this.pendingBreaks = jobs.slice(k).concat(this.pendingBreaks);
       }
       if (this.pendingBlasts.length) {
@@ -1005,6 +1014,7 @@ export class PropSystem {
 
   update(dt, camera) {
     this._frameUsed = 0; this._stepsNoUpd = 0; // FIX-HITCH2: new frame -> fresh break budget
+    this._frameBrkMs = 0; this._frameBrkN = 0; // FIX-PERF3: break time budget per frame
     try {
       // FIX-PERF3: neighbours of props that just woke (see _watchAround): checked every frame for WATCH_S seconds
       const W = this._watch;
