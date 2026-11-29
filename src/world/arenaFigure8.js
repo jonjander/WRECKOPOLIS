@@ -293,7 +293,6 @@ export async function buildFigure8(track, rng) {
   track.ramps = [];
   track.arenaHeightAt = fig8Height;
   track.damageMul = 0.7; // pacing (DerbyMode): fast same-way traffic + walls everywhere wrecked half the field in 20 s at 1.0
-  track.ejectMul = 1.3;  // (most KOs were drivers thrown out by 80-100 km/h head-on wall smacks)
   track.bounds = { min: V(-260, -25, -300), max: V(260, 200, 300) };
   track.derbyNav = {
     kind: 'fig8', drop: false, follow: true, center: { x: 0, z: 0 },

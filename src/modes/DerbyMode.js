@@ -8,7 +8,7 @@
 //   track.arenaTick(elapsed, timeLimit, mode, dt)  per fixed step (Sky Deck: crumbling sectors on the derby clock)
 //   track.fallKO / track.fallY                     falling below fallY = OUT ('fell'; the last car that hit you within 3 s gets the takedown)
 //   track.isSafeSpawn(pos) / track.extraSpawns     respawn only where the floor still exists
-//   track.damageMul / track.ejectMul               per-arena pacing (× the damage ramp / × the ejection threshold; Figure 8 0.7 / 1.3)
+//   track.damageMul                                per-arena pacing (× the damage ramp; Figure 8 0.7: walls everywhere)
 import * as THREE from 'three';
 import { Mode, quip } from './Mode.js';
 import { buildTrack } from '../world/Track.js';
@@ -324,7 +324,7 @@ export class DerbyMode extends Mode {
     // so a frontal smack doesn't throw the driver out (wrecks still eject); barrel chains hurt less than on the street.
     this.ctx.damageScale = DERBY_DAMAGE_SCALE;
     this.ctx.blastDamageScale = DERBY_BLAST_SCALE;
-    this.ctx.ejectDvScale = DERBY_EJECT_DV_SCALE * (this.track.ejectMul ?? 1); // (per arena: Figure 8 walls are hit head-on at speed)
+    this.ctx.ejectDvScale = DERBY_EJECT_DV_SCALE;
     // derby physics (src/vehicle/tuning.js DERBY): grippier arena floor, eager low-speed rotation, harder car-car hits with the
     // "faster car wins" speed rule, walls that hurt. --derbyOld = previous behaviour (A/B tests).
     this.ctx.derby = !args().derbyOld;
@@ -421,6 +421,7 @@ export class DerbyMode extends Mode {
   onCarWrecked(car) { this._cs(car).wrecks++; if (this.started) this._knockOut(car, 'wrecked'); else this._cs(car).wreckRespawnAt = this.time + 0.5; }
   onDriverEjected(car, ragdoll) {
     if (!this.started) return;
+    if (this.dlog) console.log(`[derby] eject ${car.name}: ${car.wrecked ? 'wrecked at speed' : 'frontal smack'} hp=${(car.health * 100).toFixed(0)}%`);
     this._knockOut(car, 'ejected');
     if (car === this.localCar && ragdoll) this._followRagdoll(ragdoll);
   }
