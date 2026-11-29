@@ -5,6 +5,8 @@ import { DerbyMode } from './DerbyMode.js';
 import { AttractMode } from './AttractMode.js';
 import { StuntMode } from './stunts/StuntMode.js';
 import { STUNTS } from './stunts/events.js';
+import { DriveChallengeMode } from './stunts/drive/DriveChallengeMode.js'; // FIX-DRIVESTUNTS: driving challenges (kind 'stunt', flow 'drive')
+import { DRIVE_STUNTS, isDriveStunt } from './stunts/drive/catalog.js';
 
 const REGISTRY = {
   race: RaceMode,
@@ -14,7 +16,7 @@ const REGISTRY = {
 };
 
 export function createMode(def, ctx) {
-  const Cls = REGISTRY[def.kind] || RaceMode;
+  const Cls = def.kind === 'stunt' && isDriveStunt(def.stuntId) ? DriveChallengeMode : (REGISTRY[def.kind] || RaceMode);
   return new Cls(def, ctx);
 }
 
@@ -23,6 +25,7 @@ export const EVENT_TYPES = [
   { kind: 'race', name: 'Race', desc: 'Laps around town. Trade paint, take shortcuts, first across the line wins.' },
   { kind: 'derby', trackId: 'scrapbowl', name: 'Demolition Derby', desc: 'Three minutes in the Scrapbowl. Last car rolling wins, otherwise most carnage.' },
   ...STUNTS.map((s) => ({ kind: 'stunt', stuntId: s.id, name: s.name, desc: s.desc, unit: s.unit })),
+  ...DRIVE_STUNTS.map((s) => ({ kind: 'stunt', stuntId: s.id, name: s.name, desc: s.desc, unit: s.unit, flow: 'drive' })),
 ];
 
 export const STUNT_IDS = STUNTS.map((s) => s.id);
