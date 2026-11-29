@@ -215,7 +215,7 @@ export class CpuLog {
     this.t = 0;
     const parts = [];
     const d = this.dmg;
-    if (d) console.log(`[cpu] dmg t=${m.elapsed.toFixed(0)} cpu->cpu=${d.cpuToCpu.toFixed(2)} cpu->human=${d.cpuToHuman.toFixed(2)} human->cpu=${d.humanToCpu.toFixed(2)}`);
+    if (d && m.kind !== 'stunt') console.log(`[cpu] dmg t=${m.elapsed.toFixed(0)} cpu->cpu=${d.cpuToCpu.toFixed(2)} cpu->human=${d.cpuToHuman.toFixed(2)} human->cpu=${d.humanToCpu.toFixed(2)}`);
     if (m.kind === 'derby') {
       // derby: each human's health, derby points and how many CPU drivers are currently hunting them
       const players = m.ctx?.session?.state?.players || {};
