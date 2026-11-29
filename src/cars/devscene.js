@@ -46,6 +46,38 @@ function skyEnvScene() {
   return sc;
 }
 
+/** Count what one car costs to draw: visible meshes/sprites (= main-pass draw calls), shadow casters, triangles. */
+function countVisible(root) {
+  let draws = 0, shadow = 0, tris = 0, verts = 0;
+  const walk = (o) => {
+    if (!o.visible) return;
+    if (o.isMesh || o.isSprite) {
+      draws++;
+      if (o.isMesh && o.castShadow) shadow++;
+      if (o.isMesh && o.geometry) {
+        const g = o.geometry, n = g.index ? g.index.count : g.attributes.position.count;
+        const dr = g.drawRange; const c = Math.min(n, dr && dr.count !== Infinity ? dr.count : n);
+        tris += Math.floor(c / 3); verts += g.attributes.position.count;
+      }
+    }
+    for (const c of o.children) walk(c);
+  };
+  walk(root);
+  return { draws, shadow, tris, verts };
+}
+function modelStats(root) {
+  const m = root.userData && root.userData.carModel;
+  const near = countVisible(root);
+  if (m && m.setLodLevel) {
+    const prev = m.lodLevel;
+    m.setLodLevel(1, true);
+    const far = countVisible(root);
+    m.setLodLevel(prev, true);
+    near.far = far;
+  }
+  return near;
+}
+
 export async function run(ctx, args) {
   if (args.ragdolltest) return ragdollTest.run(ctx, args);
   const { scene, physics, camera } = ctx;
@@ -113,6 +145,25 @@ export async function run(ctx, args) {
     scene.add(model.root);
     entries.push({ spec, model, x: model.root.position.x, body: null, bounce: i, fake: { velocity: new THREE.Vector3(), quaternion: new THREE.Quaternion() }, extra: true });
   }
+  if (args.carStats) {
+    // per-car draw calls (main pass), shadow-caster draws and triangles of what is currently visible
+    let sumD = 0, sumS = 0, sumT = 0, cnt = 0;
+    for (const e of entries) {
+      if (e.extra) continue;
+      const st = modelStats(e.model.root);
+      sumD += st.draws; sumS += st.shadow; sumT += st.tris; cnt++;
+      console.log(`[carStats] ${e.spec.id.padEnd(9)} draws=${st.draws} shadowDraws=${st.shadow} tris=${st.tris} verts=${st.verts}` + (st.far ? ` | far: draws=${st.far.draws} shadowDraws=${st.far.shadow} tris=${st.far.tris}` : ''));
+      if (args.carStats === 'verbose' && e === entries[0]) {
+        e.model.root.traverseVisible((o) => {
+          if (!o.isMesh && !o.isSprite) return;
+          const g = o.geometry, n = g ? (g.index ? g.index.count : g.attributes.position.count) : 0;
+          const path = []; for (let p = o; p && p !== e.model.root; p = p.parent) path.unshift(p.name || p.type);
+          console.log(`[carStats]    ${path.join('/')} tris=${Math.floor(n / 3)} mat=${o.material?.type} cast=${o.castShadow}`);
+        });
+      }
+    }
+    console.log(`[carStats] AVG draws=${(sumD / cnt).toFixed(1)} shadowDraws=${(sumS / cnt).toFixed(1)} tris=${(sumT / cnt).toFixed(0)}`);
+  }
   const focus = entries.find((e) => e.spec.id === focusId) || entries[Math.floor(n / 2)];
   if (args.night) focus.model.setHeadlightReal(true);
   if (args.dumpTex) {
@@ -127,9 +178,13 @@ export async function run(ctx, args) {
   const fov = args.fov ? parseFloat(args.fov) : (camMode === 'orbit' || camMode.startsWith('row') ? 50 : 38);
   ctx.cameraRig?.setOverride?.((cam) => {
     if (cam.fov !== fov) { cam.fov = fov; cam.updateProjectionMatrix(); }
-    const f = focus.model.root.position, L = focus.spec.dims.length;
+    let fe = focus;
     let mode = camMode;
     if (camMode === 'tour') mode = ['front', 'rear', 'side', 'top', 'low'][Math.min(4, Math.floor(t / 1.0))];
+    // gallery: every car gets 2 s (front 3/4 then rear 3/4); screenshot with --shots=1.5,2.5,3.5,... (one per second)
+    if (camMode === 'gallery') { const slot = Math.floor(t / 1.0); fe = entries[Math.floor(slot / 2) % n]; mode = slot % 2 ? 'rear' : 'front'; }
+    if (camMode === 'gallerySide') { fe = entries[Math.floor(t / 1.0) % n]; mode = 'side'; }
+    const f = fe.model.root.position, L = fe.spec.dims.length;
     switch (mode) {
       case 'front': cam.position.set(f.x + 2.6, 2.3, f.z + L * 0.5 + 3.6); look.set(f.x, 0.55, f.z + 0.2); break;
       case 'rear': cam.position.set(f.x - 2.6, 2.3, f.z - L * 0.5 - 3.6); look.set(f.x, 0.55, f.z - 0.2); break;

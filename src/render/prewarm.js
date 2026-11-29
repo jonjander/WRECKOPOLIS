@@ -14,6 +14,7 @@
 // pipeline with frustum culling disabled on every object, so all geometries upload and every shadow-depth program
 // variant is built (renderer.compile does not cover the shadow pass).
 import * as THREE from 'three';
+import { prewarmCarObjects } from '../cars/CarModel.js';
 
 const TEX_KEYS = ['map', 'alphaMap', 'aoMap', 'bumpMap', 'clearcoatMap', 'clearcoatNormalMap', 'clearcoatRoughnessMap', 'emissiveMap',
   'envMap', 'lightMap', 'metalnessMap', 'normalMap', 'roughnessMap', 'specularMap', 'gradientMap', 'displacementMap', 'matcap'];
@@ -41,6 +42,9 @@ function lazyMaterialExtras() {
   const cloth = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.6, side: THREE.DoubleSide, emissive: 0xff0000, emissiveIntensity: 0.25 }));
   cloth.castShadow = true;
   out.push(cloth);
+  // FIX-CARS: car program variants only used after load: detached parts (non-skinned car material + glass) and the
+  // translucent respawn ghost (transparent skinned car material). Fresh material instances (safe to dispose later).
+  try { out.push(...prewarmCarObjects()); } catch (e) { console.error('[prewarm] car objects', e); }
   return out;
 }
 
