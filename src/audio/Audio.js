@@ -563,11 +563,12 @@ export class AudioSystem {
         // FIX-HITCH: pooled, permanently wired gain -> (low-pass) -> panner chains: play() only creates the buffer source
         chain = this._acquireChain(busName, dest, d > 30);
         out = chain.out; pan = chain.pan;
-        out.gain.cancelScheduledValues(0); out.gain.setValueAtTime(vol, now);
-        pan.refDistance = ref;
-        pan.positionX.cancelScheduledValues(0); pan.positionY.cancelScheduledValues(0); pan.positionZ.cancelScheduledValues(0);
-        pan.positionX.setValueAtTime(pos.x, now); pan.positionY.setValueAtTime(pos.y, now); pan.positionZ.setValueAtTime(pos.z, now);
-        if (chain.lp) chain.lp.frequency.setValueAtTime(Math.max(700, 18000 * Math.exp(-d / 90)), now); // air absorption: far crashes/explosions turn into rumbles
+        // (_releaseChain already cleared the gain automation; positions only carry automation after a follower moved them)
+        out.gain.value = vol;
+        if (pan.refDistance !== ref) pan.refDistance = ref;
+        if (chain.auto) { pan.positionX.cancelScheduledValues(0); pan.positionY.cancelScheduledValues(0); pan.positionZ.cancelScheduledValues(0); chain.auto = false; }
+        pan.positionX.value = pos.x; pan.positionY.value = pos.y; pan.positionZ.value = pos.z;
+        if (chain.lp) chain.lp.frequency.value = Math.max(700, 18000 * Math.exp(-d / 90)); // air absorption: far crashes/explosions turn into rumbles
         if (name === 'explosion' && d > 50) delay = Math.min(0.45, d / 343); // speed of sound: flash first, boom after
       } else { out = ctx.createGain(); out.gain.value = vol; out.connect(dest); }
 
@@ -649,7 +650,7 @@ export class AudioSystem {
       if (far) { lp = makeFilter(ctx, 'lowpass', 18000, 0.5); out.connect(lp); lp.connect(pan); }
       else out.connect(pan);
       pan.connect(dest);
-      c = { key, out, pan, lp };
+      c = { key, out, pan, lp, auto: false };
     }
     return c;
   }
@@ -956,6 +957,7 @@ class Voice {
     if (!pan || this.done || !p || !isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
     const t = this.sys.ctx.currentTime;
     pan.positionX.setTargetAtTime(p.x, t, 0.03); pan.positionY.setTargetAtTime(p.y, t, 0.03); pan.positionZ.setTargetAtTime(p.z, t, 0.03);
+    if (this.chain) this.chain.auto = true;
     this.px = p.x; this.py = p.y; this.pz = p.z;
   }
   _cleanup() {

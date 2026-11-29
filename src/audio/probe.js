@@ -18,7 +18,8 @@ import { bus } from '../core/events.js';
 const PROBE_SRC = String.raw`
 // Timing probe: zero-output node -> processed after the main graph every render quantum ("automatic pull" node).
 // Quanta are rendered in bursts (one burst per device callback); the time between two calls inside a burst is the
-// render time of one quantum. Reports per window: busy ms (estimated), wall ms, bursts, longest burst.
+// render time of one quantum (valid while one quantum renders in < 0.95 quantum). Date.now() has 1 ms resolution here (no
+// performance.now in the worklet scope), so the estimate is only good as an average over many quanta.
 class WreckProbe extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -33,7 +34,7 @@ class WreckProbe extends AudioWorkletProcessor {
     if (this.w0 < 0) { this.w0 = t; this.t0 = t; this.frame0 = currentFrame; }
     if (this.prev >= 0) {
       const d = t - this.prev;
-      if (d < this.q * 0.5) { this.busy += d; this.inBurst += d; this.burstQ++; }
+      if (d < this.q * 0.95) { this.busy += d; this.inBurst += d; this.burstQ++; }
       else { this.bursts++; if (this.inBurst > this.maxBurst) this.maxBurst = this.inBurst; this.inBurst = 0; this.burstQ = 0; }
     }
     this.prev = t; this.calls++;
@@ -142,7 +143,7 @@ export async function installProbe(sys) {
       // busy within bursts misses the first quantum of every burst: scale by quanta/(quanta-bursts)
       const qn = m.calls, b = Math.max(1, m.bursts);
       const est = qn > b ? m.busy * qn / (qn - b) : m.busy;
-      if (st.recording) st.win.push({ load: est / m.wall, maxBurst: m.maxBurst, drift: m.drift });
+      if (st.recording) { st.win.push({ load: est / m.wall, maxBurst: m.maxBurst, drift: m.drift }); if (st.netDrift0 === undefined) st.netDrift0 = m.drift; st.netDrift1 = m.drift; }
       if (st.drift0 === null) st.drift0 = m.drift;
       if (st.lastDrift !== null && m.drift - st.lastDrift > 4 && st.recording) { st.glitchN++; st.glitchMs += m.drift - st.lastDrift; }
       st.lastDrift = m.drift;
@@ -221,13 +222,13 @@ export async function installProbe(sys) {
     const top = Object.entries(st.byName).sort((x, y) => y[1] - x[1]).slice(0, 14).map(([n, c]) => `${n}:${c}`).join(' ');
     console.log(`[aprobe] SUMMARY secs=${secs.toFixed(1)} oneshotPeak=${st.pkOne} srcPeak=${srcs.peak} nodesCreated=${nodes.total - st.nodes0} (${((nodes.total - st.nodes0) / Math.max(1, secs)).toFixed(0)}/s) plays=${st.plays}`
       + ` | audioLoad p50=${pct(loads, 0.5).toFixed(3)} p95=${pct(loads, 0.95).toFixed(3)} max=${pct(loads, 1).toFixed(3)} maxBurstMs=${pct(mb, 1).toFixed(1)}`
-      + ` | glitches worklet=${st.glitchN}/${st.glitchMs.toFixed(0)}ms outTs=${st.tsGlitchN || 0}/${(st.tsGlitchMs || 0).toFixed(0)}ms${pos}${caps}`
+      + ` | lostAudioMs worklet=${st.netDrift0 !== undefined ? (st.netDrift1 - st.netDrift0).toFixed(0) : '-'} (jumps ${st.glitchN}/${st.glitchMs.toFixed(0)}ms) outTs=${st.tsGlitchN || 0}/${(st.tsGlitchMs || 0).toFixed(0)}ms${pos}${caps}`
       + ` | main ms/frame update p50=${pct(perFrame.upd, 0.5).toFixed(3)} p99=${pct(perFrame.upd, 0.99).toFixed(2)} max=${pct(perFrame.upd, 1).toFixed(2)} play p99=${pct(perFrame.play, 0.99).toFixed(2)} max=${pct(perFrame.play, 1).toFixed(2)}`);
     console.log('[aprobe] plays by name: ' + top);
     console.log('[aprobe] nodes by kind: ' + JSON.stringify(nodes.by));
   }
   bus.on('game:event-loaded', () => {
-    st.loadedAt = performance.now(); st.recording = false; st.win.length = 0; st.cap.length = 0; st.pkOne = 0; st.glitchN = 0; st.glitchMs = 0; st.tsGlitchN = 0; st.tsGlitchMs = 0; st.plays = 0; st.byName = {};
+    st.loadedAt = performance.now(); st.recording = false; st.netDrift0 = undefined; st.win.length = 0; st.cap.length = 0; st.pkOne = 0; st.glitchN = 0; st.glitchMs = 0; st.tsGlitchN = 0; st.tsGlitchMs = 0; st.plays = 0; st.byName = {};
     perFrame.upd.length = 0; perFrame.play.length = 0; summarized = false; nextLog = 0;
     warmAt = a.profWarm !== undefined ? parseFloat(a.profWarm) : 4;
   });
