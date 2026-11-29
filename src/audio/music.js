@@ -3,6 +3,7 @@
 import { getEnv, nodeRequire } from '../core/env.js';
 import { bus } from '../core/events.js';
 import { noiseBuf, shaper, formantVoice } from './synth.js';
+import { kRate } from './nodes.js';
 
 const EXTS = new Set(['.mp3', '.ogg', '.wav', '.m4a', '.flac', '.aac', '.opus', '.webm']);
 const XFADE = 2.0;
@@ -217,6 +218,7 @@ class Radio {
       const dist = shaper(ctx, 9);
       const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 900; mid.gain.value = 4; mid.Q.value = 0.8;
       const cab = ctx.createBiquadFilter(); cab.type = 'lowpass'; cab.frequency.value = 4200; cab.Q.value = 0.7;
+      kRate(cab.frequency, cab.Q, cab.gain, cab.detune); // FIX-AUDIO: automated per chord -> per-sample coefficients otherwise
       const cab2 = ctx.createBiquadFilter(); cab2.type = 'lowpass'; cab2.frequency.value = 6000; cab2.Q.value = 0.5;
       const g = ctx.createGain(); g.gain.value = 0.16;
       const p = ctx.createStereoPanner(); p.pan.value = pan;
@@ -320,7 +322,7 @@ class Radio {
 
   pump() {
     if (!this.song) return;
-    const horizon = this.ctx.currentTime + 0.25;
+    const horizon = this.ctx.currentTime + 0.4; // FIX-AUDIO: survives a 350 ms main-thread hitch without dropping notes
     while (this.song && this.nextTime < horizon) {
       const total = this.song.bars.length * 8;
       if (this.step >= total) {
