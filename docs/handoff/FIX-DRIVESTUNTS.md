@@ -186,7 +186,11 @@ hillclimb 153× and precision 150× (the eject stunts get 144–164), and ONE EV
 - precision: 1310 / 1452 / 2488 (planned crashes at gates 10, 11 and 18), 60 fps, p99 17.1 ms;
 - hillclimb: 68.8 m with that instance's car, 60 fps;
 - `--uiTest` fails=0; session and ghost tests pass.
-CUP4
+- `--quick=cup --events=3 --cupKinds=stunt --cupSeed=ds32 --ai=3 --autodrive --autoflow` played longjump, hillclimb and
+  precision with no errors:
+  - hillclimb: 71.4 / 71.4 / 68.7 m, and a CPU won it;
+  - precision: CRASH AT GATE 12 1604 / ALL 18 GATES! 3148 / 3148;
+  - then results → podium.
 
 **Tests**: `--uiTest` → `DONE fails=0` (before and after merging main). `node src/net/test/session.test.mjs` → all
 tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes/scoring.test.mjs` OK.
