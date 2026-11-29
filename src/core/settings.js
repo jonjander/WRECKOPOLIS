@@ -1,5 +1,5 @@
-// Persistent user settings (JSON in Electron userData dir). Safe defaults; never throws.
-import { getEnv, nodeRequire } from './env.js';
+// Persistent user settings (JSON in Electron userData dir; browser/PWA build: localStorage). Safe defaults; never throws.
+import { getEnv, nodeRequire, IS_WEB, platform } from './env.js';
 import { bus } from './events.js';
 
 const DEFAULTS = {
@@ -21,8 +21,13 @@ const DEFAULTS = {
   bloodMode: true,        // pedestrians + dogs on the tracks that break apart when hit (src/blood)
 };
 
+// phones/tablets (web build) start on medium quality: lower resolution, cheaper post, smaller shadow maps. Cosmetic only:
+// nothing that must match across peers depends on quality (FIX-WEB.md, determinism audit).
+if (IS_WEB && platform.isMobile) DEFAULTS.quality = 'medium';
+
 let data = { ...DEFAULTS };
 let filePath = null;
+let storageKey = null; // browser build: localStorage key
 
 function randomName() {
   const a = ['Rusty', 'Turbo', 'Mad', 'Big', 'Lucky', 'Crash', 'Dusty', 'Slick', 'Wild', 'Iron', 'Speedy', 'Diesel'];
@@ -31,7 +36,7 @@ function randomName() {
 }
 
 export function loadSettings() {
-  try {
+  if (IS_WEB) loadWeb(); else try {
     const fs = nodeRequire('fs');
     const path = nodeRequire('path');
     const env = getEnv();
@@ -54,7 +59,21 @@ export function loadSettings() {
 
 let basePlayerId = null;
 
+/** Browser build: settings live in localStorage (one key per ?instance= so two tabs on one origin can be two players). */
+function loadWeb() {
+  try {
+    const inst = getEnv().args.instance;
+    storageKey = 'wreckopolis.settings' + (inst ? '.' + String(inst).replace(/[^\w-]/g, '').slice(0, 16) : '');
+    const raw = window.localStorage.getItem(storageKey);
+    if (raw) data = { ...DEFAULTS, ...JSON.parse(raw) };
+  } catch (e) { console.warn('settings load failed, using defaults', e); data = { ...DEFAULTS }; }
+}
+
 export function saveSettings() {
+  if (storageKey) {
+    try { window.localStorage.setItem(storageKey, JSON.stringify(basePlayerId ? { ...data, playerId: basePlayerId } : data)); } catch (e) { console.warn('settings save failed', e); }
+    return;
+  }
   if (!filePath) return;
   try {
     const out = basePlayerId ? { ...data, playerId: basePlayerId } : data;

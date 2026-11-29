@@ -24,16 +24,19 @@
 //             'net:peer-reset' {peerId} (link state was rebuilt: re-sync app state), 'net:lan-rooms' {rooms}
 //
 // Transports: LAN/direct UDP (udp.js), WebRTC via trystero (rtc.js). Mesh/routing/reliability/clock: mesh.js.
+// Browser/PWA build (IS_WEB): no UDP in a browser -> WebRTC (room code) only; LAN status is 'off' and hidden from the
+// status text; exe peers always join the same trystero room for every room, so exe <-> web works both ways (FIX-WEB.md).
 import { settings } from '../core/settings.js';
 import { bus } from '../core/events.js';
-import { nodeRequire, PROTOCOL_VERSION, GAME_VERSION, args } from '../core/env.js';
+import { nodeRequire, PROTOCOL_VERSION, GAME_VERSION, args, IS_WEB } from '../core/env.js';
 import { NetCore } from './mesh.js';
 import { UdpTransport, GAME_PORT } from './udp.js';
 import { RtcTransport } from './rtc.js';
 import { makeRoomCode, normalizeRoomCode, parseAddress } from './proto.js';
 import { SNAP_VERSION } from './snapcodec.js';
 
-const JOIN_TIMEOUT_MS = 12000;
+// browser: WebRTC only (relay signalling + ICE over mobile networks can take a while) -> wait longer for the first peer
+const JOIN_TIMEOUT_MS = IS_WEB ? 20000 : 12000;
 
 /** settings.js appends '-<instance>' on every launch with --instance; collapse repeats and bound the length. */
 function sanitizeId(id) {
@@ -140,7 +143,7 @@ export class Net {
     let a = {};
     try { a = args() || {}; } catch {}
     this._startP = (async () => {
-      if (!a.netNoLan) try {
+      if (!a.netNoLan && !IS_WEB) try {
         const dgram = nodeRequire ? nodeRequire('dgram') : null;
         const os = nodeRequire ? nodeRequire('os') : null;
         this.udp = new UdpTransport({
@@ -248,7 +251,7 @@ export class Net {
         for (const b of this._lanRooms.values()) if (b.roomCode === code && this.udp?.ok) this.core.addProbe(this.udp, b.address, 'lan', JOIN_TIMEOUT_MS + 5000);
         if (this.rtc) this.rtc.join(this._rtcRoomName(code)).catch(() => {});
       } else {
-        if (!this.udp?.ok) { this.inRoom = false; return { ok: false, error: 'Direct IP join needs UDP networking, which is unavailable on this PC' }; }
+        if (!this.udp?.ok) { this.inRoom = false; return { ok: false, error: IS_WEB ? 'Direct IP needs the PC version: in the browser, join with the 5-letter room code' : 'Direct IP join needs UDP networking, which is unavailable on this PC' }; }
         this.core.setRoom('*'); this.roomCode = '*';
         this._direct = direct;
         this._setStatus('joining', `Contacting ${direct.host}…`);
@@ -385,7 +388,7 @@ export class Net {
     if (!this.inRoom) return;
     const n = this.core.connectedPeerIds().length;
     const inet = this.internetStatus === 'online' ? 'internet ✓' : this.internetStatus === 'connecting' ? 'internet…' : this.internetStatus === 'idle' ? '' : 'internet ✗';
-    const lan = this.lanStatus === 'ok' ? 'LAN ✓' : 'LAN ✗';
+    const lan = IS_WEB && this.lanStatus === 'off' ? '' : this.lanStatus === 'ok' ? 'LAN ✓' : 'LAN ✗';
     const parts = [lan, inet].filter(Boolean).join(' · ');
     if (this.status === 'hosting' || (this.status === 'connected' && n === 0 && this._wasHost)) {
       this._setStatus('hosting', `Hosting room ${this.roomCode} · ${n + 1} player${n ? 's' : ''} · ${parts}`);

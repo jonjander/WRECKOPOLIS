@@ -1,0 +1,42 @@
+WRECKOPOLIS - WEBBVERSION (iPhone / iPad / Android / webbläsare på dator)
+========================================================================
+Den här mappen är hela webbversionen av spelet. Den är byggd från samma version som exe-filen
+(build %BUILD%) och kan spela tillsammans med exe-versionen: samma rumskod, åt båda hållen.
+
+1. LÄGG UPP MAPPEN PÅ EN WEBBPLATS MED HTTPS
+   HTTPS krävs: internet-multiplayer och offlinestart fungerar bara över https://.
+   Välj ett av alternativen (gratis):
+   a) Netlify Drop (enklast): öppna https://app.netlify.com/drop, logga in och dra hela den här mappen
+      till sidan. Du får en adress som https://<namn>.netlify.app
+   b) Cloudflare Pages: dash.cloudflare.com -> Workers & Pages -> Create -> Pages -> Upload assets ->
+      dra mappen. (Max 25 MB per fil - låtarna är 2-4 MB styck.)
+   c) GitHub Pages: lägg filerna i ett repo, Settings -> Pages. Adressen blir
+      https://<användare>.github.io/<repo>/  (fungerar i en undermapp, alla sökvägar är relativa)
+   Ny version: ladda upp den nya mappen till SAMMA adress. Spelet hämtar den nya versionen i bakgrunden
+   och startar om sig självt när du är i menyn ("NY VERSION - startar om...").
+
+2. LÄGG TILL PÅ HEMSKÄRMEN (iPhone)
+   - Öppna adressen i Safari (det måste vara Safari).
+   - Tryck på Dela-knappen (fyrkanten med pilen uppåt) -> "Lägg till på hemskärmen" -> Lägg till.
+   - Starta WRECKOPOLIS från ikonen: helskärm utan adressfält. Håll telefonen liggande.
+   - Första starten laddar ner ca %SIZE_MB% MB. Sedan startar spelet direkt, även utan nät
+     (musiken strömmas och kräver nät - utan nät spelas spelets egen punkradio).
+
+3. SPELA TILLSAMMANS MED PC-VERSIONEN
+   - En spelare väljer MULTIPLAYER -> HOST GAME och läser upp rumskoden (5 tecken) i lobbyn.
+   - De andra skriver in koden under ROOM CODE -> JOIN BY CODE. Fungerar åt båda hållen
+     (PC:n hostar och mobilen går med, eller tvärtom).
+   - Mobilen syns inte i PC:ns LAN-lista (en webbläsare kan inte söka på LAN) - använd alltid koden.
+   - Samma wifi fungerar bäst. Över mobilnät (4G/5G) kan anslutningen misslyckas hos vissa operatörer
+     (CGNAT, spelet har ingen TURN-server) - byt då till wifi.
+   - Står det OLD eller NEW vid en spelare i lobbyn kör ni olika versioner: ladda upp den nya
+     webbversionen, så uppdaterar sig mobilen.
+
+4. LJUD
+   - Ljudet startar vid första trycket på skärmen (iOS kräver det).
+   - Ljudet hörs även när ljudlös-knappen är på - använd volymknapparna.
+
+5. TESTA PÅ DATORN
+   node scripts/serve-web.mjs --dir release/web          -> http://localhost:8080
+   node scripts/serve-web.mjs --dir release/web --https  -> https://<datorns IP>:8443 (självsignerat cert,
+   bara för test i webbläsare på datorn; iPhone kräver en riktig https-adress enligt punkt 1)

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { createPostPipeline } from '../fx/post.js';
 import { settings } from '../core/settings.js';
-import { args } from '../core/env.js';
+import { args, IS_WEB, platform } from '../core/env.js';
 import { scanSceneForNaN, probePixels } from './nanprobe.js';
 
 export class Renderer {
@@ -38,6 +38,9 @@ export class Renderer {
     this.quality = q;
     const dpr = window.devicePixelRatio || 1;
     this.pixelRatio = q === 'low' ? Math.min(dpr, 1) * 0.75 : q === 'medium' ? Math.min(dpr, 1.25) : Math.min(dpr, 2);
+    // phones/tablets (browser build): small CSS viewports (iPhone Pro Max landscape 932x430 @3x) -> low renders 1:1 CSS px,
+    // medium caps at 1.5x, high at 2x (never the full 3x backing store: fill-rate + memory)
+    if (IS_WEB && platform.isMobile) this.pixelRatio = q === 'low' ? 1 : q === 'medium' ? Math.min(dpr, 1.5) : Math.min(dpr, 2);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.shadowMap.enabled = q !== 'low';
     this.rebuildPost();
@@ -46,6 +49,13 @@ export class Renderer {
 
   rebuildPost() {
     try { this.post?.dispose?.(); } catch {}
+    // browser build: the post pipeline renders into half-float targets; a GPU/browser that can't render to float colour
+    // buffers would show a black screen -> draw directly instead (no bloom/grade, but playable)
+    if (IS_WEB && this._floatRT === undefined) {
+      try { const ex = this.renderer.extensions; this._floatRT = !!(ex.has('EXT_color_buffer_float') || ex.has('EXT_color_buffer_half_float')); } catch { this._floatRT = true; }
+      if (!this._floatRT) console.warn('[render] no float render targets: post-processing disabled');
+    }
+    if (IS_WEB && this._floatRT === false) { this.post = null; return; }
     try {
       this.post = createPostPipeline(this.renderer, this.scene, this.camera, { quality: this.quality });
     } catch (e) {
