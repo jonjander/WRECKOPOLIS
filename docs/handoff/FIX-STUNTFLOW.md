@@ -200,6 +200,20 @@ hits (`obstacle hit hay at s=-138 car 26.8 m/s`); before the margin fix it clipp
   while held, release + tap → 1 hop. Never pressed → crash.
 - `--uiTest` fails=0. `catalog.test` all passed. `format.test` 41/41. `ghosts.test` 49/49. `session.test` all passed.
 
+### Second merge (fix/aighost, fix/derby2, fix/drivestunts)
+- Conflicts:
+  - `screens.js`: line endings changed on main, so the whole file conflicted. I took main's file and re-applied my 5 lines.
+  - `modes/index.js`: drive stunts kept, the format/sub stunt line kept.
+  - `StuntMode.js` CPU planner. FIX-AIGHOST's CPU levels are wired into my format-based planner:
+    - `stuntCpuSkill(skill, this.cpuSkill)` scales every CPU stuntman's skill.
+    - `StuntCpuAdapter` (ADAPTIVE) adjusts each CPU shot as it is revealed (`_cpuScore`). It is not used for bowling,
+      whose frames were generated from the seeded shots.
+    - Once every human's series is complete, `_settleCpu()` recomputes all CPU shots with the full data before the
+      tie-break decision, so every peer decides on identical totals.
+    - Player rows expose `scores` as an alias of `shots`, which is what the adapter reads.
+- Final batch on the merged branch: see the report (all 10 stunts, `--stuntKeyTest`, `--uiTest`).
+  `difficulty.test` all passed.
+
 ## How to test
 ```
 node build.mjs
