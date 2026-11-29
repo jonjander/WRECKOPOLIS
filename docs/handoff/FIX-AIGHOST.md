@@ -23,31 +23,38 @@ Owner requests (Swedish, translated):
   has the same session state, so the level is the same everywhere, also after AI ownership migrates.
 
 ### What the levels change (`src/ai/difficulty.js` `PRESETS`)
-| | pace (corner grip use) | braking decel | throttle cap | blunders ×| skill + | learned speed-up | aggression × | derby aim | nitro × |
-|---|---|---|---|---|---|---|---|---|---|
-| EASY | 0.85 | 0.84 | 0.90 | 2.2 | −0.20 | 35 % | 0.60 | 0.50 | 0.45 |
-| NORMAL | 0.93 | 0.92 | 0.96 | 1.5 | −0.08 | 70 % | 0.82 | 0.78 | 0.75 |
-| HARD | 1 | 1 | 1 | 1 | 0 | 100 % | 1 | 1 | 1 |
-| ADAPTIVE | NORMAL + the dynamic terms below |||||||||
+| | pace (corner grip use) | braking decel | throttle cap | top-speed cap | blunders × | skill + | learned speed-up | aggression × | derby aim | nitro × |
+|---|---|---|---|---|---|---|---|---|---|---|
+| EASY | 0.84 | 0.82 | 0.88 | 86 % | 2.2 | −0.20 | none | 0.60 | 0.50 | 0.45 |
+| NORMAL | 0.92 | 0.90 | 0.95 | 94 % | 1.5 | −0.08 | 35 % | 0.82 | 0.78 | 0.75 |
+| HARD | 1 | 1 | 1 | none | 1 | 0 | 100 % | 1 | 1 | 1 |
+| ADAPTIVE | NORMAL + the dynamic terms below ||||||||||
 
 - **HARD is exactly the old bots** (all multipliers neutral, same code path, old mild rubber band).
-- *pace*/*braking*: `cornerFrac`/`brakeFrac` (earlier braking points, slower corners). *throttle cap*: acceleration and
-  top speed. *blunders*: late-braking and wide-line mistakes plus steering wobble. *skill*: shifts the personality's skill
+- *pace*/*braking*: `cornerFrac`/`brakeFrac` (earlier braking points, slower corners). *throttle cap*: acceleration
+  (also the derby charge). *top-speed cap*: target speed ≤ that share of the car's `tune.topSpeed`. *blunders*: late-braking and wide-line mistakes plus steering wobble. *skill*: shifts the personality's skill
   (line width, steering rate, reaction time, mistake rate). *learned speed-up*: the per-corner and global speed the driver
-  may learn on top of the planned line (`segF` cap, `gripScale` cap). *aggression*: rams, nudges, T-bones. *derby aim*:
+  may learn on top of the planned line (`segF` cap, `gripScale` cap).
+  **Lesson from the first measurement round:** a lower `pace` on its own did nothing on Maple Heights (EASY = HARD within
+  noise). The AI learns its corner speeds upward after every clean corner until it runs wide, so it simply learned the
+  handicap away within a lap. The levels now work through levers the learner can't undo: the top-speed and throttle caps,
+  braking decel, and caps on the learned speed-up (EASY learns nothing upward, NORMAL 35 % of HARD's headroom). *aggression*: rams, nudges, T-bones. *derby aim*:
   intercept lead (`tHit`) plus a lateral miss offset re-rolled with every target pick.
 - Only CPU players (`session.players[id].isAI`) get the preset. An AIDriver that drives a human's car (`--autodrive`, a
   dropped player kept warm by the leader, the post-finish autopilot) stays neutral.
 - Derby on EASY/NORMAL: human cars get +0.7/+0.3 on the target score (picked a bit less), and every AI that is already
-  hunting that human adds +0.9/+0.5 (no pile-ups on one player).
+  hunting that human adds +0.9/+0.5 (no pile-ups on one player). ADAPTIVE: no blanket bias (a healthy human is a target like
+  any car), +0.6 per AI already hunting them, plus the adaptive terms.
 
 ### ADAPTIVE
 All inputs are state every peer has: car progress (RaceMode progress map), session players (who is human, connected,
 spectating), car health, derby points, replicated stunt attempts. A new owner after migration just recomputes; the
 smoothing starts at the current target, so the AI doesn't lose its adaptation when it changes hands.
 - **Race** (`raceAdapt`, applied in `AIDriver._updateAdapt` at 2 Hz): a bot more than 30 m ahead of the **best human**
-  eases off, down to −14 % grip use at 280 m ahead (braking decel follows at 60 %, throttle cap −7 %). A bot more than
-  60 m behind the **last human** catches up, up to +7 % at 360 m (+ comeback nitro). Scaled by the personality's `rubber`
+  eases off, down to −14 % at 280 m ahead: grip use −14 %, braking decel −8 %, throttle cap −7 %, top-speed cap ×0.86
+  (NORMAL's 94 % → 81 %), and no upward corner learning while easing off (or the learner drives the easing back out).
+  A bot more than 60 m behind the **last human** catches up, up to +8 % at 360 m (grip use, braking, top-speed cap back to
+  100 %, comeback nitro): about HARD pace. Scaled by the personality's `rubber`
   (Pros ease off least). Rate-limited to 0.03 per second, nothing in the first 12 s after GO, nothing when no human races.
   It replaces the old ±4 %/+3 % human term of the rubber band; the pack terms (leader −4 %, trailing +7 %) stay.
 - **Derby** (`derbyTargetBias`, `derbyAim`): a struggling human (health below 55 %, fully "struggling" at 20 %) is

@@ -2,6 +2,7 @@
 //   electron . --dev=ai [--track=downtown] [--n=12] [--cars=brute,bug,...] [--aiMode=race|derby|runup] [--pers=Pro]
 //               [--aiTrack=twisty] (narrow city-style test circuit: 90-degree corners, hairpin, 8-11 m wide)
 //               [--laps=3] [--follow=<carIndex>] [--shot=scratch/x.png --shotAt=5] [--exitAfter=60] [--aiTrace=<name|spec|#>]
+//               [--cpu=easy|normal|hard|adaptive] (CPU difficulty preset for every car; same roster for A/B lap times)
 // Spawns AI-only cars on a real track (no countdown, GO immediately), respawns on wantsReset like a mode,
 // and logs per-car lap times / stuck / resets / collisions via telemetry (always enabled here).
 // When the event finishes (--laps) it prints the final table and, with --exitAfter, the app quits as usual.
@@ -34,7 +35,7 @@ export async function run(ctx, args) {
     const car = new Car({ ctx, spec, id: 'dev' + i, playerId: 'dev' + i, name: `${spec.id}${i}`, color: CAR_COLORS[i % CAR_COLORS.length], position: sp.position, quaternion: sp.quaternion, isLocal: true });
     try { ctx.fx?.attachCar?.(car); } catch {}
     cars.set(car.id, car);
-    const ai = new AIDriver(car, { track, mode: null, rng: rng.fork(car.id), personality: args.pers ? String(args.pers) : null });
+    const ai = new AIDriver(car, { track, mode: null, rng: rng.fork(car.id), personality: args.pers ? String(args.pers) : null, difficulty: args.cpu ? String(args.cpu) : null });
     if (aiMode === 'derby') ai.behavior = 'derby';
     if (aiMode === 'runup') {
       ai.behavior = 'stunt-runup';
@@ -43,7 +44,7 @@ export async function run(ctx, args) {
     }
     ais.set(car.id, ai);
     list.push(car);
-    console.log(`[aidev] ${car.name} -> ${ai.personality.name} skill=${ai.skill.toFixed(2)} aggr=${ai.aggression.toFixed(2)}`);
+    console.log(`[aidev] ${car.name} -> ${ai.personality.name} skill=${ai.skill.toFixed(2)} aggr=${ai.aggression.toFixed(2)} cpu=${ai.cpuLevel || 'neutral'}`);
   }
   const followIdx = args.follow !== undefined ? parseInt(args.follow, 10) : 0;
   ctx.cameraRig.setTarget(list[Math.min(list.length - 1, followIdx)]);

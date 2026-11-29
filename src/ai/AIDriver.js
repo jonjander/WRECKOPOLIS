@@ -1,7 +1,8 @@
 // Computer-controlled driver (owned by AI). Writes car.controls each fixed step.
 //
 // Contract:
-//   const ai = new AIDriver(car, { track, mode, skill: 0..1, aggression: 0..1, personality?, rng })
+//   const ai = new AIDriver(car, { track, mode, skill: 0..1, aggression: 0..1, personality?, rng, difficulty? })
+//      difficulty: explicit CPU level ('easy'|'normal'|'hard'|'adaptive'); default = mode.cpuSkill for CPU players
 //   ai.fixedUpdate(dt, { cars, raceState })   only called when car.isLocal (owner simulates AI)
 //      raceState (race): { progress: Map<carId, totalProgress>, leaderProgress }  -> rubber banding
 //      (falls back to mode.progress.get(id).total when raceState is absent)
@@ -34,7 +35,7 @@ import { getRacingLine } from './racingLine.js';
 import { resolvePersonality } from './personalities.js';
 import { telemetry } from './telemetry.js';
 import { args as cliArgs } from '../core/env.js';
-import { presetFor, NEUTRAL, raceAdapt, derbyTargetBias, derbyAim } from './difficulty.js';
+import { presetFor, NEUTRAL, raceAdapt, derbyTargetBias, derbyAim, normCpuSkill } from './difficulty.js';
 
 const GRAV = 9.81 * 1.25;
 const PLOW_TEST = (() => { try { const a = cliArgs(); return a.aiPlow !== undefined ? (parseFloat(a.aiPlow) || 2) : null; } catch { return null; } })();
@@ -80,14 +81,14 @@ function sgn(x) { return x < 0 ? -1 : 1; }
 let _instances = 0;
 
 export class AIDriver {
-  constructor(car, { track, mode = null, skill, aggression, personality = null, rng = null } = {}) {
+  constructor(car, { track, mode = null, skill, aggression, personality = null, rng = null, difficulty = null } = {}) {
     telemetry.init();
     this.car = car; this.track = track; this.mode = mode;
     this.rng = rng || makeRng('ai:' + (car?.id ?? _instances));
     this.personality = resolvePersonality(personality, rng, skill, aggression);
     // CPU difficulty (FIX-AIGHOST): CPU players get the session level (mode.cpuSkill); humans' cars driven by an AI stay neutral
     const pl = mode?.ctx?.session?.state?.players?.[car?.playerId];
-    this.cpuLevel = pl && pl.isAI && mode?.cpuSkill ? mode.cpuSkill : null;
+    this.cpuLevel = difficulty ? normCpuSkill(difficulty) : (pl && pl.isAI && mode?.cpuSkill ? mode.cpuSkill : null);
     const D = this.diff = this.cpuLevel ? presetFor(this.cpuLevel) : NEUTRAL;
     this.skill = clamp(this.personality.skill + D.skill, 0.15, 1); this.aggression = clamp(this.personality.aggression * D.aggr, 0, 1);
     this._mist = this.personality.mistakes * D.mistakes;     // blunder rate multiplier

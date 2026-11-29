@@ -102,7 +102,7 @@ export function derbyTargetBias(ai, o, mode) {
   let bias = D.humanBias + hunters * D.gangUp;
   if (D.adaptive) {
     const st = derbyHumanState(o, mode);
-    bias += st.struggle * (1.4 + hunters * 1.2) - st.dominant * 0.9;
+    bias += st.struggle * (2 + hunters * 1.5) - st.dominant * 0.9;
   }
   return bias;
 }
@@ -110,7 +110,7 @@ export function derbyTargetBias(ai, o, mode) {
 /** {struggle 0..1, dominant 0..1} for a human car in a derby (from health + points, both known on every peer). */
 export function derbyHumanState(o, mode) {
   const h = o.health ?? 1;
-  const struggle = clamp((0.55 - h) / 0.35, 0, 1);
+  const struggle = clamp((0.65 - h) / 0.4, 0, 1);
   let dominant = 0;
   try {
     if (typeof mode.pointsOf === 'function' && mode.cars) {
