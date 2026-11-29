@@ -196,8 +196,8 @@ New, mine: `src/platform/web.js`, `src/platform/node-shim.js`, `web/*`, `scripts
 
 | File (owner) | Change | Risk |
 |---|---|---|
-| `src/core/env.js` (LEAD) | `IS_WEB`, `WEB_BUILD`, `platform`, `canFullscreen`, `setFullscreen`, web `getEnv`/`quitApp` | FIX-TOUCH may add similar flags: keep these names (one `platform` object) |
-| `src/ui/screens.js` (UI) | imports; QUIT omitted on web; LAN/IP items omitted on web + card text; FULLSCREEN `hidden`; `DEFAULT_AI` | **FIX-TOUCH edits screens/HUD**: small, local hunks |
+| `src/core/env.js` (LEAD) | `IS_WEB`, `WEB_BUILD`, `platform`, `canFullscreen`, `setFullscreen`, web `getEnv`/`quitApp` | low (fix/touch merged into this branch without conflicts) |
+| `src/ui/screens.js` (UI) | imports; QUIT omitted on web; LAN/IP items omitted on web + card text; FULLSCREEN `hidden`; `DEFAULT_AI` | small, local hunks; merged cleanly with fix/touch |
 | `src/core/settings.js` (LEAD) | localStorage backend, phone default quality | low |
 | `src/main.js`, `src/game/Game.js`, `src/game/debug.js` (LEAD) | web init hooks; `setFullscreen`; quickRace `seed`; `--seed`, `--detDump`, web screenshots | low |
 | `src/net/Net.js`, `src/net/Session.js` (NET) | no UDP on web, status text, join timeout, error text; phone-host AI default | low |
@@ -208,9 +208,33 @@ New, mine: `src/platform/web.js`, `src/platform/node-shim.js`, `web/*`, `scripts
 | `build.mjs`, `scripts/release.ps1`, `.gitignore` | `--web` branch at the top; web build + zip; `dist-web/` | low |
 
 ## Requests to other modules
-- **FIX-TOUCH**: use `platform.isTouch/isMobile/isIOS` from `env.js` (no second detection), the `--sa-*` vars, and test in
-  the browser build with `scripts/web-test/browser.cjs --emulate=iphone` (CDP touch events: `--script` steps `{"tap":[x,y]}`).
-  The UI rem scale (`UI._resize`: min(h/1080, w/1920)) makes text tiny at 932×430; that's yours.
+- **FIX-TOUCH** (merged into main and into this branch): it already uses `#wk-rotate` from the web page and the
+  `wk-rootinset` probe; with `#ui-root` full-bleed again its `.wk-safe` wrapper does the safe-area inset (verified:
+  `#ui-root` 0,0,932×430, `wk-rootinset` off, loading screen fills the viewport, HUD + touch controls render).
 - **AUDIO** (optional): the SFX bank is 24 MB at 48 kHz; rendering it at 24-32 kHz on phones would halve that (fine as is).
 - **LEAD**: decide where to host (Netlify Drop / Cloudflare Pages / GitHub Pages) with the owner; upload `release\web`
   after every release. Consider TURN if cellular play matters.
+
+## Driftsättning och hemskärm (svenska, för ägaren)
+Samma text ligger i varje release som `release\web\LAS_MIG_WEBB.txt` (mall: `web/LAS_MIG_WEBB.txt`).
+
+1. **Bygg** som vanligt: `powershell -ExecutionPolicy Bypass -File scripts\release.ps1`. Webbversionen hamnar i
+   `release\web\` (och som `release\Wreckopolis-web.zip`), samma build-nummer som exe-filen.
+2. **Lägg upp mappen på en webbplats med HTTPS** (krävs för internet-multiplayer och för att spelet ska starta utan nät):
+   - *Netlify Drop* (enklast): öppna https://app.netlify.com/drop, logga in och dra in mappen `release\web`.
+     Adressen blir `https://<namn>.netlify.app`.
+   - *Cloudflare Pages*: dash.cloudflare.com → Workers & Pages → Create → Pages → Upload assets → dra in mappen eller zip-filen.
+   - *GitHub Pages*: lägg filerna i ett repo → Settings → Pages. Adressen blir `https://<användare>.github.io/<repo>/`.
+   Ny version: ladda upp den nya mappen till **samma adress**. Telefonen hämtar den i bakgrunden och startar om sig själv
+   i menyn ("NY VERSION – startar om…"), och går tillbaka in i rummet om den var i ett.
+3. **Lägg till på hemskärmen (iPhone)**: öppna adressen i **Safari** → tryck på **Dela** (fyrkanten med pilen) →
+   **Lägg till på hemskärmen** → **Lägg till**. Starta WRECKOPOLIS från ikonen (helskärm) och håll telefonen liggande.
+   Första starten laddar ner ca 7 MB, sedan startar spelet direkt, även utan nät (musiken strömmas och kräver nät;
+   utan nät spelas spelets egen punkradio).
+4. **Spela med PC-versionen**: en spelare väljer MULTIPLAYER → HOST GAME och läser upp rumskoden (5 tecken); de andra
+   skriver in den under ROOM CODE → JOIN BY CODE. Fungerar åt båda hållen. Mobilen syns aldrig i PC:ns LAN-lista, använd
+   koden. Samma wifi fungerar bäst; över mobilnät (4G/5G) kan anslutningen misslyckas hos vissa operatörer (ingen
+   TURN-server), byt då till wifi. OLD/NEW vid en spelare i lobbyn betyder olika versioner.
+5. **Ljud**: startar vid första trycket på skärmen (iOS kräver det) och hörs även med ljudlös-knappen på; använd volymknapparna.
+6. **Testa på datorn**: `node scripts/serve-web.mjs --dir release/web` → http://localhost:8080 (iPhone behöver en riktig
+   https-adress enligt punkt 2; ett självsignerat certifikat räcker inte för hemskärmsappen).
