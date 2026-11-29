@@ -158,6 +158,20 @@ export function attachWebGame(game) {
     // keep the screen on while an event loads/runs or while in an online session
     setInterval(() => wake(game), 2000);
     autoQuality(game);
+    // iOS may drop the WebGL context after a long stay in the background: a restored context would come back without
+    // our GPU resources (render targets, prewarmed programs) -> reload cleanly (rejoining the room when online)
+    const cv = game.renderer?.canvas;
+    cv?.addEventListener('webglcontextlost', () => console.warn('[web] WebGL context lost'));
+    cv?.addEventListener('webglcontextrestored', () => {
+      console.warn('[web] WebGL context restored: reloading');
+      try {
+        const net = game.net, code = game.session?.isOnline && net?.roomCode && net.roomCode !== '*' ? net.roomCode : null;
+        try { net?.leaveRoom?.(); } catch {}
+        const u = new URL(location.href);
+        if (code) u.searchParams.set('updRejoin', code);
+        location.replace(u.href);
+      } catch { location.reload(); }
+    });
   } catch (e) { console.error('[web] attach failed', e && e.stack || e); }
 }
 
