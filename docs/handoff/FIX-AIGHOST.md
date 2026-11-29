@@ -87,7 +87,10 @@ three didn't; human P3 of 6. Before: CPU bests were independent of the human.
 
 ### Regression
 `node src/net/test/{mesh,session,replicator,carnet}.test.mjs` all pass; `node src/ai/difficulty.test.mjs` 24/24;
-`--uiTest` DONE fails=0 (after the final `git merge main`, including fix/cars, fix/perf3, fix/touch).
+`--uiTest` DONE fails=0, derby + race ghost tests re-run, all after the final `git merge main` (fix/cars, fix/perf3,
+fix/touch, fix/drivestunts, fix/derby2). Merge notes: `screens.js` conflicted on line endings only (took main, re-applied the
+CPU SKILL rows); `AIDriver._derby` conflicted with FIX-DERBY2's derby nav (kept both: `nav` + ghost cruise, aim miss + drop-arena
+shove aim, their speed/edge guards + my nitro factor).
 
 ## 1. CPU difficulty
 
