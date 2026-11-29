@@ -4,6 +4,10 @@
 // FIX-DERBY: sets ctx.derby (derby physics in src/vehicle/tuning.js DERBY: walls hurt, faster car wins car-car hits,
 // eager low-speed turning). Test flags: --derbyTime=<s>, --stats / --derbyLog (damage report "[derby] ..."),
 // --derbyTest=wall|ram|hits|ramps (scripted measurements, see DerbyTest), --derbyOld (old physics, A/B).
+// FIX-DERBY2: arenas (tracks.js type 'arena'): scrapbowl, parkinglot, figure8, skydeck. Arena hooks read here:
+//   track.arenaTick(elapsed, timeLimit, mode, dt)  per fixed step (Sky Deck: crumbling sectors on the derby clock)
+//   track.fallKO / track.fallY                     falling below fallY = OUT ('fell'; the last car that hit you gets the takedown)
+//   track.isSafeSpawn(pos) / track.extraSpawns     respawn only where the floor still exists
 import * as THREE from 'three';
 import { Mode, quip } from './Mode.js';
 import { buildTrack } from '../world/Track.js';
@@ -14,7 +18,7 @@ import { makeRng } from '../core/rng.js';
 import { AIDriver } from '../ai/AIDriver.js';
 import { args } from '../core/env.js';
 
-const DERBY_DAMAGE_SCALE = 1.0, DERBY_DAMAGE_END = 1.6, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.5;
+const DERBY_DAMAGE_SCALE = 1.0, DERBY_DAMAGE_END = 1.6, DERBY_BLAST_SCALE = 0.6, DERBY_EJECT_DV_SCALE = 1.75; // (FIX-DERBY2: eject 1.5 -> 1.75: derby cars are faster now)
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
 
 /** --stats / --derbyLog: damage bookkeeping for tuning (wall hits, car-car hits attacker vs victim, knock-outs, final health). */
@@ -76,6 +80,7 @@ class DerbyLog {
     this._p(vic.car).hitsAsVictim++;
     if (atk) this._p(atk.car).hitsAsAttacker++;
     this._p(vic.src).dealt += vic.amount;
+    if (this.mode.track?.def?.arena === 'figure8' && Math.hypot(vic.car.position.x, vic.car.position.z) < 16) this.crossover = (this.crossover || 0) + 1; // (Figure 8: hits in the crossover)
     this.carHits.push({ t: vic.t, vic: vic.car.name, vd: vic.amount, vz: vic.zone, vdv: vic.dv, vv: vic.v, atkN: vic.src.name, ad: atk ? atk.amount : 0, az: atk ? atk.zone : '-', av: atk ? atk.v : 0 });
     if (vic.amount > 0.03) console.log(`[derby] hit t=${vic.t.toFixed(1)} ${vic.src.name}(${atk ? atk.zone : '-'} ${(atk ? atk.v : 0).toFixed(0)}km/h k=${(atk ? atk.k : 0).toFixed(2)} x${(atk ? atk.mul : 0).toFixed(2)} -${((atk ? atk.amount : 0) * 100).toFixed(1)}%) -> ${vic.car.name}(${vic.zone} ${vic.v.toFixed(0)}km/h k=${vic.k.toFixed(2)} x${vic.mul.toFixed(2)} dv=${vic.dv.toFixed(1)} -${(vic.amount * 100).toFixed(1)}%)`);
   }
@@ -94,7 +99,7 @@ class DerbyLog {
     console.log(`[derby] dmg taken by kind: ${Object.entries(tot).map(([k, v]) => `${k}=${(v * 100).toFixed(0)}%`).join(' ')}  props: ${Object.entries(this.propKinds).map(([k, v]) => `${k}=${(v * 100).toFixed(0)}%`).join(' ')}`);
     const big = this.carHits.filter((h) => h.vd > 0.03);
     const avg = (arr, f) => (arr.length ? arr.reduce((s, x) => s + f(x), 0) / arr.length : 0);
-    console.log(`[derby] car hits: ${this.carHits.length} total, ${big.length} with victim >3%: victim avg ${(avg(big, (h) => h.vd) * 100).toFixed(1)}% max ${(Math.max(0, ...big.map((h) => h.vd)) * 100).toFixed(1)}%, attacker avg ${(avg(big, (h) => h.ad) * 100).toFixed(1)}%; victim zones ${['front', 'rear', 'left', 'right'].map((z) => z[0] + '=' + big.filter((h) => h.vz === z).length).join(' ')}`);
+    console.log(`[derby] car hits: ${this.carHits.length} total${this.crossover !== undefined ? ` (${this.crossover} in the crossover)` : ''}, ${big.length} with victim >3%: victim avg ${(avg(big, (h) => h.vd) * 100).toFixed(1)}% max ${(Math.max(0, ...big.map((h) => h.vd)) * 100).toFixed(1)}%, attacker avg ${(avg(big, (h) => h.ad) * 100).toFixed(1)}%; victim zones ${['front', 'rear', 'left', 'right'].map((z) => z[0] + '=' + big.filter((h) => h.vz === z).length).join(' ')}`);
     const wl = this.walls.filter((w) => w.dv >= 6);
     const hard = wl.filter((w) => w.dv >= 12);
     console.log(`[derby] wall/static hits dv>=6: ${wl.length}, dmg avg ${(avg(wl, (w) => w.dmg) * 100).toFixed(1)}%; dv>=12: ${hard.length}, dmg avg ${(avg(hard, (w) => w.dmg) * 100).toFixed(1)}% max ${(Math.max(0, ...hard.map((w) => w.dmg)) * 100).toFixed(1)}%; samples ${hard.slice(0, 8).map((w) => `${w.v.toFixed(0)}km/h dv${w.dv.toFixed(0)} u${w.u.toFixed(2)} ${(w.dmg * 100).toFixed(1)}%`).join(' | ')}`);
@@ -351,7 +356,9 @@ export class DerbyMode extends Mode {
 
   /** Respawn (flip/out of bounds) at the free spawn point farthest from other cars. Damage is kept. */
   getRespawnTransform(car) {
-    const sps = this.track.spawnPoints;
+    const tr = this.track;
+    let sps = tr.spawnPoints;
+    if (tr.isSafeSpawn) { const ok = sps.filter((sp) => tr.isSafeSpawn(sp.position)); sps = ok.length ? ok : (tr.extraSpawns || sps); }
     let best = sps[0], bestD = -1;
     for (const sp of sps) {
       let minD = Infinity;
@@ -375,7 +382,7 @@ export class DerbyMode extends Mode {
     console.log(`[mode] derby: ${car.name} out (${why}), ${left} left, t=${this.elapsed.toFixed(1)}`);
     this.dlog?.ko(car, why);
     if (car === this.localCar) {
-      this.flash(why === 'ejected' ? 'EJECTED!' : 'WRECKED!', `You're out! ${left} still smashing. ${quip(why === 'ejected' ? 'ejected' : 'wrecked')}`, 'warn', 2600);
+      this.flash(why === 'ejected' ? 'EJECTED!' : why === 'fell' ? 'OVERBOARD!' : 'WRECKED!', `You're out! ${left} still smashing. ${quip(why === 'ejected' ? 'ejected' : 'wrecked')}`, 'warn', 2600);
       this.setMessage('OUT! Spectating...', 9999);
       try { this.ctx.audio.play('crowd_groan', { volume: 0.7 }); } catch {}
       setTimeout(() => { if (!this._disposed) this._spectate(); }, 2500);
@@ -383,6 +390,29 @@ export class DerbyMode extends Mode {
       this.flash(`${left} CARS LEFT`, `${car.name} is scrap`, 'small', 1500);
     }
     this._lastAliveAnnounce = left;
+  }
+
+  /** Sky Deck: off the edge = out. The car is wrecked too (scoring credits the takedown to the last car that hit it). */
+  _checkAutoRespawn(car, cs, dt) {
+    const tr = this.track;
+    if (tr && tr.fallKO && !cs.out && this.endAt === null && car.position.y < tr.fallY) {
+      cs.fell = true;
+      const by = car.lastAttacker && car.lastAttacker !== car ? car.lastAttacker : null;
+      this._fellLog = this._fellLog || { pushed: 0, self: 0 };
+      if (by) this._fellLog.pushed++; else this._fellLog.self++;
+      const le = this.ais.get(car.id)?._lastEdge;
+      console.log(`[mode] derby: ${car.name} fell off the edge ${by ? '(pushed by ' + by.name + ')' : '(on its own)'} at t=${this.elapsed.toFixed(1)}${le && (args().stats || args().derbyLog) ? ` [ai edge: here=${le.dHere.toFixed(1)} solid=${le.dSolid.toFixed(1)} th=${le.th.toFixed(1)} br=${le.br.toFixed(1)} stop=${le.dStop.toFixed(1)} v=${le.sp.toFixed(1)} out=${le.out.toFixed(2)} shove=${le.shove} danger=${le.danger} st=${le.state} ${(this.ais.get(car.id).time - le.t).toFixed(2)}s ago]` : ''}`);
+      this._knockOut(car, 'fell');
+      // (exactly the health left: the pusher is credited with that much damage, plus the takedown)
+      if (!car.wrecked) { try { car.applyDamage(car.health / (car.damageTakenScale || 1) + 0.001, { source: car.lastAttacker || null }); } catch (e) { console.error('[mode] derby fall', e); } }
+      return;
+    }
+    super._checkAutoRespawn(car, cs, dt);
+  }
+
+  fixedUpdate(dt) {
+    super.fixedUpdate(dt);
+    if (this.track?.arenaTick) this._safe(() => this.track.arenaTick(this.elapsed, this.timeLimit, this, dt));
   }
 
   onCarWrecked(car) { this._cs(car).wrecks++; if (this.started) this._knockOut(car, 'wrecked'); else this._cs(car).wreckRespawnAt = this.time + 0.5; }
@@ -411,6 +441,14 @@ export class DerbyMode extends Mode {
     if (!this.started || this.elapsed < 3) this.ctx.damageScale = 0;
     else this.ctx.damageScale = DERBY_DAMAGE_SCALE + (DERBY_DAMAGE_END - DERBY_DAMAGE_SCALE) * Math.min(1, this.elapsed / Math.max(30, this.timeLimit));
     super.postPhysics(dt);
+    // knocked off the Sky Deck and far below: stop simulating it, hide it, keep the cameras off it
+    if (this.track?.fallKO) for (const car of this.cars.values()) {
+      if (car.spectator || car.position.y > this.track.fallY - 60) continue;
+      const cs = this.carState.get(car.id); if (!cs || !cs.out) continue;
+      car.spectator = true;
+      try { if (car.isLocal) car.body?.setEnabled?.(false); } catch {}
+      if (car.object) car.object.visible = false;
+    }
     if (!this.started || this.endAt !== null) return;
     for (const car of this.cars.values()) if (this.alive(car)) this.stats.get(car.id).survival += dt;
     const left = this.aliveCount();
@@ -425,7 +463,7 @@ export class DerbyMode extends Mode {
         if (winner === this.localCar) try { this.ctx.audio.play('crowd_cheer'); } catch {}
       } else this.flash('TIME!', winner ? `${winner.name} takes it on points` : '', 'big', 3000);
       if (this.localCar && !this._cs(this.localCar).out) this.localFinished = true;
-      console.log(`[mode] derby: ending (alive=${left}, t=${this.elapsed.toFixed(1)})`);
+      console.log(`[mode] derby: ending (alive=${left}, t=${this.elapsed.toFixed(1)})${this._fellLog ? ` falls: pushed=${this._fellLog.pushed} own=${this._fellLog.self}` : ''}`);
       if (this.dlog) { this.dlog.report('end'); this._dlogDone = true; }
     }
   }

@@ -22,6 +22,9 @@ export function createMode(def, ctx) {
 export const EVENT_TYPES = [
   { kind: 'race', name: 'Race', desc: 'Laps around town. Trade paint, take shortcuts, first across the line wins.' },
   { kind: 'derby', trackId: 'scrapbowl', name: 'Demolition Derby', desc: 'Three minutes in the Scrapbowl. Last car rolling wins, otherwise most carnage.' },
+  { kind: 'derby', trackId: 'parkinglot', name: 'Parking Lot Derby', desc: 'Mega Mall Lot: carts, curbs, parked junk and a loading dock to launch off. Last car rolling wins.' },
+  { kind: 'derby', trackId: 'figure8', name: 'Figure 8 Derby', desc: 'Crossover Speedway: lap the eight and T-bone them at the crossover. Last car rolling wins.' },
+  { kind: 'derby', trackId: 'skydeck', name: 'Sky Deck Derby', desc: 'A platform in the clouds that crumbles away. Fall off and you are out. Push them over!' },
   ...STUNTS.map((s) => ({ kind: 'stunt', stuntId: s.id, name: s.name, desc: s.desc, unit: s.unit })),
 ];
 

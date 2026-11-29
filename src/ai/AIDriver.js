@@ -24,6 +24,10 @@
 //     (static + heavy props; light props are driven through).
 //   * Recovery: reverse-out when stuck, wantsReset when flipped / no progress / far off track / long wrong-way.
 //   * Derby: target scoring (distance, health, grudges), predictive ramming, facing incoming attackers, nitro hits.
+//     FIX-DERBY2: arenas may expose track.derbyNav {edgeDist(x,z), clampAim(x,z,out,margin?), reachable(x0,z0,x1,z1),
+//     center, drop, follow}: aim points are kept inside, the Figure 8 is driven around (follow: corner speeds from the line,
+//     only targets reachable in a straight line inside the corridor), the Sky Deck's drop-offs are avoided by an edge guard
+//     (drop) while cars near the edge become favourite targets and get pushed outward.
 import { bus, Subscriptions } from '../core/events.js';
 import { G, groups } from '../physics/physics.js';
 import { makeRng } from '../core/rng.js';
@@ -42,6 +46,7 @@ const _p = { i: 0, f: 0, lat: 0, dist2: 0, dy: 0, s: 0 };
 const _p2 = { i: 0, f: 0, lat: 0, dist2: 0, dy: 0, s: 0 };
 const _adv = { i: 0, f: 0 };
 const _ro = { x: 0, y: 0, z: 0 }, _rd = { x: 0, y: 0, z: 0 };
+const _aim = { x: 0, z: 0 };
 
 // ---- per-step track-space state of every car (shared by all AIs; computed once per car per physics step) ----
 const STATE = new WeakMap(); // Car -> entry
@@ -210,6 +215,7 @@ export class AIDriver {
     else { c.throttle = 0.4; c.brake = 0; c.steer = 0; }
 
     if (beh !== 'stunt-runup') this._recovery(dt, me, !this._sc);
+    if (beh === 'derby' && this.track?.derbyNav?.drop) this._edgeGuard(dt, me);
     if (car.airborne) this._airborne(dt);
 
     // steering rate limit (applied last so recovery/airborne also stay smooth)
@@ -1018,6 +1024,7 @@ export class AIDriver {
     const v = car.speed;
     // (re)select target
     this._targetT -= dt;
+    const nav = this.track?.derbyNav || null;
     if (this._targetT <= 0 || !this._target || this._isOut(this._target)) {
       this._targetT = 0.6 + this.rng.next() * 0.6;
       let best = null, bestScore = Infinity;
@@ -1028,6 +1035,14 @@ export class AIDriver {
         const dist = Math.hypot(dx, dz);
         const ang = Math.acos(clamp((dx * me.hx + dz * me.hz) / (dist || 1), -1, 1));
         let score = dist / 25 + ang * 0.6 + (o.health ?? 1) * 1.5 * P.bullyWeak;
+        if (nav) {
+          if (nav.drop && nav.edgeDist(e.x, e.z) < -0.5) continue;              // already going over the edge
+          if (nav.follow) {                                                       // figure 8: only what we can reach
+            if (dist > 14 && !nav.reachable(me.x, me.z, e.x, e.z)) continue;
+            if (rl && rl.deltaS(me.s, e.s) < -12 && dist > 16) continue;          // behind us: it comes round again
+          }
+          if (nav.drop) score -= 1.4 * this.aggression * clamp((16 - nav.edgeDist(e.x, e.z)) / 16, 0, 1); // push it off
+        }
         if (o === this._target) score -= 0.6; // stickiness
         if (o === this._lastAttacker && this._grudgeUntil > time) score -= 2.5 * P.grudge;
         if (score < bestScore) { bestScore = score; best = o; }
@@ -1064,16 +1079,24 @@ export class AIDriver {
       const closing = Math.max(8, Math.max(0, v) + 4);
       const tHit = clamp(dist / closing, 0, 1.5) * (0.5 + 0.5 * this.skill);
       ax = e.x + e.vx * tHit; az = e.z + e.vz * tHit;
+      if (nav?.drop && dist < 30) { // aim through it, away from the middle of the deck: the hit shoves it toward the edge
+        const ox = e.x - nav.center.x, oz = e.z - nav.center.z, ol = Math.hypot(ox, oz) || 1;
+        ax += ox / ol * 2; az += oz / ol * 2;
+      }
       const ang = Math.atan2((ax - me.x) * -me.hz + (az - me.z) * me.hx, (ax - me.x) * me.hx + (az - me.z) * me.hz);
       wantNitro = Math.abs(ang) < 0.18 && dist < 35 && dist > 6 && v > 8;
     }
+    let cruise = false;
+    if (ax !== undefined && nav?.follow && !nav.reachable(me.x, me.z, ax, az)) ax = undefined; // around a bend: follow the 8
     if (ax === undefined) {
       // nobody to hit: cruise the arena loop
-      if (rl) { rl.advance(me.i, me.f, 15, _adv); ax = rl.lx[_adv.i]; az = rl.lz[_adv.i]; }
+      cruise = true;
+      if (rl) { rl.advance(me.i, me.f, nav?.follow ? clamp(8 + Math.max(0, v) * 0.6, 10, 30) : 15, _adv); ax = rl.lx[_adv.i]; az = rl.lz[_adv.i]; }
       else { ax = me.x + me.hx * 10; az = me.z + me.hz * 10; }
     }
     // keep inside the arena: pull the aim back towards the centre near the bounds
-    if (rl) {
+    if (nav) { nav.clampAim(ax, az, _aim, nav.drop && !cruise ? 2 : undefined); ax = _aim.x; az = _aim.z; }
+    else if (rl) {
       const cxA = rl.centerX, czA = rl.centerZ, R = rl.meanRadius + rl.halfW[0];
       const dc = Math.hypot(me.x - cxA, me.z - czA);
       if (dc > R * 0.95) { const w = clamp((dc - R * 0.95) / (R * 0.2), 0, 1); ax = ax * (1 - w) + cxA * w; az = az * (1 - w) + czA * w; }
@@ -1097,7 +1120,51 @@ export class AIDriver {
     const hairpin = Math.abs(ang) > 1.2;
     c.throttle = hairpin ? 0.7 : 1; c.brake = 0;
     c.handbrake = hairpin && v > 10 && this.aggression > 0.4;
+    if (cruise && nav?.follow && rl) { const vt = this._plan(me, Math.max(0, v), false); this._vt = vt; this._speedControl(vt, v, dt); c.handbrake = false; } // corner speeds round the 8
     c.nitro = wantNitro && (car.nitro ?? 0) > 0.15 && this.rng.next() < 0.5 + 0.5 * P.nitroHappy;
+  }
+
+  /**
+   * Drop-off arenas (Sky Deck): where would we stop if we braked now? If that point (or where we are) is near the edge,
+   * brake (or drive against a backward roll) and steer for the middle. Still lets a car finish a shove when its own wheels
+   * are well clear of the edge.
+   */
+  _edgeGuard(dt, me) {
+    const nav = this.track.derbyNav, car = this.car, c = car.controls;
+    const sp = me.speed, fwdMove = car.speed >= 0, hx = me.hx, hz = me.hz;
+    const dx = sp > 0.6 ? me.vx / sp : hx * (fwdMove ? 1 : -1), dz = sp > 0.6 ? me.vz / sp : hz * (fwdMove ? 1 : -1);
+    let stop = sp * 0.3 + sp * sp / (2 * 8) + this.halfL + 1.5;
+    // ramming a car that stands between us and the edge: the hit takes about half our speed, so we stop sooner
+    if (this._target && this._targetDist < 16 && Math.abs(this._angToTarget) < 0.45) stop = Math.min(stop, this._targetDist + (sp * sp * 0.25) / 16 + 1.5);
+    const sx = me.x + dx * stop, sz = me.z + dz * stop;
+    const dHere = nav.edgeDist(me.x, me.z), dSolid = nav.edgeDist(me.x, me.z, true); // (warning sectors count as gone / as solid)
+    const dStop = nav.edgeDist(sx, sz), dStopSolid = nav.edgeDist(sx, sz, true);
+    const cx = nav.center.x - me.x, cz = nav.center.z - me.z, cl = Math.hypot(cx, cz) || 1;
+    const outward = -(dx * cx + dz * cz) / cl;          // > 0: moving away from the middle
+    const facingIn = (hx * cx + hz * cz) / cl;           // > 0: nose toward the middle
+    const margin = this.halfL + 1.2;
+    const shoving = this._targetDist < this.halfL * 2 + 2 && dSolid > margin + 1 + sp * sp / 40;
+    const onWarn = dHere < 0.5 && dSolid > 0.5;          // standing on a sector that is about to fall
+    const danger = onWarn || dHere < margin || (dStop < 3 && outward > -0.2 && !shoving);
+    if (dHere > 0.3 && me.y > -0.4) { // (diagnostics for --stats: the last state while still on the deck)
+      const le = this._lastEdge || (this._lastEdge = {}); le.dHere = dHere; le.dSolid = dSolid; le.dStop = dStop; le.sp = sp; le.out = outward; le.shove = shoving; le.danger = danger; le.state = this.state; le.t = this.time; le.th = c.throttle; le.br = c.brake;
+    }
+    this._edgeT = danger ? 0.5 : Math.max(0, (this._edgeT || 0) - dt);
+    if (this._edgeT <= 0) return;
+    const ang = Math.atan2(cx * -hz + cz * hx, cx * hx + cz * hz); // nose -> middle (+ = to the right)
+    const steerIn = clamp(ang * 2, -1, 1);
+    if (onWarn && dStopSolid > 2) {
+      // get off the falling sector fast: drive for the middle (or reverse toward it when facing away)
+      if (Math.abs(ang) < 2.2) { c.throttle = 1; c.brake = 0; c.steer = steerIn; } else { c.throttle = 0; c.brake = 1; c.steer = -steerIn; }
+    } else if (sp > 1.2 && outward > -0.3) {
+      // heading for the edge: stop (rolling forward -> brake, rolling backward -> throttle)
+      if (car.speed > 0.4) { c.throttle = 0; c.brake = 1; } else if (car.speed < -0.4) { c.brake = 0; c.throttle = 1; }
+      c.steer = car.speed < -0.5 ? -steerIn : steerIn;
+    } else if (facingIn > 0.1) { c.brake = 0; c.throttle = 0.8; c.steer = steerIn; }   // nose to the middle: drive back in
+    else { c.throttle = 0; c.brake = 1; c.steer = -steerIn; }                          // nose to the edge: reverse away, swinging round
+    c.handbrake = false; c.nitro = false;
+    if (this.state === 'reverse') { this.state = 'drive'; this._graceT = 1; } // the guard owns the pedals near the edge
+    this._derbyRev = 0; this._derbyBack = 0;
   }
 
   // ------------------------------------------------------------------ stunt run-up
