@@ -796,7 +796,7 @@ function forestRoadside(ctx) {
     const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 3);
     const fp = footprint(f.x, f.z, f.yaw, 14, 2);
     if (!track.occupancy.free(fp) || (track.waterMask && track.waterMask(f.x, f.z))) continue;
-    track.occupancy.mark(fp);
+    track.occupancy.mark(footprint(f.x, f.z, f.yaw, 18, 9)); // keep tree crowns off the board
     addBillboard(track, V(f.x, track.groundHeightAt(f.x, f.z), f.z), f.yaw, (bb++ * 3) % 8, 12, 4.5);
   }
 }
@@ -941,7 +941,7 @@ function buildForest(ctx) {
     if (r1 < want) {
       const kind = pickTree(r2);
       const collide = dRoad < 14;
-      if (!collide && (low ? keep < 0.45 : med ? keep < 0.15 : false)) continue;
+      if (!collide && (low ? keep < 0.45 : med ? keep < 0.25 : false)) continue;
       const big = 0.85 + r3 * 0.5 + Math.min(0.35, dRoad / 400);
       const yaw = r4 * Math.PI * 2;
       let tpl, tint, sy = big * (0.9 + r3 * 0.25);

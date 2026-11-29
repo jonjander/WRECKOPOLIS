@@ -49,7 +49,7 @@ export async function run(ctx, args) {
   }
   if (args.reload) {
     // leak test: build + render + dispose every track N times, log GPU memory + physics bodies
-    const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk'];
+    const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk', 'pinecrest', 'amberwood'];
     const glr = ctx.renderer.renderer || ctx.renderer;
     for (let k = 0; k < parseInt(args.reload, 10) * ids.length; k++) {
       const tr = await buildTrack(getTrackDef(ids[k % ids.length]), ctx);
