@@ -24,7 +24,22 @@ export function seededRand(seed) { let s = (typeof seed === 'number' ? seed : ha
 function lum(hex) { const c = new THREE.Color(hex); return 0.299 * c.r + 0.587 * c.g + 0.114 * c.b; }
 function shade(hex, k) { const c = new THREE.Color(hex); c.multiplyScalar(k); return '#' + c.getHexString(); }
 
-export const ATLAS = { W: 512, H: 512, L: [0, 140], R: [140, 280], T: [280, 440], C: [440, 512] };
+// Livery atlas: side L/R, top T, caps C (front 0-256 / rear 256-512) + a detail strip D (y 512-640) with flat texels
+// (white, paint, dark) and small pictures shared by the merged car mesh: grille, plate, louver, gauges, seat fabric,
+// model badge, vent mesh. One texture per car = the whole opaque car is ONE material / ONE draw call.
+export const ATLAS = { W: 512, H: 640, L: [0, 140], R: [140, 280], T: [280, 440], C: [440, 512], D: [512, 640] };
+const DR = {
+  white: [2, 514, 30, 542], paint: [2, 546, 30, 574], dark: [2, 578, 30, 606],
+  grille: [34, 514, 162, 578], plate: [166, 514, 294, 578], louver: [298, 514, 362, 578], gauges: [366, 514, 462, 562],
+  seat: [466, 514, 510, 558], badge: [34, 582, 162, 614], vent: [166, 582, 230, 614],
+};
+/** uv of the detail strip: flat texels -> [u, v]; pictures -> [u0, v0(bottom), u1, v1(top)] (1 px inset). */
+export const DETAIL_UV = {};
+for (const k in DR) {
+  const [x0, y0, x1, y1] = DR[k];
+  if (k === 'white' || k === 'paint' || k === 'dark') DETAIL_UV[k] = [(x0 + x1) / 2 / ATLAS.W, 1 - (y0 + y1) / 2 / ATLAS.H];
+  else DETAIL_UV[k] = [(x0 + 1) / ATLAS.W, 1 - (y1 - 1) / ATLAS.H, (x1 - 1) / ATLAS.W, 1 - (y0 + 1) / ATLAS.H];
+}
 
 // ---------------------------------------------------------------- sponsors (original, humorous 90s brands)
 const SPONSORS = [
@@ -272,45 +287,82 @@ function paintLivery(L, { color, livery, number, accent, sponsorSeed }) {
     const zRear = (L.doors[1] + (L.axles[1] + L.archR)) / 2;
     const rw = Math.max(0.28, Math.min(0.6, L.doors[1] - (L.axles[1] + L.archR) - 0.04));
     sideBoth(zRear, L.belt - 0.1, () => sponsorBadge(g, SPONSORS[picks[1]], rw, rw * 0.26));
-    // windshield-banner style sticker on the hood front edge
-    g.save(); top(L.zF - 0.16, 0); g.restore();
   }
   g.setTransform(1, 0, 0, 1, 0, 0);
+  paintDetailStrip(g, L, lum(color) > 0.68 ? shade(color, 0.84) : color, sponsorSeed);
   const t = tex(c);
   return t;
 }
 
-// ---------------------------------------------------------------- small shared textures
-export function grilleTexture(kind, chrome) {
-  return cached('grille|' + kind + chrome, () => {
-    const c = canvas(128, 64), g = c.getContext('2d');
-    g.fillStyle = '#0c0c0c'; g.fillRect(0, 0, 128, 64);
-    const metal = chrome ? '#e8e8f0' : '#3a3a3e';
-    g.fillStyle = metal; g.strokeStyle = metal;
-    if (kind === 'bars') { for (let y = 6; y < 60; y += 9) { g.fillRect(4, y, 120, 4); } g.fillRect(62, 4, 4, 56); }
-    else if (kind === 'egg') { g.lineWidth = 2; for (let x = 4; x < 128; x += 10) { g.beginPath(); g.moveTo(x, 4); g.lineTo(x, 60); g.stroke(); } for (let y = 6; y < 62; y += 14) { g.beginPath(); g.moveTo(2, y); g.lineTo(126, y); g.stroke(); } }
-    else if (kind === 'cross') { g.fillRect(4, 28, 120, 8); g.fillRect(58, 4, 12, 56); g.lineWidth = 2; for (let y = 8; y < 60; y += 6) { g.beginPath(); g.moveTo(4, y); g.lineTo(124, y); g.stroke(); } }
-    else if (kind === 'slats') { for (let y = 5; y < 60; y += 7) g.fillRect(3, y, 122, 3); }
-    else { for (let y = 10; y < 56; y += 14) g.fillRect(8, y, 112, 5); }
-    g.lineWidth = 5; g.strokeStyle = chrome ? '#f4f4ff' : '#202022'; g.strokeRect(2, 2, 124, 60);
-    return tex(c);
+/** Detail strip (y 512..640): flat texels + per-car pictures (grille of this model, joke plate, gauges, badge...). */
+function paintDetailStrip(g, L, paint, sponsorSeed) {
+  const at = (k, fn) => { const [x0, y0, x1, y1] = DR[k]; g.save(); g.translate(x0, y0); fn(x1 - x0, y1 - y0); g.restore(); };
+  g.fillStyle = '#2a2a2c'; g.fillRect(0, ATLAS.D[0], ATLAS.W, ATLAS.D[1] - ATLAS.D[0]);
+  at('white', (w, h) => { g.fillStyle = '#ffffff'; g.fillRect(-2, -2, w + 4, h + 4); });
+  at('paint', (w, h) => { g.fillStyle = paint; g.fillRect(-2, -2, w + 4, h + 4); });
+  at('dark', (w, h) => { g.fillStyle = '#0b0b0c'; g.fillRect(-2, -2, w + 4, h + 4); });
+  const G = L.grille || { kind: 'bars', chrome: true };
+  at('grille', (w, h) => { g.scale(w / 128, h / 64); paintGrille(g, G.kind, G.chrome); });
+  at('plate', (w, h) => { g.scale(w / 128, h / 64); paintPlate(g, PLATES[Math.abs(sponsorSeed | 0) % PLATES.length]); });
+  at('louver', (w, h) => { g.scale(w / 64, h / 64); paintLouver(g); });
+  at('vent', (w, h) => { g.fillStyle = '#060606'; g.fillRect(0, 0, w, h); g.strokeStyle = '#2c2c30'; g.lineWidth = 1; for (let x = -h; x < w; x += 5) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x + h, h); g.stroke(); g.beginPath(); g.moveTo(x + h, 0); g.lineTo(x, h); g.stroke(); } });
+  at('gauges', (w, h) => {
+    g.fillStyle = '#0c0c0e'; g.fillRect(0, 0, w, h);
+    const dial = (cx, cy, r, ang) => {
+      g.fillStyle = '#16161a'; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill();
+      g.strokeStyle = '#e8e8e0'; g.lineWidth = 1;
+      for (let i = 0; i <= 10; i++) { const a = Math.PI * 0.75 + (i / 10) * Math.PI * 1.5; g.beginPath(); g.moveTo(cx + Math.cos(a) * r * 0.78, cy + Math.sin(a) * r * 0.78); g.lineTo(cx + Math.cos(a) * r * 0.95, cy + Math.sin(a) * r * 0.95); g.stroke(); }
+      g.strokeStyle = '#ff4020'; g.lineWidth = 2; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(ang) * r * 0.8, cy + Math.sin(ang) * r * 0.8); g.stroke();
+      g.strokeStyle = '#8a8a90'; g.lineWidth = 1.5; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke();
+    };
+    dial(w * 0.27, h * 0.52, h * 0.42, 2.9); dial(w * 0.73, h * 0.52, h * 0.42, 4.6);
+    g.fillStyle = '#ffb21a'; g.fillRect(w * 0.47, h * 0.25, 5, 4); g.fillStyle = '#20e060'; g.fillRect(w * 0.47, h * 0.62, 5, 4);
+  });
+  at('seat', (w, h) => {
+    g.fillStyle = '#d4d0c8'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#a8a49c'; for (let x = 3; x < w; x += 7) g.fillRect(x, 0, 2, h);
+    g.fillStyle = 'rgba(255,255,255,0.25)'; for (let y = 0; y < h; y += 4) g.fillRect(0, y, w, 1);
+  });
+  at('badge', (w, h) => {
+    g.fillStyle = paint; g.fillRect(-2, -2, w + 4, h + 4);
+    const text = String(L.badge || L.id || '').toUpperCase();
+    g.font = `italic 900 ${h * 0.7}px Impact, "Arial Black", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const tw = g.measureText(text).width; g.save(); g.translate(w / 2, h / 2 + 1); if (tw > w - 8) g.scale((w - 8) / tw, 1);
+    g.lineWidth = 3; g.strokeStyle = '#141414'; g.strokeText(text, 0, 0);
+    const gr = g.createLinearGradient(0, -h / 2, 0, h / 2); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.5, '#b8bcc4'); gr.addColorStop(1, '#f0f0f4');
+    g.fillStyle = gr; g.fillText(text, 0, 0); g.restore();
   });
 }
 
+// ---------------------------------------------------------------- small shared textures
+function paintGrille(g, kind, chrome) {
+  g.fillStyle = '#0c0c0c'; g.fillRect(0, 0, 128, 64);
+  const metal = chrome ? '#e8e8f0' : '#3a3a3e';
+  g.fillStyle = metal; g.strokeStyle = metal;
+  if (kind === 'bars') { for (let y = 6; y < 60; y += 9) { g.fillRect(4, y, 120, 4); } g.fillRect(62, 4, 4, 56); }
+  else if (kind === 'egg') { g.lineWidth = 2; for (let x = 4; x < 128; x += 10) { g.beginPath(); g.moveTo(x, 4); g.lineTo(x, 60); g.stroke(); } for (let y = 6; y < 62; y += 14) { g.beginPath(); g.moveTo(2, y); g.lineTo(126, y); g.stroke(); } }
+  else if (kind === 'cross') { g.fillRect(4, 28, 120, 8); g.fillRect(58, 4, 12, 56); g.lineWidth = 2; for (let y = 8; y < 60; y += 6) { g.beginPath(); g.moveTo(4, y); g.lineTo(124, y); g.stroke(); } }
+  else if (kind === 'slats') { for (let y = 5; y < 60; y += 7) g.fillRect(3, y, 122, 3); }
+  else { for (let y = 10; y < 56; y += 14) g.fillRect(8, y, 112, 5); }
+  g.lineWidth = 5; g.strokeStyle = chrome ? '#f4f4ff' : '#202022'; g.strokeRect(2, 2, 124, 60);
+}
+export function grilleTexture(kind, chrome) {
+  return cached('grille|' + kind + chrome, () => { const c = canvas(128, 64); paintGrille(c.getContext('2d'), kind, chrome); return tex(c); });
+}
+
 const PLATES = ['WRECK 1', 'DNT HIT', 'CRSH4FUN', 'NO BRKS', 'U R NEXT', 'BENT', 'DENTED', 'OOPS', 'TOTALED', 'MAD MAX?', 'KABOOM', 'BUMP ME', 'JUNKER', 'SMASH', 'RAD 4 U', 'LOL DENT'];
+function paintPlate(g, text) {
+  g.fillStyle = '#f6efd2'; g.fillRect(0, 0, 128, 64);
+  g.fillStyle = '#e8b21a'; g.fillRect(0, 0, 128, 14);
+  g.fillStyle = '#7a1010'; g.font = '900 11px "Arial Black", Impact, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('WRECKOPOLIS', 64, 8);
+  g.fillStyle = '#1a2a6a'; g.font = '900 30px Impact, "Arial Black", sans-serif';
+  const tw = g.measureText(text).width; g.save(); g.translate(64, 39); if (tw > 116) g.scale(116 / tw, 1); g.fillText(text, 0, 0); g.restore();
+  g.lineWidth = 4; g.strokeStyle = '#333'; g.strokeRect(2, 2, 124, 60);
+}
 export function plateTexture(seed) {
   const text = PLATES[Math.abs(seed | 0) % PLATES.length];
-  return cached('plate|' + text, () => {
-    const c = canvas(128, 64), g = c.getContext('2d');
-    g.fillStyle = '#f6efd2'; g.fillRect(0, 0, 128, 64);
-    g.fillStyle = '#e8b21a'; g.fillRect(0, 0, 128, 14);
-    g.fillStyle = '#7a1010'; g.font = '900 11px "Arial Black", Impact, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('WRECKOPOLIS', 64, 8);
-    g.fillStyle = '#1a2a6a'; g.font = '900 30px Impact, "Arial Black", sans-serif';
-    const tw = g.measureText(text).width; g.save(); g.translate(64, 39); if (tw > 116) g.scale(116 / tw, 1); g.fillText(text, 0, 0); g.restore();
-    g.lineWidth = 4; g.strokeStyle = '#333'; g.strokeRect(2, 2, 124, 60);
-    return tex(c);
-  });
+  return cached('plate|' + text, () => { const c = canvas(128, 64); paintPlate(c.getContext('2d'), text); return tex(c); });
 }
 
 export function flareTexture() {
@@ -367,13 +419,12 @@ export function glassTexture() {
 }
 
 /** Louver/vent texture for engine decks and the like (dark slats over transparent). */
+function paintLouver(g) {
+  g.fillStyle = '#151515'; g.fillRect(0, 0, 64, 64);
+  for (let y = 2; y < 64; y += 8) { g.fillStyle = '#3c3c40'; g.fillRect(0, y, 64, 4); g.fillStyle = '#5a5a60'; g.fillRect(0, y, 64, 1); }
+}
 export function louverTexture() {
-  return cached('louver', () => {
-    const c = canvas(64, 64), g = c.getContext('2d');
-    g.fillStyle = '#151515'; g.fillRect(0, 0, 64, 64);
-    for (let y = 2; y < 64; y += 8) { g.fillStyle = '#3c3c40'; g.fillRect(0, y, 64, 4); g.fillStyle = '#5a5a60'; g.fillRect(0, y, 64, 1); }
-    return tex(c);
-  });
+  return cached('louver', () => { const c = canvas(64, 64); paintLouver(c.getContext('2d')); return tex(c); });
 }
 
 export function disposeCarTextures() { for (const t of cache.values()) t.dispose(); cache.clear(); }
