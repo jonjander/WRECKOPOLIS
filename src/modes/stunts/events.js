@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { RAPIER, DEFAULT_GROUPS } from '../../physics/physics.js';
 import { Disposer, canvasTexture, drawSignText, mergeColored, mat } from './art.js';
+import { createCurling } from './ev_curling.js';
 
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _Y = new THREE.Vector3(0, 1, 0);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -520,6 +521,10 @@ export const STUNTS = [
   { id: 'darts', name: 'BULLSEYE BLAST', desc: 'A dartboard the size of a parking lot. You are the dart.', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 22 }, autoAngle: [18, 26], hint: 'Bullseye = 50, treble ring x3', create: createDarts },
   { id: 'hoops', name: 'SLAM DUNK', desc: 'Fly through a giant basketball hoop. Nothing but net!', unit: 'pts', variant: 'field', aim: { min: 5, max: 60, def: 20 }, autoAngle: [17, 23], hint: 'Drop through the rim from above', create: createHoops },
   { id: 'skipping', name: 'STONE COLD SKIP', desc: 'Skip across the lake like a pebble. Skips x distance.', unit: 'pts', variant: 'water', aim: { min: 2, max: 45, def: 8 }, autoAngle: [5, 11], hint: 'Flat angle + big speed = skips', create: createSkipping },
+  // FIX-EJECTSTUNTS (own files ev_*.js). Metadata for FIX-STUNTFLOW: tieProne = capped integer scores that tie easily
+  // (sudden death); barrierS = where a runway-end crash barrier belongs (landing frame s, 0 = the lip); runwayVariants:false
+  // = needs the straight stock runway (own venue).
+  { id: 'curling', name: 'BROOM BROOM', desc: 'Human curling! Skip onto the ice, slide into the house. Closest to the button wins.', unit: 'pts', variant: 'field', aim: { min: 2, max: 32, def: 8 }, autoAngle: [4, 10], hint: 'Launch low · HOLD GAS while sliding = SWEEP', tieProne: true, barrierS: 0, create: createCurling },
 ];
 
 export const STUNT_BY_ID = Object.fromEntries(STUNTS.map((s) => [s.id, s]));
