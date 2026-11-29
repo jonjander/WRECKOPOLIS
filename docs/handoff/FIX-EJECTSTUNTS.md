@@ -125,7 +125,7 @@ Touched outside my new files (merge risk):
   - StuntMode's impact/replay orbit clamped above the snow;
   - an orbit over the K-point for the done phase and for spectators.
 - **Flags:** StuntMode plants flags at `groundY` (the outrun), so the event lifts every new marker onto the hill.
-- Logs `[skijump] venue: ...` and `[stunt] skijump: landed d= upY= headUp= vn= rot= vstyle=`.
+- Logs `[skijump] venue: ...` and `[stunt] skijump: landed d= upY= headUp= vn= vstyle=held/flight s`.
 
 ### Darts review (`createDarts` in events.js)
 Before, the board lay flat on the grass at 96 m:
