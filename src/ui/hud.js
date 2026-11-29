@@ -702,7 +702,7 @@ export class Hud {
     if (s.attemptTimeLeft > 0 && s.phase === 'runup') ph += ` · ${Math.ceil(s.attemptTimeLeft)}s`;
     setText(this.stPh, String(ph).toUpperCase());
     // eject prompt: HOLD the nitro key (CTRL / pad A) in the zone = slow-mo + ping-pong meter, RELEASE = launch
-    const key = String(s.ejectKey || 'CTRL');
+    const key = this.game.input?.usingTouch ? 'EJECT' : String(s.ejectKey || 'CTRL'); // FIX-TOUCH: the on-screen EJECT button
     let prompt = '', sub = '', hot = false;
     if (s.phase === 'runup' && s.canEject) { prompt = `HOLD ${key} TO EJECT!`; sub = 'SLOW-MO AIM · RELEASE TO LAUNCH'; hot = true; }
     else if (s.phase === 'runup' && s.holdingEarly) { prompt = `KEEP HOLDING ${key}…`; sub = `EJECT ZONE IN ${Math.max(0, Math.round((s.distanceToRamp || 0) - (s.ejectZone || 90)))} M`; }
@@ -712,7 +712,7 @@ export class Hud {
     else if (s.phase === 'aim') { prompt = `TAP ${key} TO LAUNCH!`; sub = s.aimAutoLeft !== null && s.aimAutoLeft !== undefined ? `AUTO-LAUNCH IN ${s.aimAutoLeft.toFixed(1)}s` : 'AT THE ANGLE ON THE METER'; hot = true; }
     toggleCls(this.stPrompt, 'wk-hide', !prompt);
     toggleCls(this.stPrompt, 'hot', hot);
-    if (prompt) setHtml(this.stPrompt, escapeHtml(prompt) + (sub ? `<small style="display:block;font-size:.42em;line-height:1.2;white-space:normal;letter-spacing:.03em;margin:.05em 0 .15em">${escapeHtml(String(sub).toUpperCase())}</small>` : ''));
+    if (prompt) setHtml(this.stPrompt, escapeHtml(prompt.replace('EJECT TO EJECT', 'EJECT')) + (sub ? `<small style="display:block;font-size:.42em;line-height:1.2;white-space:normal;letter-spacing:.03em;margin:.05em 0 .15em">${escapeHtml(String(sub).toUpperCase())}</small>` : ''));
     const unit = s.unit ? ' ' + s.unit : '';
     const fmt = (v) => (v === undefined || v === null ? '—' : (typeof v === 'number' ? (Math.abs(v) < 100 && v % 1 ? v.toFixed(1) : fmtNum(v)) : v) + unit);
     setHtml(this.stSc, `<b>LAST</b> ${escapeHtml(fmt(s.lastScore))}<br><b>BEST</b> ${escapeHtml(fmt(s.best))}`);
