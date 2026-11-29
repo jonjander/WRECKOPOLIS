@@ -102,11 +102,24 @@ export function initTouchEnv(ui) {
     } catch (e) { console.error('[touch] background pause', e); }
   });
 
-  // --- rotate card (phones are landscape-only)
-  const rot = document.createElement('div');
-  rot.className = 'wk-rotate';
-  rot.innerHTML = '<div class="ph"><i></i></div><div class="tx">TURN YOUR PHONE SIDEWAYS</div><div class="sb">WRECKOPOLIS IS A LANDSCAPE GAME</div>';
-  ui.root.appendChild(rot);
+  // --- rotate card (phones are landscape-only); the web build's index.html may already bring its own (#wk-rotate)
+  if (!document.getElementById('wk-rotate')) {
+    const rot = document.createElement('div');
+    rot.className = 'wk-rotate';
+    rot.innerHTML = '<div class="ph"><i></i></div><div class="tx">TURN YOUR PHONE SIDEWAYS</div><div class="sb">WRECKOPOLIS IS A LANDSCAPE GAME</div>';
+    ui.root.appendChild(rot);
+  }
+  // --- a page that already insets #ui-root by the safe areas (web index.html) must not get a second inset from .wk-safe
+  const syncRootInset = () => {
+    try {
+      const r = ui.root.getBoundingClientRect();
+      const inset = r.left > 0.5 || r.top > 0.5 || window.innerWidth - r.right > 0.5 || window.innerHeight - r.bottom > 0.5;
+      cls('wk-rootinset', inset);
+    } catch {}
+  };
+  window.addEventListener('resize', syncRootInset);
+  touchEnv.syncRootInset = syncRootInset;
+  syncRootInset();
 
   updateTouchEnv(true);
   console.log(`[touch] device=${touchEnv.device} web=${touchEnv.web} ios=${touchEnv.ios} coarse=${mm('(pointer: coarse)')} hoverNone=${mm('(hover: none)')} maxTouch=${navigator.maxTouchPoints || 0} vp=${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`);

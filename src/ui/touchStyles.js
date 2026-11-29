@@ -14,6 +14,7 @@ html.wk-touch, html.wk-touch body, html.wk-touchdev, html.wk-touchdev body { tou
 html.wk-touch input, html.wk-touchdev input { -webkit-user-select:text; user-select:text; -webkit-touch-callout:default; touch-action:manipulation; }
 html.wk-touch .wk-i, html.wk-touch .wk-item { touch-action:manipulation; }
 html.wk-touch .wk-safe, html.wk-touchdev .wk-safe { top: var(--sat); right: var(--sar); bottom: var(--sab); left: var(--sal); }
+html.wk-rootinset .wk-safe { inset: 0 !important; } /* the page already insets #ui-root itself (web index.html): no second inset */
 /* full-bleed backgrounds reach back under the notch / rounded corners / home bar */
 html.wk-touch .wk-safe :is(.wk-loading, .wk-garage-bg, .wk-dim, .wk-hurt, .wk-confetti, .wk-flash),
 html.wk-touchdev .wk-safe :is(.wk-loading, .wk-garage-bg, .wk-dim, .wk-hurt, .wk-confetti, .wk-flash) { inset: calc(-1 * var(--sat)) calc(-1 * var(--sar)) calc(-1 * var(--sab)) calc(-1 * var(--sal)); }
