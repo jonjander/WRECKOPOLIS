@@ -192,6 +192,13 @@ hillclimb 153× and precision 150× (the eject stunts get 144–164), and ONE EV
   - precision: CRASH AT GATE 12 1604 / ALL 18 GATES! 3148 / 3148;
   - then results → podium.
 
+**Final build** (main merged again: FIX-PERF3, FIX-CARS, car-glass fix; fix/stuntflow was not in main yet):
+- precision: CRASH AT GATE 7 881 / GATE 13 1711 / GATE 17 2304 (planned autopilot mistakes), 60 fps, p99 17.1 ms;
+- hillclimb: 85.3 M / 86.2 M / SUMMIT! 42.0 s 1645, 60 fps, p99 17.2 ms;
+- the prop rebuild between hill attempts takes 2.9–4.2 ms with PERF3's PropSystem;
+- the new car models render on the course;
+- `session.test` and `catalog.test` pass, and `--uiTest` reports `DONE fails=0`.
+
 **Tests**: `--uiTest` → `DONE fails=0` (before and after merging main). `node src/net/test/session.test.mjs` → all
 tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes/scoring.test.mjs` OK.
 
@@ -202,6 +209,10 @@ tests passed. `node src/modes/stunts/ghosts.test.mjs` → 49/49. `node src/modes
 * `src/game/debug.js` (LEAD): the `--quick=cup` line passes `allowedKinds` (`--cupKinds=a,b`) and `seed` (`--cupSeed`)
   to `startCup`; one header line documents them. Both are undefined (old behaviour) when the flags are absent.
 * Not touched: `StuntMode.js`, `events.js`, `Mode.js`, `Car.js`, `prewarm.js`, net code, UI code.
+* **fix/stuntflow** (not in main when this branch was last merged): DriveChallengeMode does not import StuntMode.js. It
+  only uses `stunts/ghosts.js` (through a phase-mapping facade: runup/scored), `stunts/art.js` (`makeLabelSprite`,
+  `Disposer`, `canvasTexture`, `drawSignText`) and `modes/cams.js`. If stuntflow changes those signatures or the ghost
+  phase names, adapt `_ghostView` in `DriveChallengeMode.js`.
 
 ## Known issues / requests
 * **UI (`screens.js` QuickRaceScreen card)**: the chips say `3 ATTEMPTS · DRIVER LAUNCH` for every stunt. For
