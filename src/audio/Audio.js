@@ -29,9 +29,28 @@ import { ENGINE_WORKLET_SOURCE } from './engineWorklet.js';
 import { SFX, makeLoopBuffers } from './synth.js';
 import { CarVoice, CarSound } from './carsound.js';
 import { MusicPlayer } from './music.js';
+import { installProbe, installCapture, installRecorder } from './probe.js';
+import { makePanner, makeFilter, kRateListener } from './nodes.js';
 
 const MAX_VOICES = 6;
-const MAX_ONESHOTS = 56;
+// FIX-AUDIO voice manager: at most MAX_WORLD world one-shots at once (UI/music never count), per-category caps, priority =
+// loudness at the listener x category weight (decaying over the sound's length); a new sound steals the least important
+// voice of its group or is dropped when everything playing matters more. Identical sounds within MERGE_WIN at the same
+// spot merge into one louder voice (a barrel chain = a few big booms, not 12 stacked ones). Inaudible sounds are skipped.
+const MAX_WORLD = 30;
+const CAT_MAX = { boom: 5, impact: 9, debris: 8, body: 6, voice: 4, crowd: 2, amb: 3, misc: 6 };
+const CAT_W = { boom: 3, impact: 1.6, debris: 0.8, body: 1, voice: 1.4, crowd: 1.2, amb: 0.4, misc: 1 };
+const CAT_OF = {
+  explosion: 'boom',
+  thump: 'impact', crunch_light: 'impact', crunch_heavy: 'impact', impact_light: 'impact', impact_heavy: 'impact', land: 'impact',
+  tinkle: 'debris', debris: 'debris', glass: 'debris', wood: 'debris', plastic: 'debris', clang: 'debris', metal: 'debris', concrete: 'debris', part: 'debris', water: 'debris',
+  ragdoll_thud: 'body', splat: 'body', bonecrack: 'body',
+  scream: 'voice', oof: 'voice', yelp: 'voice',
+  crowd_cheer: 'crowd', crowd_groan: 'crowd', crowd_ooh: 'crowd',
+  bird: 'amb', dog: 'amb', horn: 'amb',
+};
+const MERGE_WIN = 0.05, MERGE_D2 = 8 * 8;
+const AUDIBLE_MIN = 0.003;   // estimated level at the listener below this (-50 dB) = not worth a voice
 const STINGERS = new Set(['countdown', 'go', 'lap', 'finish', 'checkpoint', 'wrecked']);
 const PER_NAME_MAX = { crunch_light: 6, crunch_heavy: 5, thump: 6, tinkle: 4, glass: 4, wood: 5, plastic: 5, clang: 4, concrete: 4, explosion: 4, scream: 3, oof: 3, ragdoll_thud: 5, crowd_cheer: 1, crowd_groan: 1, crowd_ooh: 1, land: 4, part: 3, water: 3, whoosh: 2, score: 3 };
 const REF_DIST = { explosion: 30, crunch_heavy: 12, scream: 10, crowd_cheer: 40, crowd_groan: 40, crowd_ooh: 40, water: 6, horn: 15 };
@@ -44,7 +63,14 @@ function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 
 /** Pre-renders every SFX variant offline so runtime playback is one buffer source. */
 export class SfxBank {
-  constructor(ctx) { this.ctx = ctx; this.buffers = new Map(); this.ready = false; this.cancelled = false; }
+  constructor(ctx) { this.ctx = ctx; this.buffers = new Map(); this.ready = false; this.failed = false; this.cancelled = false; this.queue = null; this.rep = new Map(); }
+  /** A sound was requested before it was rendered: render it next (FIX-AUDIO; world sounds are never synthesized live). */
+  want(name) {
+    const q = this.queue, r = this.rep.get(name);
+    if (!q || !r) return;
+    const i = q.indexOf(r);
+    if (i > 0) { q.splice(i, 1); q.unshift(r); }
+  }
   async renderAll() {
     const sr = this.ctx.sampleRate;
     const t0 = performance.now();
@@ -57,6 +83,10 @@ export class SfxBank {
     const order = [...first, ...Object.keys(SFX).filter((n) => !first.includes(n) && !last.includes(n)), ...last].filter((n) => SFX[n]);
     const byDef = new Map(), queue = [];
     for (const name of order) { const def = SFX[name]; if (!byDef.has(def)) { byDef.set(def, []); queue.push(name); } byDef.get(def).push(name); }
+    for (const [def, names] of byDef) for (const n of names) this.rep.set(n, names[0]);
+    for (const n of Object.keys(SFX)) if (!this.rep.has(n)) this.rep.set(n, n);
+    this.queue = queue;
+    let fails = 0;
     const worker = async () => {
       while (queue.length && !this.cancelled) {
         const name = queue.shift(), def = SFX[name];
@@ -65,14 +95,17 @@ export class SfxBank {
           try {
             const buf = await renderSfx(name, v, sr);
             if (buf) list.push(buf);
-          } catch (e) { console.warn('[audio] render failed', name, e); }
+          } catch (e) { fails++; console.warn('[audio] render failed', name, e); }
         }
         if (list.length) for (const n of byDef.get(def)) this.buffers.set(n, list);
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    // FIX-AUDIO: more renders in flight on machines with cores to spare (each OfflineAudioContext renders on its own thread)
+    const nw = Math.max(3, Math.min(6, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4) >> 1));
+    await Promise.all(Array.from({ length: nw }, worker));
     if (this.cancelled) return;
     this.ready = true;
+    if (!this.buffers.size && fails) this.failed = true; // no offline rendering at all: play() may synthesize live
     console.log(`[audio] sfx bank ready: ${this.buffers.size} sounds in ${(performance.now() - t0).toFixed(0)} ms`);
   }
   get(name) { const l = this.buffers.get(name); return l && l.length ? l : null; }
@@ -127,6 +160,10 @@ export class AudioSystem {
     this._ragdollTimes = new WeakMap();
     this._propBudget = 6;
     this._chains = Object.create(null); // pooled one-shot output chains per bus (FIX-HITCH)
+    this._worldN = 0; this._catN = Object.create(null); this._nameN = Object.create(null); // FIX-AUDIO voice counts
+    this.vstats = { played: 0, merged: 0, dropped: 0, stolen: 0, culled: 0, notReady: 0, peak: 0 };
+    this._frame = 0;
+    this._duckUntil = 0; this._duckDepth = 0;
     this._minorT = -9; this._minorN = 0;
     this._sortList = [];
     this._attractT = 0; this._attract = false;
@@ -138,33 +175,51 @@ export class AudioSystem {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) throw new Error('no WebAudio');
-      this.ctx = new AC({ latencyHint: 'interactive' });
-      this._buildBuses();
-      this.loops = makeLoopBuffers(this.ctx);
-      try {
-        const url = URL.createObjectURL(new Blob([ENGINE_WORKLET_SOURCE], { type: 'application/javascript' }));
-        await this.ctx.audioWorklet.addModule(url);
-        URL.revokeObjectURL(url);
-        this.workletOk = true;
-      } catch (e) { console.warn('[audio] engine worklet unavailable, engines disabled', e); this.workletOk = false; }
-      this.ok = true;
-      if (this.workletOk) for (let i = 0; i < MAX_VOICES; i++) { try { this.voices.push(new CarVoice(this, i)); } catch (e) { console.warn('[audio] voice', e); break; } }
+      // FIX-AUDIO: 'balanced' (~20 ms device buffer instead of ~10 ms): a render quantum that runs late during a big pile-up
+      // (or a busy PC) no longer underruns into an audible dropout. --audioLatency=interactive|balanced|playback|<seconds>
+      const lh = envArgs().audioLatency;
+      this.ctx = new AC({ latencyHint: lh ? (isFinite(+lh) ? +lh : String(lh)) : 'balanced' });
+      await this._setupGraph();
       this._subscribe();
       this._gestureResume();
       this.bank = new SfxBank(this.ctx);
       setTimeout(() => { this.bank.renderAll().catch((e) => console.warn('[audio] bank', e)); }, 50);
       this.applyVolumes();
+      { const A = envArgs(); if (A.audioProbe) installProbe(this); if (A.audioCapture) installCapture(this, String(A.audioCapture)); if (A.audioRec) installRecorder(this, String(A.audioRec)); }
       if (envArgs().audioDebug) this._debugMeters();
       if (envArgs().audioRecord && this.workletOk) this._startRecorder(String(envArgs().audioRecord), parseFloat(envArgs().audioRecordSecs || 20));
-      console.log(`[audio] ready: ${this.ctx.sampleRate} Hz, ${this.voices.length} engine voices, state=${this.ctx.state}`);
+      console.log(`[audio] ready: ${this.ctx.sampleRate} Hz, ${this.voices.length} engine voices, state=${this.ctx.state}, latency base=${((this.ctx.baseLatency || 0) * 1000).toFixed(0)}ms out=${((this.ctx.outputLatency || 0) * 1000).toFixed(0)}ms`);
     } catch (e) {
       console.warn('[audio] disabled:', e && e.message || e);
       this.ok = false;
     }
   }
 
+  /** Bus graph, loop buffers, engine worklet + car voice pool (shared by init() and initOffline()). */
+  async _setupGraph() {
+    this._buildBuses();
+    this.loops = makeLoopBuffers(this.ctx);
+    try {
+      const url = URL.createObjectURL(new Blob([ENGINE_WORKLET_SOURCE], { type: 'application/javascript' }));
+      await this.ctx.audioWorklet.addModule(url);
+      URL.revokeObjectURL(url);
+      this.workletOk = true;
+    } catch (e) { console.warn('[audio] engine worklet unavailable, engines disabled', e); this.workletOk = false; }
+    this.ok = true;
+    if (this.workletOk) for (let i = 0; i < MAX_VOICES; i++) { try { this.voices.push(new CarVoice(this, i)); } catch (e) { console.warn('[audio] voice', e); break; } }
+  }
+
+  /** Test tooling (--audioReplay): run this system on an OfflineAudioContext with an already rendered SfxBank. */
+  async initOffline(oc, bank) {
+    this.ctx = oc;
+    await this._setupGraph();
+    this.bank = bank;
+    this.applyVolumes();
+  }
+
   _buildBuses() {
     const ctx = this.ctx;
+    kRateListener(ctx);
     const g = (v = 1) => { const n = ctx.createGain(); n.gain.value = v; return n; };
     const b = {};
     b.master = g(this.volumes.master);
@@ -176,7 +231,7 @@ export class AudioSystem {
     b.master.connect(b.comp); b.comp.connect(b.limiter); b.limiter.connect(b.out); b.out.connect(ctx.destination);
     // world (engines + sfx): ducking -> slowmo low-pass -> pause gate -> master
     b.worldMix = g(1);
-    b.slowLP = ctx.createBiquadFilter(); b.slowLP.type = 'lowpass'; b.slowLP.frequency.value = 20000; b.slowLP.Q.value = 0.8;
+    b.slowLP = makeFilter(ctx, 'lowpass', 20000, 0.8);
     b.pause = g(1);
     b.worldMix.connect(b.slowLP); b.slowLP.connect(b.pause); b.pause.connect(b.master);
     b.engine = g(this.volumes.engine); b.engineDuck = g(1); b.engine.connect(b.engineDuck); b.engineDuck.connect(b.worldMix);
@@ -261,6 +316,9 @@ export class AudioSystem {
   duck(strength = 1, recover = 1.2) {
     if (!this.ok) return;
     const b = this.buses, now = this.ctx.currentTime, s = clamp01(strength);
+    // FIX-AUDIO: a chain of blasts used to restart the dip for every boom (pumping); only a deeper dip re-triggers
+    if (now < this._duckUntil && s <= this._duckDepth * 1.1) return;
+    this._duckDepth = s; this._duckUntil = now + 0.12 + 0.2 * s + recover * 0.25;
     const dip = (param, depth) => {
       param.cancelScheduledValues(now);
       param.setValueAtTime(param.value, now);
@@ -364,10 +422,12 @@ export class AudioSystem {
       const L = this.L;
       const focus = this._resolveFocus();
       this._voiceTimer -= dt;
+      const fr = this._frame = (this._frame + 1) | 0;
       for (const cs of this.cars.values()) {
-        try { cs.update(dt, now, L, focus, this.slowRate); } catch (e) { if (this._errCount++ < 5) console.error('[audio] car update failed', e && e.stack || e); }
+        try { cs.update(dt, now, L, focus, this.slowRate, fr); } catch (e) { if (this._errCount++ < 5) console.error('[audio] car update failed', e && e.stack || e); }
       }
       if (this._voiceTimer <= 0) { this._voiceTimer = 0.2; this._assignVoices(focus); }
+      for (let i = 0; i < this.voices.length; i++) this.voices[i].tick(now);
       // followers (screams following a flying ragdoll)
       for (let i = this.followers.length - 1; i >= 0; i--) {
         const f = this.followers[i];
@@ -409,12 +469,17 @@ export class AudioSystem {
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.6;
       const g2 = ctx.createGain(); g2.gain.value = 0.25;
       const g = ctx.createGain(); g.gain.value = 0;
-      src.connect(lp); lp.connect(g); src2.connect(bp); bp.connect(g2); g2.connect(g); g.connect(this.buses.sfx);
+      src.connect(lp); lp.connect(g); src2.connect(bp); bp.connect(g2); g2.connect(g);
       src.start(); src2.start(0, 0.7);
-      this._amb = { g, on: false, next: 3 };
+      this._amb = { g, on: false, next: 3, plugged: false, offAt: 0 };
     }
     const a = this._amb;
-    if (active !== a.on) { a.on = active; a.g.gain.setTargetAtTime(active ? 0.06 : 0, now, 0.8); }
+    if (active !== a.on) {
+      a.on = active; a.g.gain.setTargetAtTime(active ? 0.06 : 0, now, 0.8);
+      if (active && !a.plugged) { a.g.connect(this.buses.sfx); a.plugged = true; }
+      a.offAt = active ? 0 : now + 5;
+    }
+    if (!active && a.plugged && a.offAt && now > a.offAt) { try { a.g.disconnect(); } catch {} a.plugged = false; } // FIX-AUDIO
     // stadium crowd bed for derby / stunt arenas
     const kind = this.mode && this.mode.def ? this.mode.def.kind : null;
     const wantCrowd = active && (kind === 'derby' || kind === 'stunt');
@@ -459,69 +524,51 @@ export class AudioSystem {
       const ctx = this.ctx, now = ctx.currentTime;
       if (STINGERS.has(name)) { if (now - (this.lastPlay[name] ?? -9) < 0.35) return null; }
       this.lastPlay[name] = now;
-      // concurrency limits
-      const maxN = PER_NAME_MAX[name] || 6;
-      let count = 0, total = 0, oldest = null, oldestAll = null;
-      for (const h of this.active) {
-        if (h.stopping) continue;
-        total++;
-        if (!oldestAll || h.t0 < oldestAll.t0) oldestAll = h;
-        if (h.name === name) { count++; if (!oldest || h.t0 < oldest.t0) oldest = h; }
-      }
-      if (count >= maxN && oldest) { oldest.stop(0.03); if (oldest === oldestAll) oldestAll = null; total--; }
-      if (total >= MAX_ONESHOTS && oldestAll) oldestAll.stop(0.03);
-
       const busName = opts.bus || def.bus || (name === 'explosion' ? 'big' : 'sfx');
       const dest = this.buses[busName] || this.buses.sfx;
       const world = busName !== 'ui' && busName !== 'music';
-      const vol = (isFinite(opts.volume) ? opts.volume : 1) * (def.gain ?? 1);
+      const vol = Math.min(4, (isFinite(opts.volume) ? opts.volume : 1) * (def.gain ?? 1));
       if (!(vol > 0.0005)) return null;
-      // FIX-HITCH: a chain reaction fired 15-25 one-shots in one frame (~0.2 ms of node creation each). Minor layers
-      // beyond MINOR_PER_WINDOW per 50 ms are dropped (nobody hears the 11th clang under 3 explosions).
-      if (world && MINOR.has(name)) {
-        if (now - this._minorT > 0.05) { this._minorT = now; this._minorN = 0; }
-        if (++this._minorN > MINOR_PER_WINDOW) return null;
-      }
-      let out, pan = null, lp = null, delay = 0, chain = null;
+      const VS = this.vstats;
+      const bufs = this.bank && this.bank.get(name);
+      // FIX-AUDIO: world sounds are never synthesized live (a live explosion is ~400 nodes built on the main thread and
+      // run on the audio thread); the bank renders the missing one next. Cheap UI stingers may still run live.
+      if (!bufs && world && !(this.bank && this.bank.failed)) { if (this.bank) this.bank.want(name); VS.notReady++; return null; }
       const pos = opts.position;
-      if (pos && world && isFinite(pos.x) && isFinite(pos.y) && isFinite(pos.z)) {
-        const L = this.L;
-        const d = L.has ? Math.hypot(pos.x - L.x, pos.y - L.y, pos.z - L.z) : 0;
+      const hasPos = !!(pos && world && isFinite(pos.x) && isFinite(pos.y) && isFinite(pos.z));
+      const L = this.L;
+      const d = hasPos && L.has ? Math.hypot(pos.x - L.x, pos.y - L.y, pos.z - L.z) : 0;
+      const ref = opts.refDistance || REF_DIST[name] || 8;
+      let cat = null, prio = 0;
+      if (world) {
+        cat = CAT_OF[name] || 'misc';
+        const level = vol * (d <= ref ? 1 : ref / d);   // inverse distance, rolloff 1 (= the panner's model)
+        if (level < AUDIBLE_MIN) { VS.culled++; return null; }
+        prio = level * CAT_W[cat];
+        const m = this._findMerge(name, now, hasPos ? pos : null);
+        if (m) { m.boost(vol, prio, now); VS.merged++; return m; }
+        // FIX-HITCH: minor layers beyond MINOR_PER_WINDOW per 50 ms are dropped before any work
+        if (MINOR.has(name)) {
+          if (now - this._minorT > 0.05) { this._minorT = now; this._minorN = 0; }
+          if (++this._minorN > MINOR_PER_WINDOW) { VS.dropped++; return null; }
+        }
+        if (!this._makeRoom(name, cat, prio, now)) { VS.dropped++; return null; }
+      }
+
+      let out, pan = null, chain = null, delay = 0;
+      if (hasPos) {
         // FIX-HITCH: pooled, permanently wired gain -> (low-pass) -> panner chains: play() only creates the buffer source
         chain = this._acquireChain(busName, dest, d > 30);
-        out = chain.out; pan = chain.pan; lp = chain.lp;
-        out.gain.cancelScheduledValues(0); out.gain.setValueAtTime(Math.min(4, vol), now);
-        pan.refDistance = opts.refDistance || REF_DIST[name] || 8;
+        out = chain.out; pan = chain.pan;
+        out.gain.cancelScheduledValues(0); out.gain.setValueAtTime(vol, now);
+        pan.refDistance = ref;
         pan.positionX.cancelScheduledValues(0); pan.positionY.cancelScheduledValues(0); pan.positionZ.cancelScheduledValues(0);
         pan.positionX.setValueAtTime(pos.x, now); pan.positionY.setValueAtTime(pos.y, now); pan.positionZ.setValueAtTime(pos.z, now);
-        if (lp) lp.frequency.setValueAtTime(Math.max(700, 18000 * Math.exp(-d / 90)), now); // air absorption: far crashes/explosions turn into rumbles
+        if (chain.lp) chain.lp.frequency.setValueAtTime(Math.max(700, 18000 * Math.exp(-d / 90)), now); // air absorption: far crashes/explosions turn into rumbles
         if (name === 'explosion' && d > 50) delay = Math.min(0.45, d / 343); // speed of sound: flash first, boom after
-      } else { out = ctx.createGain(); out.gain.value = Math.min(4, vol); out.connect(dest); }
+      } else { out = ctx.createGain(); out.gain.value = vol; out.connect(dest); }
 
-      const handle = { name, world, t0: now, done: false, stopping: false, out, pan, src: null, live: null, timer: null, stop: null, setPosition: null };
-      const cleanup = () => {
-        if (handle.done) return; handle.done = true;
-        this.active.delete(handle);
-        if (handle.timer) clearTimeout(handle.timer);
-        try { if (handle.src) handle.src.disconnect(); } catch {}
-        try { if (handle.live) handle.live.disconnect(); } catch {}
-        if (chain) this._releaseChain(chain);
-        else { try { out.disconnect(); } catch {} }
-      };
-      handle.stop = (fade = 0.05) => {
-        if (handle.done || handle.stopping) return;
-        handle.stopping = true;
-        const t = ctx.currentTime, f = Math.max(0.01, fade);
-        try { out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(out.gain.value, t); out.gain.linearRampToValueAtTime(0, t + f); } catch {}
-        if (handle.src) { try { handle.src.stop(t + f + 0.01); } catch { cleanup(); } }
-        else { clearTimeout(handle.timer); handle.timer = setTimeout(cleanup, f * 1000 + 50); }
-      };
-      handle.setPosition = (p) => {
-        if (!pan || handle.done || !p || !isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
-        const t = ctx.currentTime;
-        pan.positionX.setTargetAtTime(p.x, t, 0.03); pan.positionY.setTargetAtTime(p.y, t, 0.03); pan.positionZ.setTargetAtTime(p.z, t, 0.03);
-      };
-      const bufs = this.bank && this.bank.get(name);
+      const v = new Voice(this, name, cat, world, now, def.dur + delay, prio, vol, out, pan, chain, hasPos ? pos : null);
       const rate = (isFinite(opts.pitch) ? opts.pitch : 1) * (world ? this.slowRate : 1) * (def.bus === 'ui' ? 1 : (0.96 + Math.random() * 0.08));
       if (bufs) {
         let idx = Math.floor(Math.random() * bufs.length);
@@ -531,22 +578,59 @@ export class AudioSystem {
         const src = ctx.createBufferSource(); src.buffer = bufs[idx];
         src.playbackRate.value = Math.max(0.25, Math.min(4, rate));
         src.connect(out);
-        src.onended = cleanup;
+        src.onended = v._ended;
         src.start(now + 0.002 + delay);
-        handle.src = src;
+        v.src = src;
       } else {
-        // bank still rendering: synthesize live
+        // UI stinger before the bank has it (or no offline rendering at all): synthesize live
         const live = ctx.createGain(); live.gain.value = 0.5; live.connect(out);
-        handle.live = live;
+        v.live = live;
         def.fn(ctx, live, now + 0.005, Math.random, { variant: opts.variant });
-        handle.timer = setTimeout(cleanup, (def.dur + 0.3) * 1000);
+        v.timer = setTimeout(v._ended, (def.dur + 0.3) * 1000);
       }
-      this.active.add(handle);
-      return handle;
+      this.active.add(v);
+      if (world) { this._count(v, 1); VS.played++; if (this._worldN > VS.peak) VS.peak = this._worldN; }
+      return v;
     } catch (e) {
       if (this._errCount++ < 5) console.error('[audio] play failed', name, e);
       return null;
     }
+  }
+
+  _count(v, k) {
+    if (k > 0) { v.counted = true; } else { if (!v.counted) return; v.counted = false; }
+    this._worldN += k; this._catN[v.cat] = (this._catN[v.cat] || 0) + k; this._nameN[v.name] = (this._nameN[v.name] || 0) + k;
+  }
+
+  /** Same sound started < MERGE_WIN ago within 8 m (or both unpositioned): merge instead of a second voice. */
+  _findMerge(name, now, pos) {
+    if ((this._nameN[name] || 0) === 0) return null;
+    for (const v of this.active) {
+      if (v.name !== name || v.stopping || v.done || now - v.t0 > MERGE_WIN) continue;
+      if (pos ? (v.px === null || (v.px - pos.x) ** 2 + (v.py - pos.y) ** 2 + (v.pz - pos.z) ** 2 > MERGE_D2) : v.px !== null) continue;
+      return v;
+    }
+    return null;
+  }
+
+  /** Enforce per-name, per-category and global caps: steal the least important voice or refuse (returns false). */
+  _makeRoom(name, cat, prio, now) {
+    const nMax = PER_NAME_MAX[name] || 6, cMax = CAT_MAX[cat] || 6;
+    for (let guard = 0; guard < 4; guard++) {
+      const scope = (this._nameN[name] || 0) >= nMax ? 1 : (this._catN[cat] || 0) >= cMax ? 2 : this._worldN >= MAX_WORLD ? 3 : 0;
+      if (!scope) return true;
+      let victim = null, vp = Infinity;
+      for (const v of this.active) {
+        if (!v.counted || v.stopping) continue;
+        if (scope === 1 ? v.name !== name : scope === 2 ? v.cat !== cat : false) continue;
+        const p = v.curPrio(now);
+        if (p < vp) { vp = p; victim = v; }
+      }
+      if (!victim || vp > prio) return false;
+      victim.stop(0.04);
+      this.vstats.stolen++;
+    }
+    return true;
   }
 
   /** Pooled positional output chain (gain -> [low-pass] -> panner -> bus), wired once and reused (FIX-HITCH). */
@@ -557,10 +641,9 @@ export class AudioSystem {
     if (!c) {
       const ctx = this.ctx;
       const out = ctx.createGain(); out.gain.value = 0;
-      const pan = ctx.createPanner();
-      pan.panningModel = 'equalpower'; pan.distanceModel = 'inverse'; pan.rolloffFactor = 1; pan.maxDistance = 10000;
+      const pan = makePanner(ctx, 8, 1);   // FIX-AUDIO: k-rate position (nodes.js)
       let lp = null;
-      if (far) { lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.5; out.connect(lp); lp.connect(pan); }
+      if (far) { lp = makeFilter(ctx, 'lowpass', 18000, 0.5); out.connect(lp); lp.connect(pan); }
       else out.connect(pan);
       pan.connect(dest);
       c = { key, out, pan, lp };
@@ -571,7 +654,7 @@ export class AudioSystem {
   _releaseChain(c) {
     try { const t = this.ctx.currentTime; c.out.gain.cancelScheduledValues(0); c.out.gain.setValueAtTime(0, t); } catch {}
     const pool = this._chains[c.key];
-    if (pool && pool.length < 48) pool.push(c);
+    if (pool && pool.length < MAX_WORLD + 6) pool.push(c);
     else { try { c.out.disconnect(); c.pan.disconnect(); c.lp?.disconnect(); } catch {} }
   }
 
@@ -832,8 +915,56 @@ export class AudioSystem {
 
   /** Debug info for overlays/tests. */
   stats() {
-    return { ok: this.ok, state: this.ctx?.state, cars: this.cars.size, voices: this.voices.filter((v) => v.car).length, oneshots: this.active.size, bank: !!this.bank?.ready, music: this.music.nowPlaying };
+    return { ok: this.ok, state: this.ctx?.state, cars: this.cars.size, voices: this.voices.filter((v) => v.car).length, liveVoices: this.voices.filter((v) => v.live).length, oneshots: this.active.size, world: this._worldN, bank: !!this.bank?.ready, music: this.music.nowPlaying, v: this.vstats };
   }
 }
 
 function byScore(a, b) { return a.score - b.score; }
+
+/** One playing one-shot (also the handle returned by play(): { stop(fade), setPosition(v3), done }). */
+class Voice {
+  constructor(sys, name, cat, world, t0, dur, prio, gain, out, pan, chain, pos) {
+    this.sys = sys; this.name = name; this.cat = cat; this.world = world; this.t0 = t0; this.dur = Math.max(0.1, dur);
+    this.prio = prio; this.gain = gain; this.out = out; this.pan = pan; this.chain = chain;
+    this.px = pos ? pos.x : null; this.py = pos ? pos.y : 0; this.pz = pos ? pos.z : 0;
+    this.src = null; this.live = null; this.timer = null;
+    this.done = false; this.stopping = false; this.counted = false;
+    this._ended = () => this._cleanup();
+  }
+  /** Current importance: the start priority fading out over the sound's length. */
+  curPrio(now) { const k = 1 - (now - this.t0) / this.dur; return this.prio * (k > 0.08 ? k : 0.08); }
+  /** Merge a second hit of the same sound into this voice: power-sum the gains (one louder hit). */
+  boost(vol, prio, now) {
+    const g = Math.min(4, Math.sqrt(this.gain * this.gain + vol * vol));
+    if (g > this.gain * 1.01) { this.gain = g; try { this.out.gain.setTargetAtTime(g, now, 0.004); } catch {} }
+    this.prio = Math.max(this.prio, prio) * 1.15;
+  }
+  stop(fade = 0.05) {
+    if (this.done || this.stopping) return;
+    this.stopping = true;
+    this.sys._count(this, -1);
+    const ctx = this.sys.ctx, t = ctx.currentTime, f = Math.max(0.01, fade), g = this.out.gain;
+    try { g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(0, t + f); } catch {}
+    if (this.src) { try { this.src.stop(t + f + 0.01); } catch { this._cleanup(); } }
+    else { clearTimeout(this.timer); this.timer = setTimeout(this._ended, f * 1000 + 50); }
+  }
+  setPosition(p) {
+    const pan = this.pan;
+    if (!pan || this.done || !p || !isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
+    const t = this.sys.ctx.currentTime;
+    pan.positionX.setTargetAtTime(p.x, t, 0.03); pan.positionY.setTargetAtTime(p.y, t, 0.03); pan.positionZ.setTargetAtTime(p.z, t, 0.03);
+    this.px = p.x; this.py = p.y; this.pz = p.z;
+  }
+  _cleanup() {
+    if (this.done) return;
+    this.done = true;
+    const sys = this.sys;
+    sys._count(this, -1);
+    sys.active.delete(this);
+    if (this.timer) clearTimeout(this.timer);
+    try { if (this.src) { this.src.onended = null; this.src.disconnect(); } } catch {}
+    try { if (this.live) this.live.disconnect(); } catch {}
+    if (this.chain) sys._releaseChain(this.chain);
+    else { try { this.out.disconnect(); } catch {} }
+  }
+}

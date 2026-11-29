@@ -17,8 +17,13 @@ import { SFX } from './synth.js';
 import { renderSfx } from './Audio.js';
 import { CHAR_EQ } from './carsound.js';
 import { Radio } from './music.js';
+import { replayMain } from './probe.js';
 
 export async function run(ctx, args) {
+  if (args.audioReplay) { // offline replay benchmark of an --audioCapture file (FIX-AUDIO, see probe.js)
+    setTimeout(() => replayMain(ctx.audio, args).catch((e) => { console.error('[replay] failed', e && e.stack || e); quitApp(1); }), 100);
+    return { def: { kind: 'dev' }, cars: new Map(), ais: new Map(), localCar: null, fixedUpdate() {}, postPhysics() {}, update() {}, getHudState() { return { kind: 'dev' }; }, isOver() { return false; }, dispose() {} };
+  }
   if (args.audioAnalyze) { // spectrogram PNGs for a recorded WAV (e.g. from --audioRecord), in segments of --seg seconds
     setTimeout(async () => {
       try {
