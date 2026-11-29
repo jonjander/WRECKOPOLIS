@@ -85,6 +85,8 @@ export class WalkerCrowd {
     this.sw = track.sw ?? 4.5;
     const bo = track.barrierOffset;
     this.boL = bo?.L || null; this.boR = bo?.R || null;
+    // FIX-FOREST: hikers on the forest trails bring their dogs (more dogs on 'forest' circuits)
+    this.dogP = track.def?.theme === 'forest' ? 0.3 : 0.16;
     // ---- person types / dog breeds (deterministic from seed)
     // fixed set (not seeded): the baked part geometries are cached for the whole session, so every event reuses them
     this.types = PERSON_LOOKS;
@@ -201,7 +203,7 @@ export class WalkerCrowd {
       L.push({
         id: i * 2, cross: false,
         s0: h(0) * this.len, lat: side * (this.hw + 0.9 + h(2) * Math.max(0.2, this.sw - 1.8)), speed: h(8) < 0.3 ? 0 : 0.9 + h(3) * 0.6,
-        sdir: h(4) < 0.5 ? -1 : 1, dog: h(5) < 0.16, type: Math.floor(h(6) * PERSON_TYPES), breed: Math.floor(h(7) * DOG_BREEDS),
+        sdir: h(4) < 0.5 ? -1 : 1, dog: h(5) < this.dogP, type: Math.floor(h(6) * PERSON_TYPES), breed: Math.floor(h(7) * DOG_BREEDS),
         walker: null, suppressUntil: -1e9, leash: -1, dead: false, out: false, gen: i,
       });
       const e = L[L.length - 1];
@@ -237,7 +239,7 @@ export class WalkerCrowd {
         let maxDur = 0;
         for (let m = 0; m < n && j < 64; m++, j++) {
           const q = (k) => h(20 + j, k);
-          const dog = q(0) < 0.26;
+          const dog = q(0) < this.dogP + 0.1;
           const speed = dog ? 2.0 + q(1) * 1.4 : (q(1) < 0.1 ? 2.6 : 1.0 + q(2) * 0.5);
           const start = start0 + q(3) * 0.8;          // curb waiting spot (lateral, m from the centre line)
           const delay = m * 0.5;
