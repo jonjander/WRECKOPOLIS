@@ -49,7 +49,7 @@ export async function run(ctx, args) {
   }
   if (args.reload) {
     // leak test: build + render + dispose every track N times, log GPU memory + physics bodies
-    const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk'];
+    const ids = ['downtown', 'suburbs', 'docks', 'scrapbowl', 'boardwalk', 'pinecrest', 'amberwood'];
     const glr = ctx.renderer.renderer || ctx.renderer;
     for (let k = 0; k < parseInt(args.reload, 10) * ids.length; k++) {
       const tr = await buildTrack(getTrackDef(ids[k % ids.length]), ctx);
@@ -118,8 +118,9 @@ export async function run(ctx, args) {
         const a = 0.6 + time * 0.05;
         camera.position.set(target.x + Math.cos(a) * 22, target.y + 7, target.z + Math.sin(a) * 22); camera.lookAt(target.x, target.y + 1.5, target.z);
       } else if (named) {
-        const c = named.position; const a = time * 0.2;
-        camera.position.set(c.x + Math.cos(a) * 55, c.y + 6, c.z + Math.sin(a) * 55); camera.lookAt(c.x, c.y, c.z);
+        // --lookDist / --lookH / --lookAng (rad) / --lookSpin (rad/s) frame a named marker (forest landmarks: bridge0, lumberMill ...)
+        const c = named.position; const a = parseFloat(args.lookAng || 0) + time * parseFloat(args.lookSpin ?? 0.2), R = parseFloat(args.lookDist || 55);
+        camera.position.set(c.x + Math.cos(a) * R, c.y + parseFloat(args.lookH || 6), c.z + Math.sin(a) * R); camera.lookAt(c.x, c.y, c.z);
       } else       if ((view === 'shortcut' || view === 'shortcut-top') && track.shortcuts && track.shortcuts.length) {
         const sc = track.shortcuts[0], pts = sc.pts;
         const f = Math.min(pts.length - 2, Math.floor(time * speed / 2) % (pts.length - 1));
