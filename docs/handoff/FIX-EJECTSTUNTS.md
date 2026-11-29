@@ -110,7 +110,8 @@ Touched outside my new files (merge risk):
   - 260 snowy pines, valley walls. Physics: one trimesh for the deck and one for the terrain, plus a safety ground box.
 - **Scoring:** distance points 60 + 1.8·(d − K), plus style from 5 judges (0-20 each, in 0.5 steps; the best and worst
   are dropped). Deductions:
-  - net somersault of the spine in the flight plane (unwrapped, so flail jitter cancels);
+  - flight form = the share of the flight flown in V-STYLE. A measured tumble was tried (torso angular velocity,
+    spine angle) but it is dominated by flail/joint noise (±π swings within 0.2 s), so it was dropped;
   - landing posture (head below pelvis / upside down / sideways; upright gets a bonus);
   - landing softness (speed into the slope);
   - over HS, or a knuckle landing.

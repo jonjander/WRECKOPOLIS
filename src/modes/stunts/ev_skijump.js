@@ -2,7 +2,7 @@
 // ski-jump hill in a sunny valley. The car starts on top of the inrun tower, rolls down the 35 deg inrun, and the driver is
 // ejected at the takeoff table; he flies down a landing hill shaped like a real one (knoll, K-point, hill size, outrun).
 //   Score = distance points (60 at the K-point, +-1.8 per metre) + style points (5 judges x 0..20, best and worst dropped):
-//   steady flight (little tumbling), landing upright and soft, not over the hill size.
+//   flight form (how much of the flight was flown in V-STYLE), landing upright and soft, not over the hill size.
 //   In the air: HOLD GAS = V-STYLE (a little lift + steadier body), LEFT/RIGHT = body english as usual.
 // World layout: +Z = downhill, takeoff edge at (0, Y_EDGE, 0), the outrun is at y = 0 (= stadium.groundY), so every place
 // StuntMode clamps to groundY stays sane; flags/cameras that assume flat ground are patched by the event (update()).
@@ -388,7 +388,7 @@ export function createSkiJump(mode) {
   const hillAt = (s) => SJ.hillY(Math.max(0, s));
   const groundAt = (s, lat) => (s >= 0 ? hillAt(s) : SJ.terrainY(s, lat));
   const fa = { s: 0, lat: 0 };
-  const st = { rot: 0, vT: 0, vHint: false, land: null, flyT: 0, lastD: 0, judges: null, tv: null, upPrev: new THREE.Vector3(), upT: 0, upInit: false };
+  const st = { vT: 0, vHint: false, land: null, flyT: 0, lastD: 0, judges: null };
   const _q = new THREE.Quaternion(), _up = new THREE.Vector3();
   const distPts = (d) => Math.max(0, 60 + (d - K) * 1.8);
   // ---------------------------------------------------------------- cameras patched for the sloped venue
@@ -467,26 +467,13 @@ export function createSkiJump(mode) {
   B.place(sign.sprite, 30, -(SKI.HW + 26), hillAt(30) + 16);
 
   return {
-    reset() { st.rot = 0; st.vT = 0; st.land = null; st.flyT = 0; st.lastD = 0; st.judges = null; st.upT = 0; st.upInit = false; tv.init = false; tv.side = mode.attempt % 2 ? 1 : -1; },
+    reset() { st.vT = 0; st.land = null; st.flyT = 0; st.lastD = 0; st.judges = null; tv.init = false; tv.side = mode.attempt % 2 ? 1 : -1; },
     onLaunch() { if (!mode.autoplay) mode.flashSmall('HOLD GAS = V-STYLE!'); },
     step(dt, R) {
       const rag = mode.ragdoll;
       if (!R.touchdown) {
         st.flyT += dt;
         st.lastD = Math.max(0, mode.frameOf(R.pos, fa).s);
-        // tumbling costs style: NET somersault angle of the spine (pelvis->head) in the flight plane, unwrapped (flailing
-        // jitter cancels out; the raw angular velocity is mostly joint-solver noise)
-        try {
-          const h = rag.head.translation(), pv = rag.pelvis.translation(), Ld = mode.L.dir;
-          const sx = h.x - pv.x, sy = h.y - pv.y, sz = h.z - pv.z, sd = sx * Ld.x + sz * Ld.z;
-          // (skip samples where the spine points sideways: its angle in the flight plane is meaningless there)
-          if (Math.hypot(sd, sy) > 0.45 * Math.hypot(sx, sy, sz)) {
-            const a = Math.atan2(sd, sy);
-            if (!st.upInit) { st.pitch0 = a; st.pitch = a; st.upInit = true; }
-            else { let da = a - st.pitchPrev; if (da > Math.PI) da -= 2 * Math.PI; else if (da < -Math.PI) da += 2 * Math.PI; st.pitch += da; }
-            st.pitchPrev = a; st.rot = Math.abs(st.pitch - st.pitch0);
-          }
-        } catch {}
         // V-STYLE: hold GAS in the air (autoplay: most of the flight) -> steadier body + a little lift on the flight carrier
         const v = mode.autoplay ? st.flyT > 0.35 && st.flyT < 2.6 : heldAction(mode, 'throttle');
         if (v && st.flyT > 0.15) {
@@ -507,7 +494,7 @@ export function createSkiJump(mode) {
         st.land = { d, upY, headUp, vn };
         const msg = d >= HS ? 'OVER THE HILL SIZE!' : d >= K ? 'PAST THE K-POINT!' : null;
         if (msg) { mode.flashSmall(msg); mode.cheer(); try { mode.stadium.show?.cheer?.(1); } catch {} }
-        console.log(`[stunt] skijump: landed d=${d.toFixed(1)} upY=${upY.toFixed(2)} headUp=${headUp.toFixed(2)} vn=${vn.toFixed(1)} rot=${st.rot.toFixed(2)} vstyle=${st.vT.toFixed(2)}s`);
+        console.log(`[stunt] skijump: landed d=${d.toFixed(1)} upY=${upY.toFixed(2)} headUp=${headUp.toFixed(2)} vn=${vn.toFixed(1)} vstyle=${st.vT.toFixed(2)}/${st.flyT.toFixed(2)}s`);
       }
     },
     done(R) { return !!R.touchdown && R.t - R.touchdownT > 2.8; },
@@ -515,7 +502,9 @@ export function createSkiJump(mode) {
       const L = st.land || { d: Math.max(0, mode.frameOf(R.pos, fa).s), upY: 0, headUp: 0, vn: 20 };
       const d = Math.round(L.d * 2) / 2;
       // style deductions (each judge then adds a little personal taste)
-      let ded = Math.min(6, Math.max(0, st.rot - 0.7) * 1.4);
+      // flight form = how much of the flight was flown in V-STYLE (a measured ragdoll tumble was mostly flail noise)
+      const vFrac = st.flyT > 0.3 ? clamp(st.vT / Math.max(0.3, st.flyT - 0.3), 0, 1) : 1;
+      let ded = (1 - vFrac) * 3.5;
       let note = '';
       if (L.upY < -0.2 || L.headUp < -0.35) { ded += 5; note = 'Landed on his head. Classic.'; }
       else if (L.upY < 0.45) { ded += 2.5; note = 'A sideways landing. Bold choice.'; }
