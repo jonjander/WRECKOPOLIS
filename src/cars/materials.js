@@ -97,6 +97,8 @@ export function carGlassMaterial() {
 }
 function makeGlassMaterial() {
   const m = new THREE.MeshStandardMaterial({ color: 0xffffff, map: glassTexture(), vertexColors: true, roughness: 0.3, metalness: 0.15, transparent: true, opacity: 0.74, envMapIntensity: 1.8, depthWrite: false, side: THREE.DoubleSide });
+  // flat panels: one pass instead of back+front (three.js re-ran getProgram twice per glass mesh per frame, FIX-PERF3)
+  m.forceSinglePass = true;
   const crack = { value: crackTexture() };
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uCrack = crack;
