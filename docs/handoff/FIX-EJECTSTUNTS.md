@@ -175,14 +175,34 @@ node src/modes/stunts/catalog.test.mjs   # real EVENT_TYPES + 200 cup playlists 
 ## Evidence
 (final runs on the merged branch, autodrive, 3 attempts each, 0 errors — see the table below)
 
-EVIDENCE_TABLE
+| Event | Attempt 1 / 2 / 3 (autodrive, merged branch) | Errors |
+|---|---|---|
+| BROOM BROOM | 57 (WHITE RING 3.9 m) / 83 (RED RING 1.5 m) / 88 (BUTTON!) — swept 7.0 / 3.8 / 4.4 s | 0 |
+| SPLIT THE UPRIGHTS | 84 (GOOD, 60 m) / 110 (GOOD, 85 m) / 0 (SHORT! at 110 m) | 0 |
+| BLAZING HOOPS | 0 (MISSED THE FIRE, held to the lip at 48°) / 56 (1 hoop) / 81 (1 hoop); earlier run 290 (HAT TRICK) / 177 / 180 | 0 |
+| SNOW WAY! | 130.0 (137.5 m) / 104.7 (126.5 m) / 107.4 (123.0 m) after the final style change; lobby run 86.8 (108.5 m) / 116.8 (126 m) | 0 |
+| BULLSEYE BLAST | 25 (OUTER BULL) / 3 / 0 (MISS); earlier run 50 (BULLSEYE) / 0 / 0 | 0 |
+
+- Real lobby ONE EVENT path: `--host --ai=2 --lobbyEvent=stunt:skijump --autoevent=tournament` logged
+  `[session] load-event #0 stunt:skijump`. The venue was built and the event played with 3 players (2 CPUs).
+- Screenshots (scratch/, git-ignored), all looked at:
+  - every venue from a `--venueCam` overview;
+  - aim phase from the run-up (field goal posts / hoops / board / ski-jump inrun all readable);
+  - flights: field goal over the bar ("IT'S GOOD!"), the burning hoops fly-through, ski-jump TV cam past the K-point,
+    curling sweepers on the ice, the darts THUNK;
+  - the ski-jump done-orbit with flags lifted onto the hill.
+- Post-merge (main @ 6e9a1c8) smoke run: curling loads and scores (66, RED RING 3.1 m).
 
 - Catalog/lobby/cup (node, real `EVENT_TYPES` + real `SessionCore.makePlaylist` / `singleEventDef`):
   - all 10 stunts are in `EVENT_TYPES`;
   - in 200 seeded 12-event cups each stunt is picked 176-187 times;
   - ONE EVENT `stunt:curling|fieldgoal|ringoffire|skijump|darts` resolves to itself.
 - Perf, ski jump at 1280×720 high: 59.3 fps avg, 57-77 draw calls, ~150k tris.
-- `node src/modes/stunts/ghosts.test.mjs`: 49 passed, 0 failed. `--uiTest`: see below.
+- `node src/modes/stunts/ghosts.test.mjs`: 49 passed, 0 failed.
+- `--uiTest`: DONE fails=0.
+- `node src/modes/stunts/catalog.test.mjs`: all passed.
+- Chromium prints `persistent_cache_sandboxed_file_factory ... Failed to open persistent cache files` when several
+  test instances share the cache. That comes from Electron, not the game.
 
 ## Known issues / notes
 - StuntMode's pain callouts include "FACE, MEET GRASS" on snow and ice. That list is in StuntMode, which is not my file.
