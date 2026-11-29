@@ -175,10 +175,11 @@ export class AudioSystem {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) throw new Error('no WebAudio');
-      // FIX-AUDIO: 'balanced' (~20 ms device buffer instead of ~10 ms): a render quantum that runs late during a big pile-up
-      // (or a busy PC) no longer underruns into an audible dropout. --audioLatency=interactive|balanced|playback|<seconds>
+      // FIX-AUDIO: 20 ms device buffer instead of 'interactive' (10 ms on Windows; 'balanced' maps to the same 10 ms there):
+      // twice the slack before a late render quantum (big pile-up, busy PC) becomes an audible dropout, for +10 ms latency.
+      // --audioLatency=interactive|balanced|playback|<seconds> overrides (A/B tests).
       const lh = envArgs().audioLatency;
-      this.ctx = new AC({ latencyHint: lh ? (isFinite(+lh) ? +lh : String(lh)) : 'balanced' });
+      this.ctx = new AC({ latencyHint: lh ? (isFinite(+lh) ? +lh : String(lh)) : 0.02 });
       await this._setupGraph();
       this._subscribe();
       this._gestureResume();
@@ -248,7 +249,8 @@ export class AudioSystem {
   }
 
   _makeImpulse() {
-    const ctx = this.ctx, sr = ctx.sampleRate, len = Math.floor(sr * 1.6);
+    // FIX-AUDIO: 1.2 s instead of 1.6 s (the tail past 1.2 s is below -32 dB, faded out): ~25 % less convolution work
+    const ctx = this.ctx, sr = ctx.sampleRate, len = Math.floor(sr * 1.2), fade = Math.floor(sr * 0.15);
     const buf = ctx.createBuffer(2, len, sr);
     const R = makeRand(4242);
     for (let ch = 0; ch < 2; ch++) {
@@ -258,7 +260,7 @@ export class AudioSystem {
         const t = i / sr;
         const cut = 0.6 * Math.exp(-t * 2.2) + 0.05;   // darker tail
         lp += ((R() * 2 - 1) - lp) * cut;
-        d[i] = lp * Math.exp(-t / 0.32) * (t < 0.012 ? t / 0.012 : 1);
+        d[i] = lp * Math.exp(-t / 0.32) * (t < 0.012 ? t / 0.012 : 1) * (i > len - fade ? (len - i) / fade : 1);
       }
       // building slap-back early reflections
       for (const [ms, a] of [[17, 0.5], [31, 0.35], [47, 0.3], [73, 0.22], [109, 0.15]]) {
@@ -393,7 +395,8 @@ export class AudioSystem {
     list.length = 0;
     for (const cs of this.cars.values()) {
       cs.score = cs.car === focus ? -1 : cs.dist * (cs.voice ? 0.8 : 1);
-      if (cs.dist > 400 && cs.car !== focus) cs.score = 1e9;
+      // FIX-AUDIO: no engine voice beyond ~200 m (inaudible under the near cars anyway; 20 % hysteresis for holders)
+      if (cs.dist > (cs.voice ? 240 : 200) && cs.car !== focus) cs.score = 1e9;
       list.push(cs);
     }
     list.sort(byScore);

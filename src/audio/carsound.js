@@ -268,7 +268,9 @@ export class CarSound {
 
     // ---- drivetrain whine
     const spd = Math.abs(num(car.speed));
-    const wg = car.wrecked ? 0 : 0.022 * Math.min(1, spd / 18) * (0.35 + 0.65 * thr) * (isFocus ? 1 : 0.5);
+    // FIX-AUDIO layer LOD: rolling road noise / gearbox whine / gravel of OTHER cars are inaudible past a few dozen metres
+    const nearL = isFocus || d < 45, midL = isFocus || d < 70;
+    const wg = car.wrecked || !nearL ? 0 : 0.022 * Math.min(1, spd / 18) * (0.35 + 0.65 * thr) * (isFocus ? 1 : 0.5);
     setPc(vo, 'whG', vo.whineG.gain, wg, now, 0.08);
     if (wg > 1e-4) setPc(vo, 'whF', vo.whine.frequency, Math.max(20, spd * 31 * this.doppler * slowRate), now, 0.05, 0.005);
 
@@ -309,10 +311,10 @@ export class CarSound {
     }
     const scrub = (1 - looseF) * cf * smooth(1.0, 4.5, latMax) * Math.min(1, sp / 8) * 0.25; // tyre scrub texture on asphalt
     const crunch = looseF * cf * Math.min(1, sp / 22 * 0.7 + slipAmt * 0.8) + scrub;
-    vo.setLoop(vo.gravel, crunch * 0.32 * fxF, now, tc);
+    vo.setLoop(vo.gravel, midL ? crunch * 0.32 * fxF : 0, now, tc);
     if (vo.gravel.on) setPc(vo, 'grR', vo.gravel.src.playbackRate, (0.7 + Math.min(0.6, sp / 40)) * slowRate, now, 0.1, 0.01);
     const roadAmt = cf * Math.min(1, sp / 35);
-    vo.setLoop(vo.road, roadAmt * (looseF > 0.5 ? 0.25 : 0.5) * (isFocus ? 1 : 0.6), now, tc);
+    vo.setLoop(vo.road, nearL ? roadAmt * (looseF > 0.5 ? 0.25 : 0.5) * (isFocus ? 1 : 0.6) : 0, now, tc);
     if (vo.road.on) setPc(vo, 'rdF', vo.road.f.frequency, 160 + sp * 9, now, 0.1, 0.01);
     // wind: only for the camera car (air rushing past the camera)
     const windAmt = isFocus ? Math.min(1, (sp / 45) * (sp / 45)) : 0;
