@@ -13,6 +13,22 @@ import { TRACKS } from '../world/tracks.js';
 import * as MODES from '../modes/index.js';
 import { GaragePreview } from './garagePreview.js';
 import { fakeLobbyState, fakeResults, fakeStandings } from './fakeData.js';
+import { touchEnv } from './touch.js';
+import { tilt } from './touchControls.js';
+
+// FIX-TOUCH: what the touch player reads instead of key names, and the touch controls card / help table
+const tKey = (key, touch = 'TAP') => (touchEnv.active ? touch : `<span class="wk-key">${key}</span>`);
+const TOUCH_CONTROLS = [
+  ['STEER', 'LEFT THUMB: SLIDE ◀ ▶ (OR TILT THE PHONE)'],
+  ['GAS  ·  BRAKE + REVERSE', 'RIGHT PEDALS (SLIDE BETWEEN THEM)'],
+  ['NITRO', 'BLUE BUTTON ABOVE GAS (KEEPS THE GAS ON)'],
+  ['HANDBRAKE', 'YELLOW BUTTON ABOVE BRAKE'],
+  ['LAUNCH DRIVER (STUNTS)', 'HOLD EJECT · LET GO = LAUNCH · TAP IN THE AIR = HOP'],
+  ['LOOK BACK  ·  RESPAWN  ·  CAMERA', 'TOP RIGHT: LOOK · RESET · CAM'],
+  ['SCOREBOARD  ·  PAUSE', 'TOP RIGHT: TABLE · PAUSE'],
+  ['MENUS', 'TAP TO PICK · TAP ◀ / ▶ HALF TO CHANGE · BACK TOP LEFT'],
+];
+const isEnterKey = (e) => e.code === 'Enter' || e.code === 'NumpadEnter' || e.key === 'Enter'; // iOS keyboards send code ''
 
 // ------------------------------------------------------------------ catalogs (defensive)
 export function stuntList() {
@@ -315,11 +331,16 @@ export class HelpScreen extends Screen {
     super(ui, data);
     this.from = data.from || 'main';
     if (this.from === 'pause') this.el.appendChild(h('div', 'wk-dim'));
-    this.title('HOW TO PLAY', 'KEYBOARD · GAMEPAD');
+    const touch = touchEnv.active;
+    this.title('HOW TO PLAY', touch ? 'TOUCH CONTROLS' : 'KEYBOARD · GAMEPAD');
     const wrap = h('div', 'wk-help');
-    const ctl = CONTROLS.map(([a, k, p], i) => `<div class="r" style="--i:${i}"><span class="a">${escapeHtml(a)}</span><span class="k">${escapeHtml(k)}</span><span class="k p">${escapeHtml(p)}</span></div>`).join('');
-    const basics = BASICS.map(([t, d], i) => `<div class="b" style="--i:${i + 4}"><span class="wk-tag">${escapeHtml(t)}</span><span>${escapeHtml(d)}</span></div>`).join('');
-    wrap.innerHTML = `<div class="wk-panel c1"><div class="wk-unskew"><div class="r hd"><span class="a">ACTION</span><span class="k">KEYBOARD</span><span class="k p">GAMEPAD</span></div>${ctl}</div></div>
+    const ctl = touch
+      ? TOUCH_CONTROLS.map(([a, k], i) => `<div class="r t" style="--i:${i};grid-template-columns:1fr 1.5fr"><span class="a">${escapeHtml(a)}</span><span class="k">${escapeHtml(k)}</span></div>`).join('')
+      : CONTROLS.map(([a, k, p], i) => `<div class="r" style="--i:${i}"><span class="a">${escapeHtml(a)}</span><span class="k">${escapeHtml(k)}</span><span class="k p">${escapeHtml(p)}</span></div>`).join('');
+    const basics = BASICS.map(([t, d], i) => `<div class="b" style="--i:${i + 4}"><span class="wk-tag">${escapeHtml(t)}</span><span>${escapeHtml(touch ? d.replace(/HOLD CTRL/g, 'HOLD EJECT') : d)}</span></div>`).join('');
+    const hd = touch ? '<div class="r hd" style="grid-template-columns:1fr 1.5fr"><span class="a">ACTION</span><span class="k">TOUCH</span></div>'
+      : '<div class="r hd"><span class="a">ACTION</span><span class="k">KEYBOARD</span><span class="k p">GAMEPAD</span></div>';
+    wrap.innerHTML = `<div class="wk-panel c1"><div class="wk-unskew">${hd}${ctl}</div></div>
       <div class="wk-panel c2"><div class="wk-unskew"><div class="wk-tag" style="background:var(--y);color:var(--ink)">THE BASICS</div>${basics}</div></div>`;
     this.el.appendChild(wrap);
     this.menu = new Menu(ui, [{ label: 'GOT IT!', cls: 'go', action: () => this.back() }], { onBack: () => this.back() });
@@ -483,7 +504,7 @@ export class LobbyScreen extends Screen {
     this.el.appendChild(head);
     this.code = String(code);
     const codeEl = head.querySelector('.wk-code'); codeEl.classList.add('wk-i'); codeEl.style.cursor = 'pointer'; codeEl.title = 'Click to copy'; codeEl.onclick = () => this.copyCode();
-    const col = h('div', 'wk-col-left'); col.style.top = '10.5rem'; col.style.width = '33rem';
+    const col = h('div', 'wk-col-left wk-lobby-col'); col.style.top = '10.5rem'; col.style.width = '33rem';
     const kindsOpts = [{ value: 'all', label: 'EVERYTHING' }, { value: 'race', label: 'RACES ONLY' }, { value: 'derby,race', label: 'NO STUNTS' }, { value: 'derby,stunt', label: 'CARNAGE ONLY' }, { value: 'race,stunt', label: 'NO DERBY' }];
     this.kindsOpts = kindsOpts;
     // PLAY: WRECK CUP (mixed playlist) or ONE EVENT (host picks the exact type + track/arena/stunt; replicated in
@@ -528,7 +549,7 @@ export class LobbyScreen extends Screen {
     ], { onBack: () => this.back() });
     col.appendChild(this.menu.el); this.el.appendChild(col);
     // players
-    const pl = h('div', 'wk-card'); pl.style.cssText = 'left:39rem;right:auto;top:10.5rem;width:44rem';
+    const pl = h('div', 'wk-card wk-lobby-drivers'); pl.style.cssText = 'left:39rem;right:auto;top:10.5rem;width:44rem';
     const pp = h('div', 'wk-panel'); pp.style.padding = '1rem 1.4rem';
     const pu = h('div', 'wk-unskew'); pp.appendChild(pu); pl.appendChild(pp); this.el.appendChild(pl);
     pu.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center"><div class="wk-tag" style="background:var(--y);color:var(--ink)">DRIVERS</div><div class="wk-hint cnt"></div></div><div class="wk-hint next" style="margin-top:.5rem;color:var(--c);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="wk-list" style="margin-top:.5rem"></div><div class="wk-hint auto" style="margin-top:.6rem;color:var(--y)"></div>';
@@ -546,13 +567,18 @@ export class LobbyScreen extends Screen {
     });
     // chat
     const chat = h('div', 'wk-chat wk-panel wk-i');
-    chat.innerHTML = '<div class="wk-unskew" style="display:flex;flex-direction:column;height:100%"><div class="wk-tag" style="align-self:flex-start">TRASH TALK</div><div class="log"></div><input class="wk-input" maxlength="120" placeholder="Press T to talk trash…"></div>';
+    // (touch: a SEND button next to the field + the phone keyboard's "send" key; the panel jumps above the keyboard, touchStyles)
+    chat.innerHTML = `<div class="wk-unskew" style="display:flex;flex-direction:column;height:100%"><div class="wk-tag" style="align-self:flex-start">TRASH TALK</div><div class="log"></div><div class="row"><input class="wk-input" maxlength="120" placeholder="${touchEnv.active ? 'Tap here to talk trash…' : 'Press T to talk trash…'}" enterkeyhint="send" autocomplete="off" autocorrect="on"><span class="send">SEND</span></div></div>`;
     this.chatLog = chat.querySelector('.log'); this.chatIn = chat.querySelector('input');
+    const sendNow = (keepOpen) => { const t = this.chatIn.value.trim(); if (t) this.sendChat(t); this.chatIn.value = ''; if (!keepOpen) this.chatIn.blur(); };
     this.chatIn.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.code === 'Enter' || e.code === 'NumpadEnter') { const t = this.chatIn.value.trim(); if (t) this.sendChat(t); this.chatIn.value = ''; this.chatIn.blur(); e.preventDefault(); }
+      if (isEnterKey(e)) { sendNow(false); e.preventDefault(); }
       else if (e.code === 'Escape') { this.chatIn.blur(); e.preventDefault(); }
     });
+    const sendBtn = chat.querySelector('.send');
+    sendBtn.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the keyboard up while tapping SEND
+    sendBtn.addEventListener('click', () => { sendNow(true); });
     this.el.appendChild(chat);
     this.chatLines = [];
     this.subs.on('net:chat', (m = {}) => this.addChat(m.name || playerName(this.game, m.from || m.playerId), m.text));
@@ -732,7 +758,7 @@ export class LoadingScreen extends Screen {
     if (this.t > 8) {
       if (this.escEl.classList.contains('wk-hide')) {
         this.escEl.classList.remove('wk-hide'); this.escEl.classList.add('wk-i'); this.escEl.style.cursor = 'pointer';
-        this.escEl.innerHTML = `TAKING A WHILE… <span class="wk-key">ESC</span> ${this.game.session?.isOnline ? 'LEAVE SESSION' : 'BACK TO MENU'}`;
+        this.escEl.innerHTML = `TAKING A WHILE… ${tKey('ESC', 'TAP HERE:')} ${this.game.session?.isOnline ? 'LEAVE SESSION' : 'BACK TO MENU'}`;
         this.escEl.onclick = () => this.back();
       }
       if (this.game.input.pressed('back')) this.back();
@@ -804,6 +830,11 @@ export class ResultsScreen extends Screen {
     }
     this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint wk-i'); this.hintTxt.style.cursor = 'pointer'; this.hintTxt.onclick = () => this.confirm();
     this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
+    // touch: tap anywhere = ENTER; RACE AGAIN (R) gets its own button
+    const tap = h('div', 'wk-tapcatch'); tap.onclick = () => this.confirm(); this.el.prepend(tap);
+    this.againBtn = h('span', 'wk-hint wk-i alt wk-hide', '↻ RACE AGAIN'); this.againBtn.style.cursor = 'pointer';
+    this.againBtn.onclick = (e) => { e.stopPropagation(); if (this.t >= 0.6) { this.ui.sfx('select'); this.ui.restart(); } };
+    this.hint.appendChild(this.againBtn);
     this.t = 0; this.escArmed = 0;
   }
   update(dt) {
@@ -815,13 +846,15 @@ export class ResultsScreen extends Screen {
     let left = null;
     try { left = st?.deadline ? sess.secondsLeft?.() ?? Math.max(0, (st.deadline - g.net.time()) / 1000) : null; } catch {}
     const nextWhat = this.tournament && !this.lastEvent ? 'NEXT EVENT' : this.tournament ? 'PODIUM' : 'LOBBY';
+    const T = touchEnv.active; // touch: "TAP TO …" (the whole screen is the button), RACE AGAIN is its own button
     let txt;
-    if (left !== null && left !== undefined) txt = `${nextWhat} IN ${Math.ceil(left)}…` + (canAdvance ? '  <span class="wk-key">ENTER</span> SKIP' : '');
-    else if (this.tournament && !this.lastEvent) txt = canAdvance ? '<span class="wk-key">ENTER</span> NEXT EVENT' : 'NEXT EVENT COMING UP…';
-    else if (this.tournament) txt = canAdvance ? '<span class="wk-key">ENTER</span> TO THE PODIUM' : 'WAITING FOR THE LEADER…';
-    else txt = canAdvance ? '<span class="wk-key">ENTER</span> CONTINUE' + (!online ? '  ·  <span class="wk-key">R</span> RACE AGAIN' : '') : 'WAITING FOR THE LEADER…';
-    if (this.escArmed > 0) { this.escArmed -= dt; txt = online ? 'PRESS <span class="wk-key">ESC</span> AGAIN TO LEAVE THE SESSION' : 'PRESS <span class="wk-key">ESC</span> AGAIN TO QUIT THE CUP'; }
+    if (left !== null && left !== undefined) txt = `${nextWhat} IN ${Math.ceil(left)}…` + (canAdvance ? (T ? '  TAP TO SKIP' : '  <span class="wk-key">ENTER</span> SKIP') : '');
+    else if (this.tournament && !this.lastEvent) txt = canAdvance ? (T ? 'TAP: NEXT EVENT' : '<span class="wk-key">ENTER</span> NEXT EVENT') : 'NEXT EVENT COMING UP…';
+    else if (this.tournament) txt = canAdvance ? (T ? 'TAP: TO THE PODIUM' : '<span class="wk-key">ENTER</span> TO THE PODIUM') : 'WAITING FOR THE LEADER…';
+    else txt = canAdvance ? (T ? 'TAP TO CONTINUE' : '<span class="wk-key">ENTER</span> CONTINUE' + (!online ? '  ·  <span class="wk-key">R</span> RACE AGAIN' : '')) : 'WAITING FOR THE LEADER…';
+    if (this.escArmed > 0) { this.escArmed -= dt; txt = T ? (online ? 'TAP BACK AGAIN TO LEAVE THE SESSION' : 'TAP BACK AGAIN TO QUIT THE CUP') : online ? 'PRESS <span class="wk-key">ESC</span> AGAIN TO LEAVE THE SESSION' : 'PRESS <span class="wk-key">ESC</span> AGAIN TO QUIT THE CUP'; }
     setHtml(this.hintTxt, txt);
+    toggleCls(this.againBtn, 'wk-hide', !(T && !online && !this.tournament && canAdvance));
     if (this.t < 0.6) return;
     const inp = g.input;
     if (inp.pressed('confirm')) this.confirm();
@@ -889,6 +922,7 @@ export class PodiumScreen extends Screen {
     }
     this.hint = h('div', 'wk-foot'); this.hintTxt = h('span', 'wk-hint wk-i'); this.hintTxt.style.cursor = 'pointer'; this.hintTxt.onclick = () => this.confirm();
     this.hint.appendChild(this.hintTxt); this.el.appendChild(this.hint);
+    const tap = h('div', 'wk-tapcatch'); tap.onclick = () => this.confirm(); this.el.prepend(tap); // touch: tap anywhere = ENTER
     this.t = 0;
     this.ui.sfx('crowd_cheer');
   }
@@ -898,7 +932,8 @@ export class PodiumScreen extends Screen {
     let left = null;
     try { left = sess?.state?.deadline ? sess.secondsLeft?.() : null; } catch {}
     const lead = !online || sess.isLeader;
-    setHtml(this.hintTxt, left !== null && left !== undefined ? `BACK TO THE LOBBY IN ${Math.ceil(left)}…${lead ? '  <span class="wk-key">ENTER</span> SKIP' : ''}` : lead ? '<span class="wk-key">ENTER</span> CONTINUE' : 'WAITING FOR THE LEADER…');
+    const T = touchEnv.active;
+    setHtml(this.hintTxt, left !== null && left !== undefined ? `BACK TO THE LOBBY IN ${Math.ceil(left)}…${lead ? (T ? '  TAP TO SKIP' : '  <span class="wk-key">ENTER</span> SKIP') : ''}` : lead ? (T ? 'TAP TO CONTINUE' : '<span class="wk-key">ENTER</span> CONTINUE') : 'WAITING FOR THE LEADER…');
     if (this.t < 1) return;
     if (g.input.pressed('confirm')) this.confirm();
     else if (g.input.pressed('back')) this.back();
@@ -991,15 +1026,57 @@ export class OptionsScreen extends Screen {
       tog('FULLSCREEN', 'fullscreen'),
       { label: 'CAMERA', type: 'select', options: camNames.map((n, i) => ({ value: i, label: n })), get: () => settings.cameraMode | 0, set: (v) => { settings.cameraMode = v; } },
       tog('BLOOD MODE', 'bloodMode', () => {}), tog('GORE', 'gore', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
+      // FIX-TOUCH: only on phones / touch screens (the desktop list is unchanged)
+      ...this.touchItems(),
       { label: 'BACK', cls: 'small', action: () => this.back() },
     ], { onBack: () => this.back() });
     col.appendChild(this.menu.el); this.el.appendChild(col);
     const c = this.card();
-    c.innerHTML = `<div class="wk-tag" style="background:var(--c);color:var(--ink)">CONTROLS</div><div class="desc" style="font-size:1.45rem;line-height:1.25">
+    c.innerHTML = touchEnv.active
+      ? `<div class="wk-tag" style="background:var(--c);color:var(--ink)">TOUCH CONTROLS</div><div class="desc" style="font-size:1.45rem;line-height:1.25">
+      LEFT THUMB: SLIDE TO STEER (OR STEERING: TILT)<br>RIGHT THUMB: GAS · BRAKE · NITRO · HANDBRAKE<br>SLIDE BETWEEN THEM WITHOUT LIFTING<br>
+      STUNTS: HOLD EJECT, LET GO = LAUNCH<br>TOP RIGHT: LOOK · RESET · CAM · TABLE · PAUSE<br><span style="opacity:.8">TILT: HOLD THE PHONE LEVEL, THEN CALIBRATE</span></div>`
+      : `<div class="wk-tag" style="background:var(--c);color:var(--ink)">CONTROLS</div><div class="desc" style="font-size:1.45rem;line-height:1.25">
       <span class="wk-key">W/S</span> GAS / BRAKE · <span class="wk-key">A/D</span> STEER<br><span class="wk-key">CTRL</span> NITRO · <span class="wk-key">SPACE</span> HANDBRAKE<br>
       <span class="wk-key">R</span> RESPAWN · <span class="wk-key">C</span> CAMERA · <span class="wk-key">B</span> LOOK BACK<br><span class="wk-key">E</span> LAUNCH DRIVER · <span class="wk-key">TAB</span> SCORES<br>
       <span class="wk-key">F11</span> FULLSCREEN · GAMEPADS WELCOME<br><span style="opacity:.8">FULL LIST: MAIN MENU → HOW TO PLAY</span></div>`;
     this.foot(['<span class="wk-key">◀ ▶</span> ADJUST', '<span class="wk-key">ESC</span> BACK']);
+  }
+  /** Touch settings (FIX-TOUCH): STEERING touch/tilt (+ sensitivity, calibrate), on-screen controls size + opacity. */
+  touchItems() {
+    const ui = this.ui;
+    const touchUi = () => touchEnv.active || touchEnv.device;
+    const tiltOn = () => touchUi() && settings.touchSteer === 'tilt';
+    return [
+      { label: 'STEERING', type: 'select', hidden: () => !touchUi(), options: [{ value: 'touch', label: 'TOUCH SLIDER' }, { value: 'tilt', label: 'TILT PHONE' }],
+        get: () => (settings.touchSteer === 'tilt' ? 'tilt' : 'touch'),
+        set: (v) => {
+          if (v !== 'tilt') { settings.touchSteer = 'touch'; return; }
+          settings.touchSteer = 'tilt';
+          // iOS asks for motion access: must happen inside this tap
+          tilt.request().then((ok) => {
+            if (!ok) { settings.touchSteer = 'touch'; ui.toast('Tilt needs motion access — allow it for this site in Settings, then try again', { type: 'warn', ms: 4000 }); }
+            else ui.toast('TILT ON — hold the phone like a wheel, then CALIBRATE', { type: 'good', ms: 3000 });
+            this.menu?.refresh();
+          });
+        } },
+      { label: 'TILT SENSITIVITY', type: 'select', hidden: () => !tiltOn(), options: [{ value: 'low', label: 'LOW' }, { value: 'normal', label: 'NORMAL' }, { value: 'high', label: 'HIGH' }],
+        get: () => settings.tiltSens || 'normal', set: (v) => { settings.tiltSens = v; } },
+      { label: 'CALIBRATE TILT', hidden: () => !tiltOn(), sub: () => (tilt.rel === null ? 'NO SENSOR YET' : `${Math.round(tilt.rel - (Number(settings.tiltCalib) || 0))}°`),
+        action: () => {
+          if (tilt.needsGesture()) { tilt.request(); return; }
+          tilt.start();
+          ui.toast(tilt.calibrate() ? 'Straight ahead = how you hold it now' : 'No tilt sensor data yet — move the phone a bit and try again', { type: tilt.rel === null ? 'warn' : 'good' });
+        } },
+      { label: 'CONTROLS SIZE', type: 'select', hidden: () => !touchUi(), options: [{ value: 's', label: 'SMALL' }, { value: 'm', label: 'MEDIUM' }, { value: 'l', label: 'LARGE' }],
+        get: () => settings.touchSize || 'm', set: (v) => { settings.touchSize = v; } },
+      { label: 'CONTROLS OPACITY', type: 'slider', step: 0.05, hidden: () => !touchUi(), get: () => settings.touchAlpha ?? 0.8, set: (v) => { settings.touchAlpha = Math.max(0.25, v); } },
+    ];
+  }
+  update(dt) {
+    super.update(dt);
+    // live tilt angle on the CALIBRATE row
+    if (settings.touchSteer === 'tilt' && touchEnv.active) { this._tAcc = (this._tAcc || 0) + dt; if (this._tAcc > 0.25) { this._tAcc = 0; this.menu.refresh(); } }
   }
   back() { this.ui.show(this.from === 'pause' ? 'pause' : this.from); }
 }

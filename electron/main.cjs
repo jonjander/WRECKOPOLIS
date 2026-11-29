@@ -43,7 +43,7 @@ const args = parseArgs(process.argv.slice(1));
 
 // Automated test/debug runs (any test flag) are MUTED, OFF-SCREEN, never steal focus and never take the player's own
 // settings slot — the owner plays other things (or the game itself) while agents test. --visible opts out.
-const TEST_FLAGS = ['timeout', 'exitAfter', 'quick', 'dev', 'menuShot', 'uiTest', 'shot', 'shots', 'autodrive', 'host', 'join', 'autostart', 'audioTest', 'updTest', 'fakeBuild'];
+const TEST_FLAGS = ['timeout', 'exitAfter', 'quick', 'dev', 'menuShot', 'uiTest', 'shot', 'shots', 'autodrive', 'host', 'join', 'autostart', 'audioTest', 'updTest', 'fakeBuild', 'touchSim', 'touchTest'];
 const testMode = !args.visible && TEST_FLAGS.some((k) => args[k] !== undefined);
 if (testMode) {
   app.commandLine.appendSwitch('mute-audio');
@@ -178,7 +178,8 @@ function createWindow() {
   });
   Menu.setApplicationMenu(null);
   if (testMode && !args.hidden) win.once('ready-to-show', () => { try { win.showInactive(); win.setPosition(offX, 0); } catch {} });
-  win.loadFile(path.join(__dirname, '..', 'index.html'));
+  const load = () => win.loadFile(path.join(__dirname, '..', 'index.html'));
+  if (args.touchSim) setupTouchSim(win).then(load, load); else load();
 
   win.webContents.on('console-message', (event, ...rest) => {
     // Electron >= 35 passes a details object; older passes (level, message, line, sourceId)
@@ -217,6 +218,43 @@ ipcMain.on('capture', async (e, outPath) => {
     fs.writeFileSync(outPath, img.toPNG());
     e.returnValue = true;
   } catch (err) { e.returnValue = String(err); }
+});
+
+// FIX-TOUCH test hook (test runs only): --touchSim[=932x430@3] emulates a phone through the DevTools protocol (mobile
+// viewport, DPR, touch screen, optional --safeArea=top,right,bottom,left insets) and lets the renderer dispatch real
+// multi-touch input + take emulated-viewport screenshots (src/ui/touchtest.js, docs/handoff/FIX-TOUCH.md).
+let touchDbg = null, touchVp = { width: 932, height: 430 };
+async function setupTouchSim(w) {
+  const m = /^(\d+)x(\d+)(?:@([\d.]+))?$/.exec(typeof args.touchSim === 'string' ? args.touchSim : '') || [];
+  const width = parseInt(m[1] || 932, 10), height = parseInt(m[2] || 430, 10), dpr = parseFloat(m[3] || 3);
+  touchVp = { width, height };
+  const dbg = w.webContents.debugger;
+  try { await w.loadURL('about:blank'); } catch {} // the protocol needs a live page target before the overrides apply
+  try { dbg.attach('1.3'); } catch (err) { process.stderr.write('[touchsim] attach failed ' + err + '\n'); return; }
+  touchDbg = dbg;
+  const send = (cmd, p) => dbg.sendCommand(cmd, p).catch((err) => process.stdout.write(`[touchsim] ${cmd} failed: ${err.message || err}\n`));
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: true, screenWidth: width, screenHeight: height, screenOrientation: { type: 'landscapePrimary', angle: 90 } });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'pointer', value: 'coarse' }, { name: 'hover', value: 'none' }] });
+  if (args.safeArea) {
+    const [top, right, bottom, left] = String(args.safeArea).split(',').map((v) => parseInt(v, 10) || 0);
+    await send('Emulation.setSafeAreaInsetsOverride', { insets: { top, right, bottom, left } });
+  }
+  process.stdout.write(`[touchsim] phone emulation ${width}x${height} @${dpr}x\n`);
+}
+ipcMain.handle('touch-sim', async (_e, type, points) => {
+  if (!touchDbg) return 'no touchSim';
+  try { await touchDbg.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: points || [] }); return true; } catch (err) { return String(err.message || err); }
+});
+ipcMain.handle('touch-shot', async (_e, outPath, scale = 0.5) => {
+  if (!touchDbg) return 'no touchSim';
+  try {
+    const clip = { x: 0, y: 0, width: touchVp.width, height: touchVp.height, scale };
+    const r = await touchDbg.sendCommand('Page.captureScreenshot', { format: 'png', clip });
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, Buffer.from(r.data, 'base64'));
+    return true;
+  } catch (err) { return String(err.message || err); }
 });
 
 // peer-to-peer auto-update: IPC for serving/installing builds, crash counter, relaunch (electron/updater.cjs)
