@@ -9,6 +9,7 @@
 import { quitApp, nodeRequire, args } from '../core/env.js';
 import { settings } from '../core/settings.js';
 import { touchEnv } from './touch.js';
+import { tilt as tiltState } from './touchControls.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const ipc = () => nodeRequire('electron').ipcRenderer;
@@ -31,16 +32,28 @@ export async function runTouchTest(ui) {
   const center = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, r }; };
   const tapAt = async (x, y, hold = 70) => { await touchEv('touchStart', [{ x, y, id: 1 }]); await wait(hold); await touchEv('touchEnd', []); await wait(160); };
   const tapEl = async (el, fx = 0.5) => { if (!el) { fails++; log('FAIL tap: no element'); return; } const r = el.getBoundingClientRect(); await tapAt(r.left + r.width * fx, r.top + r.height / 2); };
+  // wait until a menu row's slide-in / select-pop animations are over (slow frames under GPU load fooled a position check)
+  const settle = async (r) => { for (let k = 0; k < 40; k++) { const run = [r.wrap, r.row].some((e) => e.getAnimations().some((a) => a.playState === 'running' && a.effect?.getTiming?.().iterations !== Infinity)); if (!run) break; await wait(50); } await wait(60); };
   const row = (label) => ui.cur?.menu?.rows.find((r) => r.it.label === label || r.lab.textContent === label);
   // rows below the fold of a compact (scrolling) menu column get scrolled into view first (a thumb would swipe)
   const tapRow = async (label, fx = 0.3) => {
     const r = row(label); if (!check(!!r, `row "${label}" on ${ui.screen}`)) return;
     // rows slide in with a staggered animation: wait until this one has stopped moving (a thumb would too)
-    for (let k = 0, last = null; k < 30; k++) { const L = Math.round(r.row.getBoundingClientRect().left); if (L === last) break; last = L; await wait(60); }
+    await settle(r);
     const col = r.wrap.closest('.wk-col-left');
     if (col && col.scrollHeight > col.clientHeight + 2) { const a = r.wrap.getBoundingClientRect(), b = col.getBoundingClientRect(); if (a.top < b.top || a.bottom > b.bottom) { r.wrap.scrollIntoView({ block: 'center' }); await wait(150); } }
     if (args().touchDebug) { const b = r.row.getBoundingClientRect(), x = b.left + b.width * fx, y = b.top + b.height / 2, e = document.elementFromPoint(x, y); log('tapRow ' + label + ' @' + x.toFixed(0) + ',' + y.toFixed(0) + ' hits ' + (e && (e.className || e.tagName))); }
     await tapEl(r.row, fx);
+  };
+  const tapHalf = async (label, side) => {
+    const r = row(label); if (!check(!!r, `row "${label}" on ${ui.screen}`)) return;
+    await settle(r);
+    const col = r.wrap.closest('.wk-col-left');
+    if (col && col.scrollHeight > col.clientHeight + 2) { r.wrap.scrollIntoView({ block: 'center' }); await wait(150); }
+    const v = r.row.querySelector('.wk-val').getBoundingClientRect();
+    const x = side < 0 ? v.left + v.width * 0.3 : v.right - v.width * 0.3, y = v.top + v.height / 2;
+    if (args().touchDebug) { const e = document.elementFromPoint(x, y); log('tapHalf ' + label + ' ' + side + ' @' + x.toFixed(0) + ',' + y.toFixed(0) + ' val ' + v.left.toFixed(0) + '..' + v.right.toFixed(0) + ' hits ' + (e && (e.className || e.tagName))); }
+    await tapAt(x, y);
   };
   // CDP touch semantics (per point, like Puppeteer's touch handles): touchStart adds the listed fingers, touchMove moves
   // the listed ones, touchEnd lifts the listed ones (an empty touchEnd lifts every finger)
@@ -65,12 +78,12 @@ export async function runTouchTest(ui) {
     await wait(400);
     const qs = ui.cur.s;
     const k0 = qs.kind;
-    await tapRow('EVENT', 0.88); // right half of the value = ▶
+    await tapHalf('EVENT', 1); // right half of the value = ▶
     check(qs.kind !== k0, `EVENT ▶ half: ${k0} -> ${qs.kind}`);
-    await tapRow('EVENT', 0.6); // left half of the value = ◀
+    await tapHalf('EVENT', -1); // left half of the value = ◀
     check(qs.kind === k0, `EVENT ◀ half: back to ${qs.kind}`);
     const ai0 = qs.aiCount;
-    for (let i = 0; i < 4; i++) await tapRow('OPPONENTS', 0.6);
+    for (let i = 0; i < 4; i++) await tapHalf('OPPONENTS', -1);
     check(qs.aiCount === ai0 - 4, `OPPONENTS ◀ x4: ${ai0} -> ${qs.aiCount}`);
     await shot('quickrace');
     await tapEl(document.querySelector('.wk-tback'));
@@ -128,6 +141,39 @@ export async function runTouchTest(ui) {
     check(ui.hud.forceBoard === true, 'TABLE tap shows the scoreboard');
     await shot('race_table');
     await tapEl(tc.b.board);
+
+    // ---------------------------------------------------------------- tilt steering (DeviceOrientation override)
+    {
+      const cdp = (cmd, p) => ipc().invoke('touch-cdp', cmd, p);
+      // landscape (screen angle 90), screen tilted back 30 deg: beta 0 / gamma -60 = level; turned 10 deg clockwise
+      // (right) = beta 8.6 / gamma -59.6 (derivation in docs/handoff/FIX-TOUCH.md)
+      const prevSteer = settings.touchSteer, prevCal = settings.tiltCalib;
+      settings.touchSteer = 'tilt'; settings.tiltCalib = 0;
+      await tapAt(sx, sy); // first tap in tilt mode asks for motion access (iOS-style permission, needs a gesture)
+      await waitFor(() => tilt().listening, 1500);
+      log('orientation override: ' + await cdp('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: 0, gamma: -60 }) + ' listening=' + tilt().listening);
+      await wait(500);
+      const s0 = car.controls.steer;
+      await cdp('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: 8.6, gamma: -59.6 });
+      await wait(500);
+      const s1 = car.controls.steer;
+      await cdp('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: -8.6, gamma: -59.6 });
+      await wait(500);
+      const s2 = car.controls.steer;
+      check(Math.abs(s0) < 0.05 && s1 > 0.25 && s1 < 0.5 && s2 < -0.25 && s2 > -0.5, `TILT: level ${s0.toFixed(2)}, 10° right ${s1.toFixed(2)}, 10° left ${s2.toFixed(2)} (rel ${tilt().rel?.toFixed?.(1)}°)`);
+      await shot('race_tilt');
+      // calibrate on the left-tilted pose -> that is straight ahead now
+      tilt().calibrate(); await wait(400);
+      check(Math.abs(car.controls.steer) < 0.05, `TILT calibrate: steer ${car.controls.steer.toFixed(2)} at the new neutral (${settings.tiltCalib}°)`);
+      // thumb on the steering zone overrides the tilt
+      await touchEv('touchStart', [{ x: sx, y: sy, id: 1 }]);
+      for (let i = 1; i <= 5; i++) { await fingers([{ x: sx + i * 14, y: sy, id: 1 }]); await wait(25); }
+      await wait(300);
+      check(car.controls.steer > 0.8, `TILT + thumb: thumb wins (${car.controls.steer.toFixed(2)})`);
+      await touchEv('touchEnd', []);
+      settings.touchSteer = prevSteer || 'touch'; settings.tiltCalib = prevCal ?? 0;
+      await wait(300);
+    }
 
     // ---------------------------------------------------------------- pause / resume / quit
     await tapEl(tc.b.pause);
@@ -190,9 +236,9 @@ export async function runTouchTest(ui) {
     check(await waitFor(() => ui.screen === 'options', 1500), 'tap OPTIONS');
     check(!!row('STEERING') && row('STEERING').wrap.style.display !== 'none', 'touch rows (STEERING, CONTROLS SIZE...) shown');
     const s0 = settings.touchSize || 'm';
-    await tapRow('CONTROLS SIZE', 0.92);
+    await tapHalf('CONTROLS SIZE', 1);
     check((settings.touchSize || 'm') !== s0, `CONTROLS SIZE ▶ half: ${s0} -> ${settings.touchSize}`);
-    await tapRow('CONTROLS SIZE', 0.6);
+    await tapHalf('CONTROLS SIZE', -1);
     check((settings.touchSize || 'm') === s0, `CONTROLS SIZE ◀ half: back to ${settings.touchSize}`);
     const a0 = settings.touchAlpha ?? 0.8;
     const ar = row('CONTROLS OPACITY');
@@ -274,3 +320,4 @@ export async function runTouchTest(ui) {
 }
 
 function input() { return window.__game?.input || { touch: { held: new Set() } }; }
+function tilt() { return tiltState; }

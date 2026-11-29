@@ -367,7 +367,7 @@ export class GarageScreen extends Screen {
       { label: 'DONE', cls: 'go', action: () => this.back() },
     ], { onBack: () => this.back() });
     col.appendChild(this.menu.el);
-    const info = h('div', 'wk-panel'); info.style.cssText = 'margin-top:1.4rem;padding:1rem 1.4rem;width:34rem';
+    const info = h('div', 'wk-panel wk-garage-info'); info.style.cssText = 'margin-top:1.4rem;padding:1rem 1.4rem;width:34rem';
     this.info = h('div', 'wk-unskew'); info.appendChild(this.info);
     col.appendChild(info);
     this.sw = h('div', 'wk-swatches wk-i');

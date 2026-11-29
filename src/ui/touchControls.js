@@ -137,8 +137,6 @@ export class TouchControls {
   _start(e) {
     e.preventDefault(); // no emulated mouse / click, no scroll, no double-tap zoom, no magnifier
     touchEnv.lastTouch = performance.now(); input.usingTouch = true;
-    // iOS: motion access for TILT can only be asked from a tap
-    if (settings.touchSteer === 'tilt' && tilt.needsGesture() && tilt.granted === null) tilt.request();
     for (const t of e.changedTouches) {
       const ctl = this._ctlAt(t);
       if (!ctl) continue;
@@ -175,6 +173,8 @@ export class TouchControls {
 
   _end(e) {
     e.preventDefault();
+    // iOS (and newer Chromium): motion access for TILT can only be asked from a tap -> touchend is a user activation
+    if (settings.touchSteer === 'tilt' && tilt.needsGesture() && tilt.granted === null) tilt.request();
     for (const t of e.changedTouches) this.touches.delete(t.identifier);
     this._sync();
   }
@@ -196,8 +196,10 @@ export class TouchControls {
     if (ctl === 'reset') input.touchTap('reset');
     else if (ctl === 'cam') input.touchTap('camera');
     else if (ctl === 'pause') input.touchTap('pause');
-    else if (ctl === 'board') { const hud = this.ui.hud; hud.forceBoard = !hud.forceBoard; }
+    else if (ctl === 'board') { const hud = this.ui.hud; hud.forceBoard = !hud.forceBoard; this._board = hud.forceBoard; }
   }
+  /** Close the scoreboard if the TABLE button opened it (new event / overlay hidden). */
+  _boardOff() { if (this._board && this.ui.hud) this.ui.hud.forceBoard = false; this._board = false; }
 
   /** Held actions / pedals from the current touches. */
   _sync() {
@@ -240,10 +242,10 @@ export class TouchControls {
     if (on !== this.visible) {
       this.visible = on;
       toggleCls(this.el, 'on', on);
-      if (!on) { this.releaseAll(); if (ui.hud) ui.hud.forceBoard = false; }
+      if (!on) { this.releaseAll(); this._boardOff(); }
     }
     if (!on) return;
-    if (g.mode !== this._mode) { this._mode = g.mode; this._driveCh = false; this.releaseAll(); if (ui.hud) ui.hud.forceBoard = false; }
+    if (g.mode !== this._mode) { this._mode = g.mode; this._driveCh = false; this.releaseAll(); this._boardOff(); }
     const rig = g.cameraRig;
     const kind = hs.kind || g.mode?.def?.kind || 'race';
     const s = hs.stunt;

@@ -26,7 +26,7 @@ export function touchKeyText(s) {
   return s.replace(/\bCTRL\b/g, 'EJECT').replace(/\bPRESS ESC\b/gi, 'TAP BACK').replace(/\bESC\b/g, 'BACK');
 }
 
-let _ui = null;
+let _ui = null, _stick = false;
 const cls = (name, on) => { const c = document.documentElement.classList; if (c.contains(name) !== !!on) c.toggle(name, !!on); };
 
 function isScrollable(t) {
@@ -45,6 +45,7 @@ export function initTouchEnv(ui) {
   const forced = a.touch !== undefined ? flag(a.touch) : null;
   touchEnv.device = forced !== null ? forced : (!!a.touchSim || (mm('(pointer: coarse)') && mm('(hover: none)')));
   if (touchEnv.device) input.usingTouch = true;
+  _stick = !!a.touchStick;
   // test override for the safe-area insets (when the protocol can't emulate them): --safeArea=top,right,bottom,left
   if (a.safeArea) {
     const v = String(a.safeArea).split(',').map((x) => (parseInt(x, 10) || 0) + 'px');
@@ -113,6 +114,7 @@ export function initTouchEnv(ui) {
 
 /** Per frame (cheap): sync touchEnv + <html> classes with the current input device and screen size. */
 export function updateTouchEnv(force = false) {
+  if (_stick) input.usingTouch = true; // --touchStick (tests): synthetic key presses must not switch the touch UI off
   const active = !!input.usingTouch;
   const portrait = touchEnv.device && window.innerHeight > window.innerWidth * 1.05;
   const compact = (active || touchEnv.device) && Math.min(window.innerHeight, window.innerWidth) <= 600;

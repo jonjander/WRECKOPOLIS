@@ -246,6 +246,10 @@ ipcMain.handle('touch-sim', async (_e, type, points) => {
   if (!touchDbg) return 'no touchSim';
   try { await touchDbg.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: points || [] }); return true; } catch (err) { return String(err.message || err); }
 });
+ipcMain.handle('touch-cdp', async (_e, cmd, params) => { // tilt tests: DeviceOrientation.setDeviceOrientationOverride
+  if (!touchDbg || !/^(DeviceOrientation|Emulation)\./.test(String(cmd))) return 'no touchSim';
+  try { await touchDbg.sendCommand(cmd, params || {}); return true; } catch (err) { return String(err.message || err); }
+});
 ipcMain.handle('touch-shot', async (_e, outPath, scale = 0.5) => {
   if (!touchDbg) return 'no touchSim';
   try {

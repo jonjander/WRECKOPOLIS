@@ -33,10 +33,10 @@ html.wk-touch .wk-tback.press { background: var(--y); color: var(--ink); transfo
 html.wk-touch.wk-tb .wk-title-bar { left: calc(3rem + 92px); }
 
 /* ---------- menus: tap targets ---------- */
-html.wk-touch .wk-item { min-height: 38px; }
+html.wk-touch .wk-item { min-height: 40px; } /* + the gap below (::before) = a 44 px tap pitch */
 html.wk-touch .wk-item::before { content:''; position:absolute; left:0; right:0; top:-.26rem; bottom:-.26rem; } /* the gaps between rows still hit a row */
 html.wk-touch .wk-item .wk-arrow { padding: .15rem .8rem; font-size: 1.3rem; opacity:.9; }
-html.wk-touch .wk-item.t-select .wk-val { flex: 0 0 52%; min-width: 0; justify-content: space-between; } /* same ◀ / ▶ columns on every row */
+html.wk-touch .wk-item.t-select .wk-val { flex: 1 1 auto; min-width: 52%; justify-content: space-between; } /* ▶ at the row end, ◀ half >= a quarter row */
 html.wk-touch .wk-item.t-select .wk-vtxt { flex: 1 1 auto; text-align:center; }
 html.wk-touch .wk-item.t-slider .wk-slider { height: 1.5rem; touch-action:none; }
 html.wk-touch .wk-item.t-slider.sel { transform: skewX(-12deg); animation:none; } /* the bar must not jump away from the dragging thumb */
@@ -90,6 +90,11 @@ html.wk-compact .wk-help .b { margin-top: .5rem; font-size: 1.35rem; }
 html.wk-compact.wk-touch .wk-help-btn { display:none; }
 /* garage */
 html.wk-compact .wk-garage-canvas { width: 54%; }
+html.wk-compact .wk-garage-info { margin-top: .8rem !important; padding: .6rem 1.2rem !important; width: calc(100% - .6rem) !important; }
+html.wk-compact .wk-garage-info .wk-stats { margin-top: .5rem; gap: .3rem 1rem; }
+html.wk-compact .wk-garage-info .wk-h2 { font-size: 1.5rem; }
+html.wk-compact.wk-touch .wk-sw { width: 2.7rem; height: 2.7rem; }
+html.wk-compact.wk-touch .wk-swatches { grid-template-columns: repeat(8, 2.7rem); gap: .5rem; margin-top: .5rem; }
 /* lobby: menu | drivers | chat side by side */
 html.wk-compact .wk-code { font-size: 3rem; }
 html.wk-compact .wk-lobby-col { width: 31rem !important; }
@@ -101,6 +106,9 @@ html.wk-kbd .wk-chat { position:fixed; left: calc(var(--sal) + 1rem); right: cal
 html.wk-kbd .wk-menu-row-input { position:relative; z-index: 40; }
 /* results / podium / standings */
 html.wk-compact .wk-res { top: 6.4rem; }
+html.wk-compact .wk-res.dense .row { padding: 0 1.2rem; margin-bottom: .1rem; }
+html.wk-compact .wk-res.dense .rk { font-size: 1.1rem; } html.wk-compact .wk-res.dense .num { font-size: 1.2rem; } html.wk-compact .wk-res.dense .pts { font-size: .95rem; }
+html.wk-compact .wk-res.dense .hdr { padding-bottom: .1rem; }
 html.wk-compact .wk-res.side { left: 1.6rem; width: 58rem; }
 html.wk-compact .wk-standings { top: 6.4rem; right: 1.6rem; width: 30rem; }
 html.wk-compact .wk-podium { bottom: 6rem; }
@@ -123,13 +131,22 @@ html.wk-touch .wk-hud .wk-dmg { left:auto; right: calc(50% + 7rem); bottom: .5re
 html.wk-touch .wk-hud .wk-dmg svg { width: 3.6rem; height: 6.4rem; }
 html.wk-touch .wk-hud .wk-dmg .hp .bar { width: 8.5rem; }
 html.wk-touch .wk-hud .wk-mini { top: calc(14px + 40px * var(--tcs)); right: .6rem; width:auto; height: min(10.5rem, calc(100% - 46px - 270px * var(--tcs))); aspect-ratio: 1; }
-html.wk-touch .wk-hud .wk-tricks { bottom: 31%; }
+html.wk-touch .wk-hud .wk-tricks { bottom: 28.5%; } /* just above the speedo */
 html.wk-touch .wk-hud .wk-stunt-prompt { bottom: 31% !important; max-width: min(56vw, 40rem) !important; }
 html.wk-touch .wk-hud .wk-aim { left: 53%; top: 1%; } /* above the eject prompt (bottom 31%) */
 html.wk-touch .wk-toasts:not(.menu) { right:auto; left:50%; top: 7rem; transform: translateX(-50%); align-items:center; width: min(28rem, 56%); }
 html.wk-compact.wk-touch .wk-hud .wk-stand { display:none; } /* TABLE button shows the full board */
+/* phone: notices go to the free strip on the left (between the position badge and the steering thumb) */
+html.wk-compact.wk-touch .wk-toasts:not(.menu) { left: 1.4rem; right:auto; top: 23rem; transform:none; align-items:flex-start; width: 19rem; }
+html.wk-compact.wk-touch .wk-toasts:not(.menu) .wk-toast { max-width: 19rem; font-size: 1.05rem; }
+/* phone: the 20-driver scoreboard fits the screen height */
+html.wk-compact .wk-board { padding: .5rem 2rem .7rem; width: 54rem; }
+html.wk-compact .wk-board .wk-h2 { font-size: 1.35rem; margin-bottom: .3rem !important; }
+html.wk-compact .wk-board .row { padding: .02rem .8rem; font-size: .95rem; }
+html.wk-compact .wk-board .row .num { font-size: 1.25rem; }
 html.wk-compact .wk-layer:not(.menu) .wk-music { display:none; }
-html.wk-compact .wk-hud .wk-msg { font-size: 3.4rem; }
+html.wk-compact .wk-hud .wk-msg { font-size: 3rem; max-width: 54rem; }
+html.wk-compact .wk-hud .wk-msg.small { font-size: 2.2rem; }
 html.wk-compact .wk-hud .wk-count { font-size: 10rem; }
 
 /* ---------- on-screen driving controls ---------- */
