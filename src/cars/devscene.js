@@ -164,6 +164,8 @@ export async function run(ctx, args) {
     }
     console.log(`[carStats] AVG draws=${(sumD / cnt).toFixed(1)} shadowDraws=${(sumS / cnt).toFixed(1)} tris=${(sumT / cnt).toFixed(0)}`);
   }
+  // --lod=0|1: lock every car to one LOD (close-up inspection of the far LOD)
+  if (args.lod !== undefined) for (const e of entries) e.model.lockLod?.(parseInt(args.lod, 10) ? 1 : 0);
   // --dentDemo[=level]: deterministic crash damage on every car (front-left corner, right door, rear, roof) for close-ups
   if (args.dentDemo) {
     const lvl = parseFloat(args.dentDemo) || 1;

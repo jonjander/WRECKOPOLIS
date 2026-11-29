@@ -40,6 +40,7 @@ import { settings } from '../core/settings.js';
 import { args } from '../core/env.js';
 
 // default quality = the active render preset (Car.js does not pass one): low -> cheaper Standard paint (no clearcoat)
+const CAR_PROF = (() => { try { return !!args().carProf; } catch { return false; } })(); // --carProf: log dents > 0.8 ms
 function defaultQuality() { try { const a = args().quality; return (typeof a === 'string' && a) || settings.quality || 'high'; } catch { return 'high'; } }
 
 export function createCarModel(spec, opts = {}) { return new CarModel(spec, opts); }
@@ -149,9 +150,18 @@ export class CarModel {
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(O.skinWeight, 4, true));
     geo.setAttribute('aMat', new THREE.BufferAttribute(O.aMat.slice(), 4, true));
     geo.setAttribute('aDmg', new THREE.BufferAttribute(new Float32Array(O.nV), 1));
-    geo.setIndex(new THREE.BufferAttribute(O.index, 1));
+    // index = [near-only | shared]; the far-only triangles (coarse wheels, cabin block) live in a second geometry that
+    // shares these vertex buffers and is only visible at far LOD (so bakes of the visible meshes, e.g. stunt ghosts,
+    // never contain both wheel versions)
+    const farStart = O.lod.far[0], farEnd = O.lod.far[1];
+    geo.setIndex(new THREE.BufferAttribute(O.index.subarray(0, farStart), 1));
     geo.boundingSphere = T.sphere.clone();
     this.geo = geo;
+    const fgeo = new THREE.BufferGeometry();
+    for (const k in geo.attributes) fgeo.setAttribute(k, geo.attributes[k]);
+    fgeo.setIndex(new THREE.BufferAttribute(O.index.subarray(farStart, farEnd), 1));
+    fgeo.boundingSphere = T.sphere.clone();
+    this.fgeo = fgeo;
     const mesh = new THREE.SkinnedMesh(geo, this.paint);
     mesh.name = 'carBody';
     mesh.bindMode = THREE.DetachedBindMode;
@@ -161,6 +171,14 @@ export class CarModel {
     mesh.onBeforeRender = (renderer, scene, camera) => this._onBeforeRender(camera);
     this.mesh = mesh;
     this.root.add(mesh);
+    const fmesh = new THREE.SkinnedMesh(fgeo, this.paint);
+    fmesh.name = 'carBodyFar';
+    fmesh.bindMode = THREE.DetachedBindMode;
+    fmesh.bind(skel, ID);
+    fmesh.boundingSphere = T.sphere.clone();
+    fmesh.castShadow = true; fmesh.receiveShadow = true; fmesh.visible = false;
+    this.farMesh = fmesh;
+    this.root.add(fmesh);
 
     // ---- glass mesh (same skeleton)
     const Gl = T.glass;
@@ -187,8 +205,8 @@ export class CarModel {
     // ---- deformation targets
     const d = spec.dims;
     const shape = { hx: d.width / 2, hy: d.height / 2, hz: d.length / 2, yc: -d.wheelRadius + d.height * 0.45 };
-    this.deformO = new DeformTarget(geo, T.deform, { position: O.position, normal: O.normal }, shape);
-    this.deformG = new DeformTarget(ggeo, T.gdeform, { position: Gl.position, normal: Gl.normal }, shape);
+    this.deformO = new DeformTarget(geo, T.deform, { position: O.position, normal: O.normal, index: O.index }, shape);
+    this.deformG = new DeformTarget(ggeo, T.gdeform, { position: Gl.position, normal: Gl.normal, index: Gl.index }, shape);
 
     // ---- parts / wheels / panes / lamps state
     this.parts = {};
@@ -253,11 +271,15 @@ export class CarModel {
    */
   _warmup() {
     try {
-      const d = this.spec.dims;
-      for (let i = 0; i < 4; i++) {
-        this._deform(_v2.set((i - 1.5) * d.width * 0.25, 0.1, d.length * (i % 2 ? 0.5 : -0.5)), _v3.set(0, 0, i % 2 ? -1 : 1), 0.6 + i * 0.2, true);
+      const d = this.spec.dims, t0 = performance.now();
+      // enough big hits that V8 optimises the vertex loops (a handful of calls leaves them in the slow tiers: 2-3 ms per
+      // big dent in the first crashes instead of ~0.2 ms); ~30-60 ms once per session, behind the loading screen
+      for (let i = 0; i < 28; i++) {
+        this._deform(_v2.set(((i % 5) - 2) * d.width * 0.2, 0.1 + (i % 3) * 0.15, d.length * (i % 2 ? 0.5 : -0.5)), _v3.set(0, 0, i % 2 ? -1 : 1), 1.0 + (i % 4) * 0.15, true);
         this.deformO.flush(1e9); this.deformG.flush(1e9);
+        if (i % 7 === 6) { this._shapeDirty = true; this.repair(); }
       }
+      if (CAR_PROF) console.log(`[carProf] warm-up ${(performance.now() - t0).toFixed(1)} ms`);
       for (const name of ['mirrorL', 'wheelFL']) { const r = this._detach(name); r?.object?.userData?.dispose?.(); }
       this.repair();
     } catch (e) { console.error('[cars] warmup failed', e); }
@@ -291,8 +313,10 @@ export class CarModel {
     level = level ? 1 : 0;
     if (level === this.lodLevel && !force) return;
     this.lodLevel = level;
-    const r = level ? this.T.lodRanges.far : this.T.lodRanges.near;
-    this.geo.setDrawRange(r[0], r[1] - r[0]);
+    const O = this.T.opaque;
+    if (level) this.geo.setDrawRange(O.lod.shared[0], O.lod.shared[1] - O.lod.shared[0]);
+    else this.geo.setDrawRange(0, O.lod.shared[1]);
+    this.farMesh.visible = !!level;
     this._applyDriverVis();
   }
 
@@ -317,7 +341,12 @@ export class CarModel {
 
   /** Dent the body. localPoint/localDir in car-local space (dir = push direction into the car; flipped if it points outward), strength 0..1+ */
   applyDeformation(localPoint, localDir, strength) {
-    try { return this._deform(localPoint, localDir, strength); } catch (e) { console.error('[cars] deform failed', e); return null; }
+    try {
+      if (!CAR_PROF) return this._deform(localPoint, localDir, strength);
+      const t0 = performance.now(), r = this._deform(localPoint, localDir, strength), ms = performance.now() - t0;
+      if (ms > 0.8) console.log(`[carProf] dent ${this.spec.id} s=${(+strength).toFixed(2)} ${ms.toFixed(2)} ms (opaque ${this._profO.toFixed(2)} ms / ${this._profN} verts, glass ${this._profG.toFixed(2)}, rest ${(ms - this._profO - this._profG).toFixed(2)}), broken ${r ? r.length : 0}`);
+      return r;
+    } catch (e) { console.error('[cars] deform failed', e); return null; }
   }
 
   _deform(localPoint, localDir, strength, synthetic = false) {
@@ -337,8 +366,14 @@ export class CarModel {
     const amount = 0.135 * s * corner;
     const maxD = (0.2 + 0.1 * ends) * (1 + (corner - 1) * 0.5);
     this._shapeDirty = true;
-    this.deformO.dent(_P, _D, R, amount, maxD, s);
-    this.deformG.dent(_P, _D, R, amount, maxD, s);
+    if (CAR_PROF) {
+      const a = performance.now(); this._profN = this.deformO.dent(_P, _D, R, amount, maxD, s);
+      const b = performance.now(); this.deformG.dent(_P, _D, R, amount, maxD, s);
+      this._profO = b - a; this._profG = performance.now() - b;
+    } else {
+      this.deformO.dent(_P, _D, R, amount, maxD, s);
+      this.deformG.dent(_P, _D, R, amount, maxD, s);
+    }
     // zone credit (so update() knows the damage got a dent already)
     if (!synthetic) { const zn = cz >= cx * 0.85 ? (_P.z > 0 ? 'front' : 'rear') : (_P.x > 0 ? 'left' : 'right'); this._zoneCredit[zn] += s; }
     // part damage -> loose / pending detach
@@ -584,7 +619,7 @@ export class CarModel {
     setCarMaterialGhost(this.paint, alpha);
     if (on !== this._ghost) {
       this._ghost = on;
-      this.mesh.castShadow = !on;
+      this.mesh.castShadow = !on; this.farMesh.castShadow = !on;
       this.glassMesh.visible = !on;
       this._applyDriverVis();
     }
@@ -725,7 +760,7 @@ export class CarModel {
 
   dispose() {
     this.setHeadlightReal(false);
-    this.geo.dispose(); this.ggeo.dispose();
+    this.fgeo.dispose(); this.geo.dispose(); this.ggeo.dispose();
     this.paint.dispose(); this.flareMat.dispose();
     try { this.skeleton.dispose(); } catch {}
     releaseLiveryTexture(this.paintMap); this.paintMap = null;

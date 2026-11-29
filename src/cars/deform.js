@@ -12,7 +12,8 @@ const _up = [0, 1, 0];
 
 export class DeformTarget {
   /**
-   * geo: THREE.BufferGeometry (position, normal, aDmg?), data: template deform data, rest: {position, normal}, shape: {hx, hy, hz, yc} car half-extents
+   * geo: THREE.BufferGeometry (position, normal, aDmg?), data: template deform data, rest: {position, normal, index} (the
+   * FULL template index: the adjacency refers to it, the mesh may draw a subrange), shape: {hx, hy, hz, yc} half-extents
    */
   constructor(geo, data, rest, shape) {
     this.geo = geo; this.data = data; this.rest = rest; this.shape = shape;
@@ -37,7 +38,6 @@ export class DeformTarget {
   dent(P, D, R, amount, maxD, strength) {
     const d = this.data, g = d.grid, pos = this.pos, rest = this.rest.position, dmg = this.dmg;
     const R2 = R * R, reach = R + maxD;
-    const sh = this.shape;
     const i0 = Math.max(0, Math.floor((P.x - reach - g.min[0]) / g.cell)), i1 = Math.min(g.dims[0] - 1, Math.floor((P.x + reach - g.min[0]) / g.cell));
     const j0 = Math.max(0, Math.floor((P.y - reach - g.min[1]) / g.cell)), j1 = Math.min(g.dims[1] - 1, Math.floor((P.y + reach - g.min[1]) / g.cell));
     const k0 = Math.max(0, Math.floor((P.z - reach - g.min[2]) / g.cell)), k1 = Math.min(g.dims[2] - 1, Math.floor((P.z + reach - g.min[2]) / g.cell));
@@ -46,8 +46,8 @@ export class DeformTarget {
     let bx = D.y * _up[2] - D.z * _up[1], by = D.z * _up[0] - D.x * _up[2], bz = D.x * _up[1] - D.y * _up[0];
     let bl = Math.sqrt(bx * bx + by * by + bz * bz); if (bl < 0.2) { bx = 0; by = D.z; bz = -D.y; bl = Math.sqrt(by * by + bz * bz) || 1; }
     bx /= bl; by /= bl; bz /= bl;
-    const FOLD = 22, ihx = 1 / sh.hx, ihy = 1 / sh.hy, ihz = 1 / sh.hz, yc = sh.yc;
-    const n1 = d.n1, n2 = d.n2, n3 = d.n3, start = g.start, items = g.items, dims = g.dims;
+    const FOLD = 22;
+    const n1 = d.n1, n2 = d.n2, n3 = d.n3, odir = d.odir, start = g.start, items = g.items, dims = g.dims;
     let moved = 0, vmin = this.pMin, vmax = this.pMax;
     for (let k = k0; k <= k1; k++) for (let j = j0; j <= j1; j++) {
       const row = (k * dims[1] + j) * dims[0];
@@ -61,9 +61,8 @@ export class DeformTarget {
           const t = 1 - d2 / R2, f = t * t;
           const rx = rest[o], ry = rest[o + 1], rz = rest[o + 2];
           const a = amount * f * (0.55 + 0.9 * n1[v]);
-          // position-only outward direction (ellipsoid normal) for the fold bulge
-          let ox = rx * ihx, oy = (ry - yc) * ihy, oz = rz * ihz;
-          const ol = 1 / (Math.sqrt(ox * ox + oy * oy + oz * oz) + 1e-6); ox *= ol; oy *= ol; oz *= ol;
+          // position-only outward direction (ellipsoid normal, precomputed) for the fold bulge
+          const ox = odir[o], oy = odir[o + 1], oz = odir[o + 2];
           const fold = Math.sin((rx * D.x + ry * D.y + rz * D.z) * FOLD + n2[v] * 6.283) * a * 0.38;
           const cr = a * 0.3 * (n3[v] - 0.5);
           let ex = pos[o] + D.x * a + ox * fold + bx * cr - rx;
@@ -85,7 +84,7 @@ export class DeformTarget {
   }
 
   _markRing(v) {
-    const d = this.data, as = d.adjStart, at = d.adjTris, idx = this.geo.index.array, n = d.nDeform, mark = this.mark;
+    const d = this.data, as = d.adjStart, at = d.adjTris, idx = this.rest.index, n = d.nDeform, mark = this.mark;
     for (let q = as[v], qe = as[v + 1]; q < qe; q++) {
       const t = at[q] * 3;
       for (let k = 0; k < 3; k++) {
@@ -97,7 +96,7 @@ export class DeformTarget {
 
   /** Recompute up to `budget` dirty vertex normals and schedule the GPU uploads. Returns the number processed. */
   flush(budget) {
-    const d = this.data, as = d.adjStart, at = d.adjTris, idx = this.geo.index.array, pos = this.pos, nrm = this.nrm, n = d.nDeform;
+    const d = this.data, as = d.adjStart, at = d.adjTris, idx = this.rest.index, pos = this.pos, nrm = this.nrm, n = d.nDeform;
     let done = 0, nmin = this.nMin, nmax = this.nMax;
     while (this.qLen > 0 && done < budget) {
       const v = this.queue[this.qHead]; this.qHead = (this.qHead + 1) % n; this.qLen--;

@@ -129,8 +129,9 @@ function buildTemplate(spec) {
   // ---- deformation acceleration (opaque deformable range = bones < FIRST_WHEEL_BONE)
   let nDeform = 0;
   for (const [b, [, v1]] of opaque.boneRanges) if (b < FIRST_WHEEL_BONE) nDeform = Math.max(nDeform, v1);
-  const deform = buildDeformData(opaque, nDeform);
-  const gdeform = buildDeformData(glass, glass.nV);
+  const shape = { hx: d.width / 2, hy: d.height / 2, hz: d.length / 2, yc: -d.wheelRadius + d.height * 0.45 };
+  const deform = buildDeformData(opaque, nDeform, shape);
+  const gdeform = buildDeformData(glass, glass.nV, shape);
 
   // ---- glass crack coordinates (pane-local 0..1) + crack amount (0)
   const aCrack = new Float32Array(glass.nV * 3);
@@ -178,7 +179,7 @@ function wheelLocalFn(fn, mx, mz) {
  * Grid of vertex indices (cell 0.2 m), vertex -> triangle adjacency (CSR) and two per-vertex noise values hashed from
  * the rest position (so coincident vertices of split normals / non-indexed pieces move identically: no cracks).
  */
-function buildDeformData(G, nDeform) {
+function buildDeformData(G, nDeform, shape) {
   const pos = G.position, idx = G.index;
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (let v = 0; v < nDeform; v++) for (let k = 0; k < 3; k++) { const x = pos[v * 3 + k]; if (x < min[k]) min[k] = x; if (x > max[k]) max[k] = x; }
@@ -209,7 +210,15 @@ function buildDeformData(G, nDeform) {
     // smooth value noise (cells of 12-25 cm): neighbouring vertices get similar values -> lumpy crumple, not spikes
     n1[v] = vnoise(x * 6.5, y * 6.5, z * 6.5); n2[v] = vnoise(x * 4.1 + 17.3, y * 4.1, z * 4.1); n3[v] = vnoise(x * 8.3 + 5.1, y * 8.3 + 2.2, z * 8.3);
   }
-  return { nDeform, grid: { min, cell, dims, start: count, items }, adjStart, adjTris, n1, n2, n3 };
+  // outward direction of a car-sized ellipsoid at the rest position (fold bulge axis; position-only so coincident
+  // vertices agree)
+  const odir = new Float32Array(nDeform * 3);
+  for (let v = 0; v < nDeform; v++) {
+    let ox = pos[v * 3] / shape.hx, oy = (pos[v * 3 + 1] - shape.yc) / shape.hy, oz = pos[v * 3 + 2] / shape.hz;
+    const l = Math.sqrt(ox * ox + oy * oy + oz * oz) + 1e-6;
+    odir[v * 3] = ox / l; odir[v * 3 + 1] = oy / l; odir[v * 3 + 2] = oz / l;
+  }
+  return { nDeform, grid: { min, cell, dims, start: count, items }, adjStart, adjTris, n1, n2, n3, odir, shape };
 }
 function h3(x, y, z) { const s = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453; return s - Math.floor(s); }
 /** Trilinear value noise (smoothstep-weighted) in 0..1. */
