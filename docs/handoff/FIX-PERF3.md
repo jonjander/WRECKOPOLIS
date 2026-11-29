@@ -21,7 +21,7 @@ The machine-independent metrics:
 |---|---|---|
 | local car steps that moved < 0.9 × v·dt (the hitch), per 45 s | **86 / 97 / 106** (r1 / r2 / r3) | **0 / 0 / 9** |
 | ... of those < 0.5 × v·dt (car nearly stopped) | 33 / 43 / 36 | **0 / 0 / 1** |
-| frames where a moving prop is drawn frozen (`--wakeCheck`) | 178 | **1-3** |
+| frames where a moving prop is drawn frozen (`--wakeCheck`) | 178 | **1-15** |
 | JS heap allocation | 38-44 MB/s | **15-22 MB/s** |
 | GC drops per run | 64-71 | **28-37** |
 | `physics.removeBody` per break | 0.25 ms quiet, 0.4-0.7 ms loaded | 0 (parked) |
@@ -57,12 +57,22 @@ No remaining spike is caused by a prop hit itself. The p99 ≤ 18 ms and "no fra
 I never got a quiet window. The only quiet runs (cpuCal 0.20) were early, of the old build: p99 17.2-18.3 ms, max
 27-36 ms, 1-4 frames > 25 ms.
 
-**Crash test regression** (`--crashTest`, 2 interleaved pairs, cpuCal 0.2-0.6, too noisy for frame times):
-- handler costs are unchanged: `ev:explosion` 1.6-1.7 ms per explosion in both builds, `props.blast` 0.6-0.8 ms,
-  `props.break` 1.57 → 1.48 ms per call;
-- Rapier with < 25 debris: 3.15 / 3.74 → 1.95 / 3.08 ms per step;
-- allocation 41-53 → 22-30 MB/s;
-- `newProgFrames` 0 in both.
+**Crash test regression** (`--crashTest`, downtown, after merging main at b7abe9d, 2 interleaved pairs at the
+quietest moment I got, cpuCal 0.2-0.3):
+
+| | p50 | p95 | p99 | max | > 25 ms | > 33 ms | > 50 ms | SIM p99 | explosions | alloc |
+|---|---|---|---|---|---|---|---|---|---|---|
+| base 1 / 2 | 16.7 / 16.7 | 17.1 / 21.7 | 24.2 / 35.3 | 57.5 / 71.3 | 21 / 69 | 8 / 27 | 4 / 4 | 13.9 / 21.2 | 30 / 30 | 61 MB/s |
+| new 1 / 2 | 16.7 / 16.7 | 24.1 / 20.7 | 36.6 / 29.5 | 56.0 / 62.5 | 91 / 41 | 35 / 11 | 2 / 1 | 18.6 / 14.4 | **60 / 55** | 39-42 MB/s |
+
+The new build had **twice the explosions**. That is the hitch fix again: in base, the car aimed at the barrel clusters
+was clamped against the cones in front of them, didn't get there before the AI took the wheel back after 1.6 s, and
+never set the cluster off (`barrels` action at t=15: 0 explosions in base, 30 in new). With twice the explosion work the
+frame times are comparable (> 50 ms frames 4 → 1-2, max 57-71 → 56-63 ms). Per-call handler costs are unchanged:
+`ev:explosion` 1.0-1.1 ms per explosion in both, `props.break` 1.0 → 0.84 ms. 0 programs after load, no errors.
+
+Earlier pre-merge pairs at cpuCal 0.2-0.6 showed the same: Rapier with < 25 debris went from 3.15 / 3.74 to
+1.95 / 3.08 ms per step.
 
 **Derby** crash test (new, loaded PC): p99 49.8 ms (cpuCal 0.5), SIM p99 22.6 ms, 0 programs after load, no errors.
 
@@ -71,7 +81,10 @@ I never got a quiet window. The only quiet runs (cpuCal 0.20) were early, of the
 - Cup flow `--quick=cup --events=3 --eventSecs=8 --autoflow` (docks race → scrapbowl derby → hoops stunt → podium →
   attract): no errors.
 - Forest track (pinecrest, `--aiPlow=2` along the shoulder, after merging main): 0 wake lag, first-use frames of all
-  forest props with no new programs, no errors.
+  forest props with no new programs, no errors. The remaining 2 car steps below 0.5 × v·dt were the car grinding along
+  a barrier wall.
+- After the final `git merge main` (FIX-AUDIO, stunts): gauntlet run with no errors, 0 car clamps, wake lag 15 frames
+  (max 1 prop at once; blast wakes no longer use the neighbour watch), `newProgFrames=0`. `--uiTest` fails=0.
 
 ## How to run it
 ```
