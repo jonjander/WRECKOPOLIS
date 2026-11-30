@@ -1,13 +1,11 @@
-# Publishes release/web (the PWA build) to GitHub Pages.
+# Builds the PWA from source on every push to main and publishes it to GitHub Pages.
 # Repo setting required once: Settings → Pages → Build and deployment → Source: GitHub Actions.
+# The soundtrack is copied from release/web/music (music/ itself is gitignored).
 name: Deploy web to GitHub Pages
 
 on:
   push:
     branches: [main]
-    paths:
-      - "release/web/**"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
@@ -17,17 +15,27 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build web
+        run: |
+          BUILD=$(date -u +%Y%m%d%H%M)
+          node build.mjs --web --prod --out=dist-web --build="$BUILD" --musicDir=release/web/music
+          echo "Web build $BUILD"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: release/web
+          path: dist-web
 
   deploy:
     needs: build
