@@ -92,6 +92,7 @@ export class WalkerCrowd {
     this.boL = bo?.L || null; this.boR = bo?.R || null;
     // FIX-FOREST: hikers on the forest trails bring their dogs (more dogs on 'forest' circuits)
     this.dogP = track.def?.theme === 'forest' ? 0.3 : 0.16;
+    this.safe = false; // NSFW off: stand outside the barriers and dodge cars that fly over (set each frame by BloodSystem)
     // ---- person types / dog breeds (deterministic from seed)
     // fixed set (not seeded): the baked part geometries are cached for the whole session, so every event reuses them
     this.types = PERSON_LOOKS;
@@ -285,6 +286,39 @@ export class WalkerCrowd {
   // ------------------------------------------------------------------ helpers
   _sampleIdx(s) { let i = Math.floor(s / this.ds) % this.n; if (i < 0) i += this.n; return i; }
 
+  /** Signed lateral position just outside the barrier on `side` (-1 left, +1 right) at sample i. */
+  _outLat(i, side) {
+    const s = side < 0 ? -1 : 1;
+    const i2 = ((i % this.n) + this.n) % this.n;
+    const bar = s < 0 ? (this.boL ? this.boL[i2] : this.hw + this.sw) : (this.boR ? this.boR[i2] : this.hw + this.sw);
+    return s * (bar + 1.4);
+  }
+
+  /** Sprint straight away from the road (further outside the barrier). */
+  _fleeOut(w) {
+    const side = Math.sign(w.lat || 1) || 1;
+    const i = ((w.ref % this.n) + this.n) % this.n;
+    w.runX = -this.tz[i] * side;
+    w.runZ = this.tx[i] * side;
+    w.free = true;
+    w.mode = 0;
+    w.panic = 1;
+    w.scream = false;
+    if (w.state !== S_RUN) { w.state = S_RUN; w.stateT = 1.15; }
+    else w.stateT = Math.max(w.stateT, 0.65);
+  }
+
+  /** A car still overlaps someone who should be untouchable: shove them clear and send them running. */
+  shoveClear(w) {
+    this._fleeOut(w);
+    const side = Math.sign(w.lat || 1) || 1;
+    const i = ((w.ref % this.n) + this.n) % this.n;
+    w.x += -this.tz[i] * side * 2.4;
+    w.z += this.tx[i] * side * 2.4;
+    w.vx = w.runX * 14;
+    w.vz = w.runZ * 14;
+  }
+
   /** Update w.ref (nearest sample, local search), w.lat, clamp inside the barriers, set w.y. */
   _ground(w) {
     const n = this.n, sx = this.sx, sz = this.sz;
@@ -297,11 +331,22 @@ export class WalkerCrowd {
     w.ref = best;
     const rx = -this.tz[best], rz = this.tx[best];
     let lat = (w.x - sx[best]) * rx + (w.z - sz[best]) * rz;
-    const lim = lat < 0 ? (this.boL ? this.boL[best] : this.hw + this.sw) - 0.7 : (this.boR ? this.boR[best] : this.hw + this.sw) - 0.7;
-    if (Math.abs(lat) > lim) { const c = Math.sign(lat) * lim - lat; w.x += rx * c; w.z += rz * c; lat += c; }
+    if (this.safe) {
+      // other side of the fence: never pulled back onto the road, only pushed out if they drifted inside
+      const side = lat < 0 ? -1 : 1;
+      const minA = Math.abs(this._outLat(best, side)) - 0.25;
+      if (Math.abs(lat) < minA) {
+        const c = side * minA - lat;
+        w.x += rx * c; w.z += rz * c;
+        lat = side * minA;
+      }
+    } else {
+      const lim = lat < 0 ? (this.boL ? this.boL[best] : this.hw + this.sw) - 0.7 : (this.boR ? this.boR[best] : this.hw + this.sw) - 0.7;
+      if (Math.abs(lat) > lim) { const c = Math.sign(lat) * lim - lat; w.x += rx * c; w.z += rz * c; lat += c; }
+    }
     w.lat = lat;
     const a = Math.abs(lat), hw = this.hw;
-    w.onRoad = a < hw;
+    w.onRoad = this.safe ? false : a < hw;
     w.y = sx.length ? this.sy[best] + (a <= hw ? 0 : a <= hw + 0.35 ? 0.16 * (a - hw) / 0.35 : 0.16) : 0;
   }
 
@@ -495,7 +540,33 @@ export class WalkerCrowd {
   }
 
   // ------------------------------------------------------------------ behaviour
+  /** NSFW off: only a car that is airborne (or already past the fence on our side) makes them bolt outward. */
+  _thinkSafe(w, cars) {
+    if (w.state === S_DIVE || w.state === S_DOWN || w.state === S_GETUP) return;
+    const i = ((w.ref % this.n) + this.n) % this.n;
+    const rx = -this.tz[i], rz = this.tx[i];
+    const side = Math.sign(w.lat) || 1;
+    const bar = Math.abs(this._outLat(i, side)) - 1.4;
+    for (let c = 0; c < cars.length; c++) {
+      const car = cars[c], v = car.velocity;
+      if (!v || !car.position) continue;
+      const dx = w.x - car.position.x, dz = w.z - car.position.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 1600) continue;
+      const sp = Math.hypot(v.x, v.z);
+      const air = !!(car.airborne || (car.airTime > 0.05) || v.y > 2.5);
+      const clat = (car.position.x - this.sx[i]) * rx + (car.position.z - this.sz[i]) * rz;
+      const past = Math.abs(clat) > bar - 0.3 && Math.sign(clat || 1) === side;
+      if (past && d2 < 64) { this._fleeOut(w); return; }
+      if (!air) continue;
+      const t = sp > 1 ? Math.max(0, Math.min(1.05, (dx * v.x + dz * v.z) / (sp * sp))) : 0;
+      const miss = Math.hypot(dx - v.x * t, dz - v.z * t);
+      if (miss < 5.2 && (t < 1.05 || d2 < 36)) { this._fleeOut(w); return; }
+    }
+  }
+
   _think(w, cars, dt) {
+    if (this.safe) { this._thinkSafe(w, cars); return; }
     // threat detection: a fast car heading at us
     if (w.state !== S_WALK && w.state !== S_RUN) return;
     let threat = null, tBest = 9;
@@ -530,6 +601,10 @@ export class WalkerCrowd {
   }
 
   _step(w, dt, T) {
+    if (this.safe && w.mode === 1) {
+      w.mode = 0;
+      w.latTarget = this._outLat(w.ref, Math.sign(w.lat) || 1);
+    }
     w.stateT -= dt;
     let tvx = 0, tvz = 0, anim = 1, sched = false;
     switch (w.state) {
@@ -548,7 +623,9 @@ export class WalkerCrowd {
         } else if (w.idle) {
           tvx = 0; tvz = 0; anim = 0;
         } else {
-          const r = w.ref, k = clamp((w.latTarget - w.lat) * 0.6, -0.8, 0.8);
+          const r = w.ref;
+          if (this.safe) w.latTarget = this._outLat(r, Math.sign(w.latTarget || w.lat || 1) || 1);
+          const k = clamp((w.latTarget - w.lat) * 0.6, -0.8, 0.8);
           tvx = (this.tx[r] * w.sdir) * w.speed + (-this.tz[r]) * k; tvz = (this.tz[r] * w.sdir) * w.speed + this.tx[r] * k;
         }
         break;
@@ -561,11 +638,16 @@ export class WalkerCrowd {
         }
         break;
       case S_RUN: {
-        const sp = w.kind === 'dog' ? 8 : 5.2;
+        const sp = this.safe ? (w.kind === 'dog' ? 16 : 14) : (w.kind === 'dog' ? 8 : 5.2);
         let rx = w.runX, rz = w.runZ;
-        if (w.kind === 'dog') { w.zig += dt * 9; const a = Math.sin(w.zig) * 0.9, c = Math.cos(a), s = Math.sin(a); const x = rx * c - rz * s; rz = rx * s + rz * c; rx = x; }
+        if (w.kind === 'dog' && !this.safe) { w.zig += dt * 9; const a = Math.sin(w.zig) * 0.9, c = Math.cos(a), s = Math.sin(a); const x = rx * c - rz * s; rz = rx * s + rz * c; rx = x; }
         tvx = rx * sp; tvz = rz * sp;
-        if (w.stateT <= 0) { w.state = S_WALK; w.panic = 0; w.scream = false; w.mode = 0; w.idle = false; w.latTarget = Math.sign(w.lat || 1) * (this.hw + Math.min(this.sw * 0.5, 2.2)); w.sdir = (w.seed & 1) ? 1 : -1; }
+        if (w.stateT <= 0) {
+          w.state = S_WALK; w.panic = 0; w.scream = false; w.mode = 0; w.idle = false;
+          const side = Math.sign(w.lat || 1) || 1;
+          w.latTarget = this.safe ? this._outLat(w.ref, side) : side * (this.hw + Math.min(this.sw * 0.5, 2.2));
+          w.sdir = (w.seed & 1) ? 1 : -1;
+        }
         break;
       }
       case S_DIVE: {
@@ -610,7 +692,7 @@ export class WalkerCrowd {
     const ws = this.walkers;
     for (let i = 0; i < this.count; i++) {
       const w = ws[i];
-      if (((this._frame + i) % 3) === 0) this._think(w, cars, dt);
+      if (this.safe || ((this._frame + i) % 3) === 0) this._think(w, cars, dt);
       this._step(w, dt, T);
       this._ground(w);
     }

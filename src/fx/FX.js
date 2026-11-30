@@ -15,7 +15,7 @@
 //   fx.dust(position, intensity, color?)
 //   fx.splash(position, intensity)          water
 //   fx.glass(position, velocity)            glass shards
-//   fx.blood(position, normal, amount)      cartoony splat (respects settings.gore; when off: dust + cartoon stars)
+//   fx.blood(position, normal, amount)      cartoony splat (respects settings.nsfw; when off: dust + cartoon stars)
 //   fx.confetti(position)                   stunt success
 //   fx.debrisBurst(position, color, count)  small sprite debris (paper, leaves, wood chips)
 //   fx.fire(position, duration, scale)      a ground fire burning for `duration` s
@@ -25,7 +25,7 @@
 // Emits: 'camera:shake' (explosions), 'car:backfire' {car} (cosmetic exhaust pop, for AUDIO).
 import * as THREE from 'three';
 import { bus, Subscriptions } from '../core/events.js';
-import { settings } from '../core/settings.js';
+import { nsfwOn } from '../core/settings.js';
 import { args } from '../core/env.js';
 import { G, groups } from '../physics/physics.js';
 import { createAtlasTexture, createSkidTexture, F } from './textures.js';
@@ -429,7 +429,7 @@ export class FX {
     amount = clamp(amount, 0.1, 2);
     const nx = normal?.x ?? 0, ny = normal?.y ?? 1, nz = normal?.z ?? 0;
     const floor = this._groundY(position.x, position.y, position.z, 3);
-    if (settings.gore === false) {
+    if (!nsfwOn()) {
       this.dust(position, 0.6 * amount, '#d8c8a8');
       this._stars(position, Math.round(4 + amount * 3));
       return;
@@ -481,20 +481,20 @@ export class FX {
   // ------------------------------------------------------------------ BLOOD MODE (src/blood) — additive API
   /** Wheel `i` of `car` rolled through blood: it prints dark-red tread marks for the next `meters` (fading). */
   bloodyTyre(car, i, meters = 45) {
-    if (settings.gore === false) return;
+    if (!nsfwOn()) return;
     const st = this.cars.get(car); if (!st || i < 0 || i > 3) return;
     if (meters > st.bloody[i]) st.bloody[i] = meters;
   }
   /** Big, long-lived blood pool decal on the ground (gore off: nothing). */
   bloodPool(position, scale = 1) {
-    if (!position || settings.gore === false) return;
+    if (!position || !nsfwOn()) return;
     const floor = this._groundY(position.x, position.y, position.z, 2.5);
     this._emit(P.BLOOD_POOL, position.x + sym(0.2), floor + 0.03, position.z + sym(0.2), 0, 0, 0, scale, 1, -1e9, 0.05, 0.5, 0.008, 0.012);
   }
   /** Directional jet of blood (stumps). Gore off: a few cartoon stars instead. */
   bloodSpurt(position, dir = null, amount = 1) {
     if (!position) return;
-    if (settings.gore === false) { if (Math.random() < 0.15) this._stars(position, 1); return; }
+    if (!nsfwOn()) { if (Math.random() < 0.15) this._stars(position, 1); return; }
     const dx = dir?.x ?? 0, dy = dir?.y ?? 1, dz = dir?.z ?? 0;
     const floor = this._groundY(position.x, position.y, position.z, 3);
     const n = Math.max(1, Math.round((1 + amount * 2) * this.Q.k));
@@ -1194,7 +1194,7 @@ export class FX {
     if (amt < 0.25) return;
     if (rd && rd.noBlood) { if (amt > 0.6) { this.dust(e.point, 0.4 * amt, '#d8c8a8'); this._stars(e.point, 3); } return; } // BLOOD MODE off: bowled-over pedestrians
     this.blood(e.point, null, amt);
-    if (settings.gore !== false && amt > 0.8) this._stars(e.point, 3);
+    if (nsfwOn() && amt > 0.8) this._stars(e.point, 3);
     if (amt > 0.9 && Math.random() < 0.45) { // cartoon teeth fly out
       const floor = this._groundY(e.point.x, e.point.y, e.point.z, 3);
       const n = 1 + (Math.random() < 0.4 ? 1 : 0);

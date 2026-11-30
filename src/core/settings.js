@@ -1,5 +1,5 @@
 // Persistent user settings (JSON in Electron userData dir; browser/PWA build: localStorage). Safe defaults; never throws.
-import { getEnv, nodeRequire, IS_WEB, platform } from './env.js';
+import { args, getEnv, nodeRequire, IS_WEB, platform } from './env.js';
 import { bus } from './events.js';
 
 const DEFAULTS = {
@@ -17,8 +17,7 @@ const DEFAULTS = {
   invertSteer: false,
   lastRoom: '',
   playerId: '',           // persistent random id so reconnects can reclaim their slot
-  gore: true,             // blood splats on ragdolls
-  bloodMode: true,        // pedestrians + dogs on the tracks that break apart when hit (src/blood)
+  nsfw: false,            // blood, gore, and running people/dogs over. Off: they stay outside the barriers.
 };
 
 // phones/tablets (web build) start on medium quality: lower resolution, cheaper post, smaller shadow maps. Cosmetic only:
@@ -45,6 +44,7 @@ export function loadSettings() {
       if (fs.existsSync(filePath)) data = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(filePath, 'utf8')) };
     }
   } catch (e) { console.warn('settings load failed, using defaults', e); data = { ...DEFAULTS }; }
+  scrubLegacy();
   if (!data.playerName) data.playerName = randomName();
   if (!data.playerId) data.playerId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   const a = getEnv().args;
@@ -58,6 +58,21 @@ export function loadSettings() {
 }
 
 let basePlayerId = null;
+
+/** Drop the old split gore / bloodMode toggles. Missing nsfw stays off (does not inherit the old ON defaults). */
+function scrubLegacy() {
+  delete data.gore;
+  delete data.bloodMode;
+  if (typeof data.nsfw !== 'boolean') data.nsfw = false;
+}
+
+/** NSFW on for this run. --nsfw= / --bloodMode= override the saved toggle (0/false forces off). Default off. */
+export function nsfwOn() {
+  const a = args();
+  const v = a.nsfw !== undefined ? a.nsfw : a.bloodMode;
+  if (v !== undefined) return !(v === '0' || v === 'false' || v === false || v === 0);
+  return settings.nsfw === true;
+}
 
 /** Browser build: settings live in localStorage (one key per ?instance= so two tabs on one origin can be two players). */
 function loadWeb() {

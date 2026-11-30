@@ -1044,7 +1044,7 @@ export class OptionsScreen extends Screen {
       { label: 'QUALITY', type: 'select', options: [{ value: 'low', label: 'LOW' }, { value: 'medium', label: 'MEDIUM' }, { value: 'high', label: 'HIGH' }], get: () => settings.quality, set: (v) => { settings.quality = v; apply(); } },
       { ...tog('FULLSCREEN', 'fullscreen'), hidden: () => !canFullscreen() }, // iPhone: no Fullscreen API (home-screen app is fullscreen)
       { label: 'CAMERA', type: 'select', options: camNames.map((n, i) => ({ value: i, label: n })), get: () => settings.cameraMode | 0, set: (v) => { settings.cameraMode = v; } },
-      tog('BLOOD MODE', 'bloodMode', () => {}), tog('GORE', 'gore', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
+      tog('NSFW MODE', 'nsfw', () => {}), tog('SHOW FPS', 'showFps', () => {}), tog('INVERT STEERING', 'invertSteer', () => {}),
       // FIX-TOUCH: only on phones / touch screens (the desktop list is unchanged)
       ...this.touchItems(),
       { label: 'BACK', cls: 'small', action: () => this.back() },

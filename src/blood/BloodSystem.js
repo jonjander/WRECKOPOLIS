@@ -1,4 +1,6 @@
-﻿// BLOOD MODE orchestrator (settings.bloodMode, default ON). Created lazily by Mode for circuit tracks (not derby/stunts).
+﻿// NSFW crowd orchestrator (settings.nsfw, default OFF). Created lazily by Mode for circuit tracks (not derby/stunts).
+// Off: people and dogs stand outside the barriers and sprint clear of a car that flies over — they cannot be run over,
+// and there is no blood. On: they cross the road, break apart when hit, and leave blood.
 //
 //   const blood = new BloodSystem(mode)
 //   blood.fixedUpdate(dt)   from Mode.postPhysics (after physics.step): car-vs-walker hits, ragdoll steps, second hits,
@@ -20,7 +22,7 @@
 // peer A is dead on peer B too (B launches its copy as a ragdoll, or spawns it at the sent position).
 import * as THREE from 'three';
 import { bus, Subscriptions } from '../core/events.js';
-import { settings } from '../core/settings.js';
+import { nsfwOn, settings } from '../core/settings.js';
 import { args } from '../core/env.js';
 import { hashString } from '../core/rng.js';
 import { G, groups } from '../physics/physics.js';
@@ -118,8 +120,8 @@ export class BloodSystem {
 
   /** The 3D street crowd exists on every circuit (it replaced the sprite pedestrians); --noBlood removes it (A/B perf). */
   get enabled() { return !args().noBlood; }
-  /** BLOOD MODE proper: road crossings, broken/detached limbs, blood. Off = walkers only get knocked over. */
-  get gore() { const a = args().bloodMode; if (a !== undefined) return !(a === '0' || a === 'false' || a === false || a === 0); return settings.bloodMode !== false; }
+  /** NSFW on: crossings, dismemberment, blood, and cars can run the crowd over. Off: they stay outside the barriers. */
+  get gore() { return nsfwOn(); }
 
   /** Shared event clock (s): peers agree on net.time() and startAt, so crowd schedules match. */
   get T() {
@@ -149,6 +151,7 @@ export class BloodSystem {
     if ((this._step & 31) === 1 || this.carList.length !== this.mode.cars.size) this._refreshCars();
     const on = this.enabled;
     try {
+      if (this.crowd) this.crowd.safe = !this.gore;
       if (on && this.crowd && this.crowd.count) { this._prepCars(); this._hitWalkers(); }
       else if (this.rags.length || this.corpses.length) this._prepCars();
       if (this._blastQ.length) this._drainBlastQ();
@@ -198,6 +201,7 @@ export class BloodSystem {
       const r = dog ? 0.3 : 0.28, my = w.y + (dog ? 0.35 : 0.8);
       for (let ci = 0; ci < L.length && ci < 64; ci++) {
         if (!this._inCar(ci, w.x, my, w.z, r)) continue;
+        if (!this.gore) { crowd.shoveClear(w); break; } // outside the fence, and clear of a car that still reaches them
         const car = L[ci], sp = K[ci * 16 + 11];
         if (sp < 3.5) { // a gentle bump: shove the walker aside, no damage
           const s = Math.sign(_w.x) || 1;
@@ -268,7 +272,7 @@ export class BloodSystem {
       else { fx.dust(pos, 0.8, '#d8c8a8'); fx._stars?.(pos, 5); }
     } catch {}
     this._addSpot(pos.x, pos.z, 1.8, 150);
-    if (gore && settings.gore !== false) this.decals?.add(pos.x, pos.y, pos.z, 1.3 + Math.min(0.8, sp / 40));
+    if (gore) this.decals?.add(pos.x, pos.y, pos.z, 1.3 + Math.min(0.8, sp / 40));
     try {
       audio.play('ragdoll_thud', { position: pos, volume: 1 });
       if (gore) { audio.play('splat', { position: pos, volume: 0.9 }); audio.play('bonecrack', { position: pos, volume: 0.8 }); }
@@ -384,17 +388,27 @@ export class BloodSystem {
     const R = e.radius || 10, F = e.force || 14;
     const crowd = this.crowd;
     if (crowd && this.enabled) {
-      let n = 0;
-      for (let i = crowd.count - 1; i >= 0 && n < 5; i--) {
-        const w = crowd.walkers[i];
-        const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz);
-        if (d > R * 0.8) continue;
-        if (this._blastQ.some((q) => q.w === w)) continue; // already flagged by an earlier blast of the chain
-        if (this._blastQ.length >= BLAST_Q_MAX) break;
-        this._blastQ.push({ w, entry: w.entry, kind: w.kind, type: w.type, px: p.x, pz: p.z, R, F, car: e.car && e.car.isLocal !== undefined ? e.car : null, t: this.time });
-        n++;
+      if (!this.gore) {
+        // stay on the safe side of the fence: a blast scatters them further out, it does not throw them into the road
+        for (let i = 0; i < crowd.count; i++) {
+          const w = crowd.walkers[i];
+          const dx = w.x - p.x, dz = w.z - p.z;
+          if (dx * dx + dz * dz > (R * 1.4) * (R * 1.4)) continue;
+          crowd._fleeOut(w);
+        }
+      } else {
+        let n = 0;
+        for (let i = crowd.count - 1; i >= 0 && n < 5; i--) {
+          const w = crowd.walkers[i];
+          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz);
+          if (d > R * 0.8) continue;
+          if (this._blastQ.some((q) => q.w === w)) continue; // already flagged by an earlier blast of the chain
+          if (this._blastQ.length >= BLAST_Q_MAX) break;
+          this._blastQ.push({ w, entry: w.entry, kind: w.kind, type: w.type, px: p.x, pz: p.z, R, F, car: e.car && e.car.isLocal !== undefined ? e.car : null, t: this.time });
+          n++;
+        }
+        crowd.panic(p.x, p.z, R * 2.2);
       }
-      crowd.panic(p.x, p.z, R * 2.2);
     }
     for (const r of this.rags) {
       const t = r.rd.torso.translation();
@@ -465,7 +479,7 @@ export class BloodSystem {
       if (dog) ctx.audio.play('yelp', { position: pos, volume: 1, pitch: 1 + Math.random() * 0.3 });
       else ctx.audio.play('scream', { position: pos, volume: 1, pitch: 1 + Math.random() * 0.3 });
     } catch {}
-    if (this.gore && cause === 'remote') { try { ctx.fx.blood(pos, null, clamp(0.5 + severity / 22, 0.6, 1.6)); } catch {} this._addSpot(pos.x, pos.z, 1.8, 150); if (settings.gore !== false) this.decals?.add(pos.x, pos.y, pos.z, 1.5); }
+    if (this.gore && cause === 'remote') { try { ctx.fx.blood(pos, null, clamp(0.5 + severity / 22, 0.6, 1.6)); } catch {} this._addSpot(pos.x, pos.z, 1.8, 150); this.decals?.add(pos.x, pos.y, pos.z, 1.5); }
     bus.emit('gore:hit', { car, victim: rd, kind: rag.kind, severity, position: pos.clone(), cause });
     if (car) {
       if (cause === 'blast') this._award(car, dog ? 'FLYING FIDO' : 'HUMAN CANNONBALL', 300);
@@ -541,7 +555,7 @@ export class BloodSystem {
         this.ctx.audio.play('bonecrack', { position: _p, volume: 0.9, pitch: 0.8 });
       } catch {}
       this._addSpot(_p.x, _p.z, 1.5, 150);
-      if (settings.gore !== false) this.decals?.add(_p.x, _p.y, _p.z, 1.1);
+      if (this.gore) this.decals?.add(_p.x, _p.y, _p.z, 1.1);
       bus.emit('gore:dismember', { car, victim: rd, kind: rag.kind, part: name, position: _p.clone() });
       if (car) this._award(car, name === 'head' ? 'HEADS UP!' : 'LIMB-O', name === 'head' ? 600 : 350);
     }
@@ -690,7 +704,7 @@ export class BloodSystem {
       else for (const p of rd.parts) { const m = p.mesh; m.position.sub(g.position); m.castShadow = false; g.add(m); }
       this.ctx.scene.add(g);
       // blood under it: persistent splat + a permanent bloody-tyre source (corpses persist for the whole event)
-      const bloody = this.gore && settings.gore !== false;
+      const bloody = this.gore;
       this.corpses.push({ group: g, geo, x: ox, y: oy, z: oz, born: this.time, squishT: -9, kind: rag.kind, squished: 0, id: rag.id ?? -1, lap: this._curLap(), bloody });
       if (bloody) this.decals?.add(ox, oy, oz, rag.kind === 'dog' ? 1.9 : 2.7, { pool: true });
     } catch (e) { console.error('[blood] freeze', e); }
@@ -770,7 +784,7 @@ export class BloodSystem {
         _p.set(c.x, c.y, c.z);
         try { this.ctx.fx.blood(_p, null, 0.9); this.ctx.audio.play('splat', { position: _p, volume: 0.8, pitch: 0.7 + Math.random() * 0.3 }); } catch {}
         this._addSpot(c.x, c.z, 1.4, 150);
-        if (settings.gore !== false) this.decals?.add(c.x, c.y, c.z, 1.2);
+        if (this.gore) this.decals?.add(c.x, c.y, c.z, 1.2);
         this.stats.squish++;
         this._award(L[ci], 'SPEED BUMP', 150);
         break;
@@ -779,7 +793,7 @@ export class BloodSystem {
   }
 
   _addSpot(x, z, r, life) {
-    if (settings.gore === false || !this.gore) return;
+    if (!this.gore) return;
     let s = null, oldest = null;
     for (const sp of this.spots) { if (sp.until < this.time) { s = sp; break; } if (!oldest || sp.until < oldest.until) oldest = sp; }
     s = s || oldest;
@@ -787,7 +801,7 @@ export class BloodSystem {
   }
 
   _tyres() {
-    if (settings.gore === false) return;
+    if (!this.gore) return;
     const fx = this.ctx.fx; if (!fx?.bloodyTyre) return;
     const L = this.carList, S = this.spots, now = this.time, CS = this.corpses;
     let any = false;
@@ -834,6 +848,7 @@ export class BloodSystem {
         else {
           this.crowd.group.visible = true;
           this.crowd.allowCross = this.gore;
+          this.crowd.safe = !this.gore;
           if (this._test) this._bloodTest(dt);
           if (args().bloodPose) this._bloodPose();
           if (args().bloodRevisit) this._bloodRevisit();
