@@ -1,0 +1,14 @@
+# Netlify / Cloudflare Pages: always revalidate the entry points (the service worker caches the rest per release)
+/*
+  X-Content-Type-Options: nosniff
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Content-Type: application/manifest+json
+  Cache-Control: no-cache
+/music/playlist.json
+  Cache-Control: no-cache

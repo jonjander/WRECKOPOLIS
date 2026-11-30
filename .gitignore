@@ -1,6 +1,8 @@
 node_modules/
 dist/
-release/
+# packaged builds (exe, zips). release/web is the static PWA, tracked so GitHub Pages can host it.
+release/*
+!release/web/
 scratch/
 shots/
 *.log
