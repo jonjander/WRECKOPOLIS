@@ -17,7 +17,8 @@
 // rest of the event and is never instantiated again (no endless stream of fresh people at the same spot).
 //
 // Determinism: roster schedules are pure functions of (event seed, T) via hash3(), so peers see the same crowd.
-// Reactions to cars are local (cosmetic); kills are synced by BloodSystem ('blood:kill').
+// Reactions to cars are predicted locally and pulled onto the bubble master's pose (WorldSync) when online.
+// Kills are synced by BloodSystem ('blood:kill').
 import * as THREE from 'three';
 import { createCharacterParts, characterMaterial, DIMS, STYLE_COUNT } from '../ragdoll/character.js';
 import { dogGeometries, dogDims, DOG_BREEDS } from './dog.js';
@@ -696,6 +697,7 @@ export class WalkerCrowd {
       this._step(w, dt, T);
       this._ground(w);
     }
+    if (this.onAfterStep) this.onAfterStep(this, dt);
     this._render();
   }
 

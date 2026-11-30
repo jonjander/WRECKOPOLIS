@@ -573,7 +573,7 @@ export class PropSystem {
     for (let n = 0; n < nA; n++) {
       const p = A[(i0 + n) % nA];
       if (n >= budget && !(p.sepUntil > this.time)) continue;
-      if (p.broken || !p.body || !p.collider) continue;
+      if (p.remote || p.broken || !p.body || !p.collider) continue;
       let best = 0, nx = 0, nz = 0, other = null;
       try {
         world.contactPairsWith(p.collider, (c2) => {
@@ -870,6 +870,7 @@ export class PropSystem {
 
   _onExplosion(e) {
     if (!e || !e.position) return;
+    if (e.remote) return; // the owner's world simulates the blast; breaks and poses are replicated
     try {
       const c = e.position, R = e.radius || 10, F = e.force || 14;
       const r2 = R * R, far2 = (R + 6) * (R + 6);
@@ -932,7 +933,7 @@ export class PropSystem {
     const ai = this.active.indexOf(p); if (ai >= 0) this.active.splice(ai, 1);
     if (p.type.explosive && !job.blast) job.blast = { c: new THREE.Vector3(t.x, t.y - p.cy - 0.3, t.z), F: 15 };
     // debris (FIX-PERF3: scratch objects, spawnBox copies the values: was 5 allocations + a spread per piece)
-    if (debris && p.type.pieces) {
+    if (debris && p.type.pieces && !job.remote) {
       let budget = this.maxPieces;
       const S = _spawn;
       for (const pc of p.type.pieces) {
@@ -957,7 +958,7 @@ export class PropSystem {
       }
     }
     bus.emit('prop:broken', { prop: p, car: job.car || null, position: pos, material: p.type.mat, kind: p.kind, value: p.type.score, nitro: p.type.nitro });
-    if (p.type.explosive) {
+    if (p.type.explosive && !job.remote) {
       bus.emit('explosion', { position: pos.clone(), radius: p.kind === 'propane' ? 11 : 10, force: 14, source: p.type.explosive, car: job.car || null });
     }
   }

@@ -9,6 +9,7 @@ import { initPhysics, PhysicsWorld } from '../physics/physics.js';
 import { Renderer } from '../render/renderer.js';
 import { FX } from '../fx/FX.js';
 import { DebrisSystem } from '../world/debris.js';
+import { WorldSync } from '../net/WorldSync.js';
 import { AudioSystem } from '../audio/Audio.js';
 import { Net } from '../net/Net.js';
 import { Session } from '../net/Session.js';
@@ -161,6 +162,7 @@ export class Game {
     };
     ctx.fx = new FX({ scene, camera: this.camera, renderer: this.renderer, quality: this.renderer.quality, physics });
     ctx.debris = new DebrisSystem(ctx);
+    ctx.worldSync = new WorldSync(ctx);
     return ctx;
   }
 
@@ -283,6 +285,7 @@ export class Game {
   }
 
   _disposeCtx(ctx) {
+    try { ctx.worldSync?.dispose(); } catch (e) { console.error(e); }
     try { ctx.replicator?.dispose(); } catch (e) { console.error(e); }
     try { ctx.debris?.dispose(); } catch (e) { console.error(e); }
     try { ctx.fx?.dispose(); } catch (e) { console.error(e); }
@@ -336,6 +339,7 @@ export class Game {
     try { this.ctx.physics.step(dt); } catch (e) { this._loopErr('physics.step', e); }
     try { this.mode.postPhysics(dt); } catch (e) { this._loopErr('mode.postPhysics', e); }
     try { this.ctx.debris.fixedUpdate(dt); } catch (e) { this._loopErr('debris.fixedUpdate', e); }
+    try { this.ctx.worldSync?.postStep(dt); } catch (e) { this._loopErr('worldSync', e); }
   }
 
   _loopErr(where, e) {

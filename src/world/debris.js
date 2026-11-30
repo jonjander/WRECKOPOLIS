@@ -99,6 +99,10 @@ export class DebrisSystem {
     }
     // flyers: instance slots after the physics pieces
     this.flyers = [];       // active flyers (spawn order)
+    this._netGen = 1;       // id of a locally simulated piece, so peers can show the same one
+    this.netOut = [];       // settle poses drained by WorldSync
+    this._proxies = new Map();
+    this._settled = new Set();
     this.flyFree = [];
     this.flySlots = [];
     for (let k = 0; k < this.maxFly; k++) {
@@ -227,6 +231,8 @@ export class DebrisSystem {
       b.color = _c.getHex();
       this.mesh.instanceColor.needsUpdate = true;
       this.live.push(idx);
+      b.netId = ++this._netGen;
+      b.driven = false;
       return b;
     } catch (e) { console.error('[debris] activateBox failed', e); this.free.push(idx); return null; }
   }
@@ -268,6 +274,7 @@ export class DebrisSystem {
     _c.set(color); f.color = _c.getHex();
     this.mesh.setColorAt(f.i, _c); this.mesh.instanceColor.needsUpdate = true;
     this.flyers.push(f);
+    f.netId = ++this._netGen; f.driven = false; f.netKey = 0;
     this.stats.flyers++; if (this.flyers.length > this.stats.flyMax) this.stats.flyMax = this.flyers.length;
     return f;
   }
@@ -283,6 +290,7 @@ export class DebrisSystem {
   }
 
   _kickFlyer(f, center, radius, force) {
+    if (f.driven) return false;
     const dx = f.x - center.x, dy = f.y - center.y, dz = f.z - center.z;
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > radius * radius) return false;
@@ -303,6 +311,11 @@ export class DebrisSystem {
     let budget = FLY_RAYS_PER_STEP;
     for (let k = this.flyers.length - 1; k >= 0; k--) {
       const f = this.flyers[k];
+      if (f.driven) {
+        f.age += dt;
+        if (this.time - (f.seen || 0) > 2.5) this._freeFlyer(f, k);
+        continue;
+      }
       // pending rays (spawn / kick / wall bounce / JS bounce), a few per step
       if (f.needRays && budget > 0) {
         if (f.needRays & 1) { this._predictLanding(f); budget--; f.needRays &= ~1; }
@@ -368,6 +381,7 @@ export class DebrisSystem {
     let t, r, w;
     try { t = b.body.translation(); r = b.body.rotation(); w = b.body.angvel(); } catch { return false; }
     const f = this._spawnFlyer(b.hx, b.hy, b.hz, b.color, _p.set(t.x, t.y, t.z), r.x, r.y, r.z, r.w, _sv.set(vx, vy, vz), _va.set(w.x, w.y, w.z), b.mass ?? 2, b.life ?? 9, b.material ?? 'wood');
+    if (b.netId) { f.netId = b.netId; b.netId = 0; }
     f.age = b.age; f.kickT = this.time;
     this._freeBox(b);
     this.stats.bodyToFly = (this.stats.bodyToFly || 0) + 1;
@@ -379,7 +393,7 @@ export class DebrisSystem {
     const idx = this.free.pop();
     const b = this._activateBox(idx, f.hx, f.hy, f.hz, f.color, _p.set(f.x, f.y, f.z), f.qx, f.qy, f.qz, f.qw,
       _sv.set(f.vx, f.vy, f.vz), _va.set(f.wx, f.wy, f.wz), f.mass, f.lifetime, f.material);
-    if (b) { b.fromFly = true; b.agy = f.gy; b.age = f.age; b.kickT = f.kickT; this.stats.flyToBody = (this.stats.flyToBody || 0) + 1; }
+    if (b) { if (f.netId) b.netId = f.netId; b.fromFly = true; b.agy = f.gy; b.age = f.age; b.kickT = f.kickT; this.stats.flyToBody = (this.stats.flyToBody || 0) + 1; }
     this._freeFlyer(f, k);
   }
 
@@ -396,6 +410,7 @@ export class DebrisSystem {
     _qa.setFromUnitVectors(_va, _vb);
     _q.premultiply(_qa);
     const y = f.gy > -59 ? f.gy + he : f.y;
+    if (f.netId) this._noteNet(f.netId, f.x, y, f.z, _q.x, _q.y, _q.z, _q.w, f.hx, f.hy, f.hz, f.color, true);
     this._addRubble(f.x, y, f.z, _q.x, _q.y, _q.z, _q.w, f.hx, f.hy, f.hz, f.color);
     this.stats.toRubble++;
     this._freeFlyer(f, k);
@@ -403,10 +418,51 @@ export class DebrisSystem {
 
   _freeFlyer(f, k) {
     f.active = false;
+    if (f.netKey) { this._proxies.delete(f.netKey); f.netKey = 0; }
     this.mesh.setMatrixAt(f.i, _zero); this._dirty = true;
     if (k === undefined) k = this.flyers.indexOf(f);
     if (k >= 0) this.flyers.splice(k, 1);
     this.flyFree.push(f.i - this.maxBoxes);
+  }
+
+  _noteNet(id, x, y, z, qx, qy, qz, qw, hx, hy, hz, color, settle) {
+    if (!id) return;
+    const r2 = (v, s) => Math.round(v * s) / s;
+    const q = this.netOut;
+    q.push([id | 0, r2(x, 50), r2(y, 50), r2(z, 50), r2(qx, 1e3), r2(qy, 1e3), r2(qz, 1e3), r2(qw, 1e3), r2(hx, 100), r2(hy, 100), r2(hz, 100), color | 0, settle ? 1 : 0]);
+    if (q.length > 80) q.splice(0, q.length - 80);
+  }
+
+  /** A piece another peer is simulating. Shown as a scripted flyer (debris never hits cars) and laid down on settle. */
+  spawnProxy(key, s) {
+    if (!key || this._settled.has(key)) return null;
+    let f = this._proxies.get(key);
+    if (s.settle) {
+      if (!f || !f.active) {
+        if (!this.flyFree.length) {
+          this._addRubble(s.x, s.y, s.z, s.qx, s.qy, s.qz, s.qw || 1, s.hx, s.hy, s.hz, s.color);
+          this._settled.add(key);
+          return null;
+        }
+        f = this._spawnFlyer(s.hx, s.hy, s.hz, s.color, s, s.qx, s.qy, s.qz, s.qw || 1, null, null, 1, 30, 'wood');
+      }
+      f.x = s.x; f.y = s.y; f.z = s.z; f.qx = s.qx; f.qy = s.qy; f.qz = s.qz; f.qw = s.qw || 1;
+      f.hx = s.hx; f.hy = s.hy; f.hz = s.hz; f.gy = s.y; f.driven = true; f.netId = 0; f.netKey = key;
+      this._settleFlyer(f, this.flyers.indexOf(f));
+      this._proxies.delete(key);
+      this._settled.add(key);
+      if (this._settled.size > 4000) this._settled.clear();
+      return null;
+    }
+    if (!f || !f.active) {
+      if (!this.flyFree.length) return null;
+      f = this._spawnFlyer(s.hx, s.hy, s.hz, s.color, s, s.qx, s.qy, s.qz, s.qw || 1, null, null, 1, 30, 'wood');
+      f.driven = true; f.netId = 0; f.netKey = key; f.needRays = 0;
+      this._proxies.set(key, f);
+    }
+    f.x = s.x; f.y = s.y; f.z = s.z; f.qx = s.qx; f.qy = s.qy; f.qz = s.qz; f.qw = s.qw || 1;
+    f.seen = this.time;
+    return f;
   }
 
   blast(center, radius = 10, force = 12) {
@@ -496,6 +552,7 @@ export class DebrisSystem {
     if (!body || !this.rmesh) { this._freeBox(b); return; }
     if (!t || !r) { try { t = body.translation(); r = body.rotation(); } catch { this._freeBox(b); return; } }
     if (t.y < -60) { this._freeBox(b); return; }
+    if (b.netId) this._noteNet(b.netId, t.x, t.y, t.z, r.x, r.y, r.z, r.w, b.hx, b.hy, b.hz, b.color ?? 0xaaaaaa, true);
     this._addRubble(t.x, t.y, t.z, r.x, r.y, r.z, r.w, b.hx, b.hy, b.hz, b.color ?? 0xaaaaaa);
     this.stats.toRubble++;
     this._freeBox(b);

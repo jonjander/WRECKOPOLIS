@@ -161,7 +161,11 @@ const tests = [
     }
     const s = A.s;
     assert(!s.players.host.connected && s.players.host.ownerId === A.id, 'old leader car -> new leader AI');
-    assert(Object.values(s.players).filter((p) => p.isAI).every((p) => p.ownerId === A.id), 'AI owned by new leader');
+    // CPU cars are spread across the remaining humans (sorted id), not piled on the new leader
+    const ai = Object.values(s.players).filter((p) => p.isAI);
+    assert(ai.length >= 3, 'ai present ' + ai.length);
+    assert(s.players.ai0.ownerId === A.id && s.players.ai1.ownerId === B.id && s.players.ai2.ownerId === C.id, 'AI spread ' + ai.map((p) => p.id + '=' + p.ownerId).join(','));
+    for (const peer of [B, C]) for (const a of ai) assert(peer.s.players[a.id].ownerId === s.players[a.id].ownerId, peer.id + ' agrees on ' + a.id);
     assert((s.results || []).some((r) => r.playerId === A.id), 'results survive migration');
     B.session.reportResult({ playerId: B.id, rank: 2, time: 110 });
     w.run(1000);

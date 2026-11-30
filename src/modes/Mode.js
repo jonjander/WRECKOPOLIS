@@ -569,6 +569,7 @@ export class Mode {
   getRaceState() { return undefined; }
 
   fixedUpdate(dt) {
+    try { this.ctx.worldSync?.preStep(dt); } catch (e) { console.error('[mode] worldSync', e); }
     const net = this.ctx.net;
     this.time += dt;
     if (!this.started && this.startAt !== null && net.time() >= this.startAt) {

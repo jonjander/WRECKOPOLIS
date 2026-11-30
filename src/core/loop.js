@@ -52,12 +52,19 @@ export class GameLoop {
     this.accumulator += scaled;
     let steps = 0;
     try {
+      // A hitch used to schedule up to 5 physics steps in the NEXT frame, which made the hitch worse
+      // (the spiral that shows up in multiplayer when a lot of cars and debris are awake).
+      // Pay the debt a step at a time, and stop once this frame has already spent its budget.
+      // Steady 30 fps still fits two steps; a spike does one and sheds the rest down to two frames of debt.
+      const tPhysics = performance.now();
+      const budget = frameDt > 0.04 ? 8 : 14;
       while (this.accumulator >= FIXED_DT && steps < MAX_STEPS_PER_FRAME) {
+        if (steps > 0 && performance.now() - tPhysics > budget) break;
         this.handlers.fixedUpdate(FIXED_DT);
         this.accumulator -= FIXED_DT;
         steps++;
       }
-      if (steps === MAX_STEPS_PER_FRAME) this.accumulator = 0; // spiral-of-death guard
+      if (this.accumulator > FIXED_DT * 2) this.accumulator = FIXED_DT * 2;
       this.handlers.update(frameDt, scaled);
       this.handlers.render(this.accumulator / FIXED_DT, frameDt);
     } catch (e) {

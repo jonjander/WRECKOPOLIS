@@ -347,11 +347,30 @@ export class Car {
     }
   }
 
-  /** Switch between authoritative local simulation and network-driven proxy. */
+  /** Switch between authoritative local simulation and network-driven proxy.
+   *  A remote car is a visual body: it does not collide with props or ragdolls (the owner simulates
+   *  those and WorldSync shows the result), and it does not run CCD. */
   setAuthority(isLocal) {
     this.isLocal = isLocal;
     try { this.body.setGravityScale(isLocal ? 1 : 0, true); } catch {}
+    try {
+      this.body.enableCcd(!!isLocal && CCD_MODE < 0);
+      this.body.setSoftCcdPrediction(isLocal && CCD_MODE > 0 ? CCD_MODE : 0);
+    } catch {}
+    this._applyDriveCollision();
     this._ignoreDv = 2;
+  }
+
+  _applyDriveCollision() {
+    const mask = this.isLocal ? CAR_GROUPS : groups(G.CAR, G.STATIC | G.CAR | G.TRIGGER | G.WHEELRAY);
+    if (this.ghost && this._ghostSaved) {
+      for (let i = 1; i < this._ghostSaved.length; i += 2) this._ghostSaved[i] = mask;
+      return;
+    }
+    const b = this.body;
+    try {
+      for (let i = 0, n = b.numColliders(); i < n; i++) b.collider(i).setCollisionGroups(mask);
+    } catch (e) { console.error('[car] collision mask', e); }
   }
 
   // =====================================================================================================================
@@ -1714,7 +1733,15 @@ export class Car {
     this.speed = this.velocity.dot(this._fwd); this.speedKmh = Math.abs(this.speed) * 3.6;
     this.forward.copy(this._fwd);
     this._velHist[this._velHistI].copy(this.velocity); this._velHistI = (this._velHistI + 1) % this._velHist.length;
-    const n = this._castWheels(false);
+    this._remN = (this._remN + 1) | 0;
+    let cast = (this._remN & 1) === 0;
+    const cam = this.ctx.camera?.position;
+    if (cam) {
+      const dx = cam.x - this._pos.x, dz = cam.z - this._pos.z;
+      if (dx * dx + dz * dz > 8100) cast = (this._remN & 3) === 0; // far remote: suspension rays every 4th step
+    }
+    const n = cast ? this._castWheels(false) : (this._wheelN || 0);
+    this._wheelN = n;
     this.airborne = n === 0;
     this.airTime = this.airborne ? this.airTime + dt : 0;
     const R = this.spec.dims.wheelRadius, T = this.tune;

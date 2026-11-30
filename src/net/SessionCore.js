@@ -568,8 +568,30 @@ export class SessionCore {
     }
   }
 
+  /** Connected humans who can simulate right now, sorted so every peer picks the same AI owners.
+   *  During an event a peer that has not loaded yet is skipped (its share stays with the others until it has). */
+  _simHumans(s) {
+    const inEvent = s.event && (s.phase === 'loading' || s.phase === 'countdown' || s.phase === 'running');
+    const ids = [];
+    for (const p of Object.values(s.players)) {
+      if (!p || p.isAI || p.spectator || p.kicked || !p.connected) continue;
+      if (inEvent && !p.loaded) continue;
+      ids.push(p.id);
+    }
+    if (!ids.length && s.leaderId) ids.push(s.leaderId);
+    ids.sort();
+    return ids;
+  }
+
   _ownerFor(p, s) {
-    if (p.isAI) return s.leaderId;
+    if (p.isAI) {
+      const humans = this._aiHumans || this._simHumans(s);
+      if (!humans.length) return s.leaderId;
+      let i = 0;
+      const m = /^ai(\d+)$/.exec(p.id);
+      if (m) i = +m[1];
+      return humans[i % humans.length];
+    }
     if (p.id === s.leaderId) return p.id;
     const inEvent = s.event && (s.phase === 'loading' || s.phase === 'countdown' || s.phase === 'running');
     if (!p.connected) return s.leaderId;
@@ -579,10 +601,12 @@ export class SessionCore {
 
   _applyOwnership() {
     const s = this.state; let changed = false;
+    this._aiHumans = this._simHumans(s);
     for (const p of Object.values(s.players)) {
       const want = this._ownerFor(p, s);
       if (p.ownerId !== want) { p.ownerId = want; changed = true; }
     }
+    this._aiHumans = null;
     return changed;
   }
 

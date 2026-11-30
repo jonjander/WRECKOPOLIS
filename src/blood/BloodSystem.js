@@ -134,6 +134,7 @@ export class BloodSystem {
     if (this.crowd) return;
     const t0 = performance.now();
     this.crowd = new WalkerCrowd({ scene: this.ctx.scene, track: this.track, seed: this.seed, quality: this.quality });
+    this.crowd.onAfterStep = (c, dt) => { try { this.ctx.worldSync?.correctWalkers(c, dt); } catch (e) { console.error('[blood] walker sync', e); } };
     console.log(`[blood] crowd: ${this.crowd.crossings.length} crossings (${this.crowd.crossList.length} crossers), ${this.crowd.side.length} sidewalk walkers, max ${this.crowd.max} alive (${(performance.now() - t0).toFixed(1)} ms)`);
     if (this._pendingKills.length) { const L = this._pendingKills; this._pendingKills = []; for (const d of L) this._onRemoteKill(d); }
   }
@@ -385,6 +386,7 @@ export class BloodSystem {
    *  barrels next to a sidewalk used to spawn 5 ragdolls per explosion inside one physics step). */
   _onExplosion(e) {
     const p = e?.position; if (!p) return;
+    if (e.remote && this.gore) return; // owner sends the kills and the body poses; don't simulate the blast twice
     const R = e.radius || 10, F = e.force || 14;
     const crowd = this.crowd;
     if (crowd && this.enabled) {
@@ -578,6 +580,29 @@ export class BloodSystem {
     const K = this._carK, L = this.carList, cam = this.ctx.camera?.position;
     for (let i = this.rags.length - 1; i >= 0; i--) {
       const rag = this.rags[i], rd = rag.rd;
+      if (rag.remote) {
+        if (!rag._parked) {
+          rag._parked = true;
+          try { const bs = rd.bodies || []; for (const b of bs) b.setEnabled(false); } catch {}
+        }
+        const pose = this.ctx.worldSync?.ragPose(rag.id);
+        if (pose && rd.bodies) {
+          try {
+            const origin = rd.torso || rd.pelvis;
+            const t = origin.translation();
+            const dx = pose.x - t.x, dy = pose.y - t.y, dz = pose.z - t.z;
+            if (dx * dx + dy * dy + dz * dz > 1e-6) {
+              for (const b of rd.bodies) {
+                const p0 = b.translation();
+                b.setTranslation({ x: p0.x + dx, y: p0.y + dy, z: p0.z + dz }, true);
+              }
+            }
+          } catch {}
+          if (pose.settle) { this._freeze(rag); continue; }
+        }
+        if (this.time - rag.born > 8) this._freeze(rag);
+        continue;
+      }
       rd.fixedUpdate(dt);
       if (rag.kind === 'dog' && rd.impactPending > 0) { this._dogImpact(rag, rd.impactPending); rd.impactPending = 0; }
       const age = this.time - rag.born;
