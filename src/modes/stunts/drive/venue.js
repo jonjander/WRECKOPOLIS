@@ -37,7 +37,8 @@ export function createVenue(ctx, { seed = 1, theme = 'suburb', timeOfDay = 'day'
     road: std({ map: getTex('road_plain'), vertexColors: true, roughness: 0.8 }),
     flat: std({ vertexColors: true, roughness: 0.7 }),
     metal: std({ vertexColors: true, roughness: 0.4, metalness: 0.5 }),
-    terrain: std({ map: getTex('terrain_detail'), vertexColors: true, roughness: 1 }),
+    // DoubleSide + polygonOffset: hill flanks are viewed from both sides; offset hides seam z-fighting holes
+    terrain: std({ map: getTex('terrain_detail'), vertexColors: true, roughness: 1, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
     sponsors: std({ map: getTex('sponsors'), vertexColors: true, emissive: 0xffffff, emissiveMap: getTex('sponsors'), emissiveIntensity: 0.15 }),
     hazard: std({ map: getTex('hazard'), vertexColors: true, side: THREE.DoubleSide }),
     wood: std({ map: getTex('wood'), vertexColors: true, side: THREE.DoubleSide }),
@@ -144,18 +145,29 @@ export function createVenue(ctx, { seed = 1, theme = 'suburb', timeOfDay = 'day'
       return key;
     },
 
-    /** Arch across the course at z (posts at ±halfW), banner facing -z (toward the driver) and +z. */
-    arch(z, halfW, text, { y = 0, h = 6.5, bg, fg, sub, yR = null } = {}) {
+    /** Arch across the course at z (posts at ±halfW), banner facing -z (toward the driver) and +z.
+     *  Matches the circuit start gantry: red seat plinth at grade, pole from below grade through the plinth
+     *  so posts read as seated in the side barriers (never floating above them). */
+    arch(z, halfW, text, { y = 0, h = 6.5, bg, fg, sub, yR = null, seatH = 1.15 } = {}) {
       const key = V.bannerMaterial(text, { bg, fg, sub });
       const yl = y, yr = yR === null ? y : yR;
       for (const [x, yy] of [[-halfW, yr], [halfW, yl]]) {
-        V.met.box(x, yy + h / 2, z, 0.6, h + 1.6, 0.6, 0, { color: col(0xf2f2f2) });
-        V.box(x, yy + h / 2, z, 0.35, h / 2 + 0.8, 0.35, { material: 'metal' });
+        const seat = Math.max(0.85, seatH);
+        // plinth sunk slightly below grade so it never reads as hovering over asphalt/grass
+        V.fl.box(x, yy + seat * 0.32, z, 1.6, seat * 1.05, 1.6, 0, { color: col(0xe0281e) });
+        V.fl.box(x, yy + seat * 0.72, z, 1.2, seat * 0.32, 1.2, 0, { color: col(0xf4f4f4) });
+        const poleBot = yy - 0.65;
+        const poleTop = yy + h + 0.9;
+        const poleH = poleTop - poleBot;
+        const poleMid = (poleBot + poleTop) / 2;
+        // wider pole through the plinth (Track start-gantry style)
+        V.met.box(x, poleMid, z, 0.78, poleH, 0.78, 0, { color: col(0xf2f2f2) });
+        V.box(x, poleMid, z, 0.4, poleH / 2, 0.4, { material: 'metal' });
       }
       const top = Math.max(yl, yr) + h, bh = 2.2, b = sets.get(key);
       b.quad(V3(halfW, top, z - 0.32), V3(-halfW, top, z - 0.32), V3(-halfW, top + bh, z - 0.32), V3(halfW, top + bh, z - 0.32), [0, 0, 1, 1], [1, 1, 1], V3(0, 0, -1));
       b.quad(V3(-halfW, top, z + 0.32), V3(halfW, top, z + 0.32), V3(halfW, top + bh, z + 0.32), V3(-halfW, top + bh, z + 0.32), [0, 0, 1, 1], [1, 1, 1], V3(0, 0, 1));
-      V.fl.box(0, top + bh / 2, z, halfW * 2 + 0.6, bh + 0.5, 0.5, 0, { color: col(0xffffff), faces: 4 | 8 | 1 | 2 });
+      V.fl.box(0, top + bh / 2, z, halfW * 2 + 0.85, bh + 0.5, 0.55, 0, { color: col(0xffffff), faces: 4 | 8 | 1 | 2 });
       return key;
     },
 
