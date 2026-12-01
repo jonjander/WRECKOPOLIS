@@ -44,31 +44,68 @@ const THEMES = {
     rows: [{ setback: 1.2, wMin: 12, wMax: 28, dMin: 14, dMax: 24, hMin: 10, hMax: 32, shop: 0.85 }, { setback: 26, wMin: 16, wMax: 32, dMin: 16, dMax: 28, hMin: 28, hMax: 90, shop: 0 }],
     styles: [['brick', 3], ['stucco', 2], ['concrete', 2], ['panel', 1], ['office', 2]],
     filler: { hMin: 30, hMax: 120, step: 34, styles: [['office', 4], ['concrete', 2], ['panel', 2], ['brick', 1]] },
-    sidewalk: ['lamp', 'hydrant', 'trash', 'newsbox', 'mailbox', 'bench', 'phone', 'planter', 'busstop', 'stand', 'tree', 'sign'],
+    // sparse filler only — contextual props come from placeContextClusters / intersections / landmarks
+    sidewalk: ['trash', 'planter', 'newsbox', 'tree'],
     lampEvery: 24,
+    clusters: [
+      ['busstop', 'bench', 'trash', 'newsbox'],
+      ['stand', 'planter', 'bench', 'trash'],
+      ['phone', 'newsbox', 'trash'],
+      ['hydrant', 'trash', 'planter'],
+      ['mailbox', 'trash', 'newsbox'],
+      ['bench', 'planter', 'tree'],
+    ],
   },
   suburb: {
     houses: true,
-    sidewalk: ['lamp', 'hydrant', 'mailbox', 'trash', 'tree', 'sign', 'bench'],
+    sidewalk: ['trash', 'tree', 'bench'],
     lampEvery: 34,
+    clusters: [
+      ['mailbox', 'mailbox', 'trash', 'gnome'],
+      ['bench', 'trash', 'tree'],
+      ['hydrant', 'trash'],
+      ['mailbox', 'gnome', 'ball'],
+      ['tree', 'planter', 'bench'],
+    ],
   },
   industrial: {
     rows: [{ setback: 2, wMin: 24, wMax: 48, dMin: 20, dMax: 34, hMin: 9, hMax: 16, shop: 0, style: 'warehouse' }],
     styles: [['warehouse', 5], ['concrete', 1]],
     filler: { hMin: 8, hMax: 18, step: 46, styles: [['warehouse', 6], ['concrete', 1], ['brick', 1]] },
-    sidewalk: ['lamp', 'barrel', 'barrel_y', 'pallets', 'crate', 'boom', 'tires', 'dumpster', 'propane', 'cone', 'forklift'],
+    sidewalk: ['barrel', 'cone', 'tires'],
     lampEvery: 30,
+    clusters: [
+      ['crate', 'crate', 'pallets', 'barrel'],
+      ['dumpster', 'trash', 'pallets'],
+      ['boom', 'barrel_y', 'propane', 'cone'],
+      ['forklift', 'crate', 'pallets', 'tires'],
+      ['barrel', 'barrel_y', 'tires', 'cone'],
+    ],
   },
   beach: {
     rows: [{ setback: 1.5, wMin: 10, wMax: 20, dMin: 10, dMax: 16, hMin: 6, hMax: 14, shop: 0.9 }],
     styles: [['stucco', 5], ['panel', 1]],
-    sidewalk: ['palm', 'trash', 'bench', 'stand', 'ball', 'potty', 'newsbox', 'lamp'],
+    sidewalk: ['trash', 'newsbox'],
     lampEvery: 30,
+    clusters: [
+      ['bench', 'ball', 'trash'],
+      ['stand', 'bench', 'potty'],
+      ['palm', 'bench', 'ball'],
+      ['newsbox', 'trash', 'bench'],
+      ['ball', 'ball', 'trash', 'stand'],
+    ],
   },
   // FIX-FOREST: gravel shoulders with reflector posts, trail signs, saplings, firewood, hay (src/world/forest.js)
   forest: {
-    sidewalk: ['trailsign', 'sapling', 'sapling', 'hay', 'woodpile', 'cooler', 'stump', 'bench', 'picnic', 'crate', 'roundbale', 'sapling'],
+    sidewalk: ['sapling', 'stump', 'hay'],
     lampEvery: 18, lampKind: 'marker',
+    clusters: [
+      ['trailsign', 'bench', 'cooler'],
+      ['picnic', 'cooler', 'woodpile', 'sapling'],
+      ['hay', 'roundbale', 'crate'],
+      ['woodpile', 'stump', 'sapling'],
+      ['bench', 'sapling', 'cooler'],
+    ],
   },
 };
 
@@ -112,6 +149,8 @@ export function decorateTrack(track, rng) {
   placeSidewalkFurniture(ctx);
   placeShortcutProps(ctx);
   placeCornerClusters(ctx);
+  placeJumpObstacles(ctx);
+  placeLandmarkPropClusters(ctx);
   placeRunoffs(ctx);
   placeBillboards(ctx);
   placeCrosswalks(ctx);
@@ -302,12 +341,11 @@ function propAt(track, kind, x, z, yaw) {
 
 function placeSidewalkFurniture(ctx) {
   const { track, rng, cfg } = ctx;
-  const P = track.path, S = P.samples, n = S.length, total = P.length;
+  const S = track.path.samples, n = S.length, total = track.path.length;
   const hw = track.hw, sw = track.sw;
   const ds = total / n;
-  const pool = cfg.sidewalk;
+  // lamps stay evenly spaced (street grid rhythm)
   for (const sg of [-1, 1]) {
-    // lamps at the outer sidewalk edge
     const lampKind = cfg.lampKind || (ctx.theme === 'beach' ? 'palm' : 'lamp');
     for (let s = rng.range(0, 10); s < total; s += cfg.lampEvery) {
       const i = Math.floor(s / ds) % n;
@@ -315,20 +353,154 @@ function placeSidewalkFurniture(ctx) {
       const f = sideFrame(track, i, sg, hw + sw - 0.6);
       propAt(track, lampKind, f.x, f.z, f.yaw);
     }
-    // furniture between lamps
-    for (let s = rng.range(3, 7); s < total; s += rng.range(3.5, 7.5)) {
+  }
+  placeIntersectionProps(ctx);
+  placeContextClusters(ctx);
+  // sparse filler only — keeps sidewalks from looking empty without re-uniforming everything
+  const pool = cfg.sidewalk || [];
+  if (!pool.length) return;
+  for (const sg of [-1, 1]) {
+    for (let s = rng.range(8, 18); s < total; s += rng.range(14, 28)) {
       const i = Math.floor(s / ds) % n;
+      if (S[i].curvature > 0.02) continue;
       const kind = rng.pick(pool);
-      if (kind === 'lamp' || kind === 'palm') continue;
-      const inner = kind === 'tree' || kind === 'planter' || kind === 'busstop' || kind === 'phone' || kind === 'dumpster' || kind === 'forklift';
-      const off = inner ? hw + sw - 1.4 : hw + rng.range(1.2, sw - 1.0);
+      const inner = kind === 'tree' || kind === 'planter' || kind === 'palm' || kind === 'picnic';
+      const off = inner ? hw + sw - 1.4 : hw + rng.range(1.2, Math.max(1.4, sw - 1.0));
       const f = sideFrame(track, i, sg, off);
-      let yaw = f.yaw;
-      if (kind === 'bench' || kind === 'busstop' || kind === 'stand') yaw = f.yaw; // face the road
-      else yaw = f.yaw + rng.range(-0.3, 0.3);
-      propAt(track, kind, f.x, f.z, yaw);
-      if (kind === 'trash' && rng.chance(0.4)) { const g = sideFrame(track, (i + 1) % n, sg, off); propAt(track, 'trash', g.x, g.z, yaw); }
+      propAt(track, kind, f.x, f.z, f.yaw + rng.range(-0.3, 0.3));
     }
+  }
+}
+
+/** Road signs + hydrants clustered at mid-block intersections (crosswalks). */
+function placeIntersectionProps(ctx) {
+  const { track, rng } = ctx;
+  if (ctx.theme === 'forest' || ctx.theme === 'industrial') return;
+  const hw = track.hw, n = track.path.samples.length;
+  for (const i of crossingIndices(track)) {
+    for (const sg of [-1, 1]) {
+      // approach signs a few metres before the crosswalk
+      const a = sideFrame(track, (i - 6 + n) % n, sg, hw + 1.1);
+      propAt(track, 'sign', a.x, a.z, a.yaw + rng.range(-0.1, 0.1));
+      const b = sideFrame(track, (i + 5 + n) % n, sg, hw + 1.1);
+      if (rng.chance(0.55)) propAt(track, 'sign', b.x, b.z, b.yaw + Math.PI + rng.range(-0.1, 0.1));
+      // hydrant / trash on the corner curb
+      const c = sideFrame(track, (i + sg * 2 + n) % n, sg, hw + track.sw - 0.9);
+      propAt(track, rng.chance(0.6) ? 'hydrant' : 'trash', c.x, c.z, c.yaw);
+    }
+  }
+}
+
+/** Burst clusters of related props — bus stop kits, mailbox pairs, crate stacks, etc. */
+function placeContextClusters(ctx) {
+  const { track, rng, cfg } = ctx;
+  const recipes = cfg.clusters;
+  if (!recipes || !recipes.length) return;
+  const S = track.path.samples, n = S.length, total = track.path.length;
+  const hw = track.hw, sw = track.sw, ds = total / n;
+  for (const sg of [-1, 1]) {
+    for (let s = rng.range(12, 28); s < total; s += rng.range(38, 62)) {
+      const i0 = Math.floor(s / ds) % n;
+      if (S[i0].curvature > 0.018) continue;
+      if (track.jumps.some((j) => S[i0].t > j.t0 - 0.02 && S[i0].t < j.t1 + 0.02)) continue;
+      const recipe = rng.pick(recipes);
+      const baseOff = hw + rng.range(1.3, Math.max(1.6, sw - 0.8));
+      for (let k = 0; k < recipe.length; k++) {
+        const kind = recipe[k];
+        const i = (i0 + k * 2 + (k % 2)) % n;
+        const latJitter = (k % 2 ? 0.55 : 0) + rng.range(-0.25, 0.35);
+        const inner = kind === 'tree' || kind === 'planter' || kind === 'busstop' || kind === 'phone'
+          || kind === 'dumpster' || kind === 'forklift' || kind === 'palm' || kind === 'picnic';
+        const off = (inner ? hw + sw - 1.3 : baseOff) + latJitter;
+        const f = sideFrame(track, i, sg, off);
+        let yaw = f.yaw;
+        if (kind === 'bench' || kind === 'busstop' || kind === 'stand' || kind === 'picnic') yaw = f.yaw;
+        else if (kind === 'mailbox' || kind === 'sign') yaw = f.yaw + rng.range(-0.15, 0.15);
+        else yaw = f.yaw + rng.range(-0.35, 0.35);
+        propAt(track, kind, f.x, f.z, yaw);
+      }
+    }
+  }
+}
+
+/** Extra props tied to layout landmarks (mailboxes by houses already; fences at construction, park kits, etc.). */
+function placeLandmarkPropClusters(ctx) {
+  const { track, rng } = ctx;
+  const L = track.def.layout, S = track.path.samples, n = S.length;
+  for (const lm of L.landmarks || []) {
+    if (lm.t == null) continue;
+    const i = Math.floor(lm.t * n) % n;
+    const sg = lm.side === 'L' ? -1 : lm.side === 'R' ? 1 : rng.sign();
+    const side = sg < 0 ? 'L' : 'R';
+    if (lm.kind === 'construction') {
+      // plywood / wood fences ringing the works + cone approaches
+      for (let k = -18; k <= 18; k += 2) {
+        const j = (i + k + n) % n;
+        const extra = track.barrierOffset[side][j] - (track.hw + track.sw);
+        if (extra < 3) continue;
+        const f = sideFrame(track, j, sg, track.hw + track.sw + 0.4);
+        if (Math.abs(k) > 12 || k % 4 === 0) propAt(track, 'woodfence', f.x, f.z, f.yaw);
+        if (Math.abs(k) <= 14 && k % 3 === 0) {
+          const c = sideFrame(track, j, sg, track.hw - 1.0);
+          propAt(track, 'cone', c.x, c.z, 0);
+        }
+      }
+    } else if (lm.kind === 'park') {
+      for (let k = -16; k <= 16; k += 3) {
+        const j = (i + k + n) % n;
+        const f = sideFrame(track, j, sg, track.barrierOffset[side][j] + rng.range(2, 8));
+        propAt(track, rng.pick(['tree', 'tree', 'bench', 'planter', 'trash', 'lamp', 'ball', 'gnome']), f.x, f.z, f.yaw + rng.range(-0.4, 0.4));
+      }
+    } else if (lm.kind === 'gasstation' || lm.kind === 'stripmall') {
+      for (let k = -8; k <= 8; k += 4) {
+        const j = (i + k + n) % n;
+        const f = sideFrame(track, j, sg, track.hw + track.sw - 0.7);
+        propAt(track, rng.pick(['trash', 'newsbox', 'cart', 'planter']), f.x, f.z, f.yaw);
+      }
+    } else if (lm.kind === 'garage') {
+      for (let k = -6; k <= 6; k += 3) {
+        const j = (i + k + n) % n;
+        const f = sideFrame(track, j, sg, track.hw + 1.2);
+        propAt(track, rng.pick(['sign', 'cone', 'barrier']), f.x, f.z, f.yaw);
+      }
+    }
+  }
+}
+
+/** Junk piles under elevated jump spans so kickers read as jumps over obstacles. */
+function placeJumpObstacles(ctx) {
+  const { track, rng } = ctx;
+  const S = track.path.samples, n = S.length, hw = track.hw;
+  const theme = ctx.theme;
+  const piles = theme === 'industrial' ? ['crate', 'pallets', 'barrel', 'dumpster', 'tires', 'boom', 'junkcar2']
+    : theme === 'suburb' ? ['hay', 'crate', 'junkcar', 'pallets', 'cone', 'woodfence', 'boom']
+    : theme === 'beach' ? ['crate', 'ball', 'barrel_y', 'pallets', 'potty', 'boom']
+    : theme === 'forest' ? ['woodpile', 'hay', 'roundbale', 'crate', 'boom', 'sapling']
+    : ['crate', 'pallets', 'junkcar', 'barrel', 'tires', 'boom', 'dumpster'];
+  for (const j of track.jumps || []) {
+    const iTop = Math.floor(j.tTop * n) % n;
+    const i0 = Math.floor(j.t0 * n) % n;
+    const i1 = Math.floor(j.t1 * n) % n;
+    // under/beside the elevated deck on both sides
+    for (const sg of [-1, 1]) {
+      for (let k = 4; k < Math.floor((((j.t1 - j.t0) + 1) % 1) * n) - 4; k += 3) {
+        const i = (i0 + k + n) % n;
+        const side = sg < 0 ? 'L' : 'R';
+        const bo = track.barrierOffset[side][i];
+        const lat = hw + track.sw + rng.range(1.5, Math.max(2.5, bo - hw - track.sw - 1));
+        const f = sideFrame(track, i, sg, lat);
+        // only where the road is raised enough to clear the pile
+        if (S[i].position.y - track.groundHeightAt(f.x, f.z) < 1.6) continue;
+        propAt(track, rng.pick(piles), f.x, f.z, rng.next() * 6.28);
+      }
+      // denser "obstacle" knot at the apex
+      for (let k = 0; k < 5; k++) {
+        const a = k * 1.2, r = 1.1 + (k % 3) * 0.7;
+        const f = sideFrame(track, iTop, sg, hw + track.sw + 3);
+        propAt(track, piles[k % piles.length], f.x + Math.cos(a) * r, f.z + Math.sin(a) * r, rng.next() * 6);
+      }
+    }
+    void i1;
   }
 }
 
@@ -364,15 +536,22 @@ function placeShortcutProps(ctx) {
   const { track, rng } = ctx;
   for (const sc of track.shortcuts || []) {
     const alley = sc.style === 'alley';
-    const kinds = sc.style === 'warehouse' ? ['crate', 'crate', 'crate', 'pallets', 'pallets', 'barrel', 'barrel_y', 'boom', 'boom', 'propane', 'tires']
-      : alley ? ['dumpster', 'trash', 'trash', 'crate', 'crate', 'boom', 'cart', 'pallets', 'newsbox', 'tires', 'propane']
-      : ['cone', 'cone', 'barrier', 'pallets', 'hay', 'boom', 'propane', 'potty', 'crate', 'tires'];
+    const kinds = sc.style === 'warehouse' || sc.style === 'tunnel'
+      ? ['crate', 'crate', 'crate', 'pallets', 'pallets', 'barrel', 'barrel_y', 'boom', 'boom', 'propane', 'tires']
+      : sc.style === 'park'
+        ? ['tree', 'bench', 'planter', 'trash', 'ball', 'gnome', 'lamp', 'tree', 'hay']
+        : alley ? ['dumpster', 'trash', 'trash', 'crate', 'crate', 'boom', 'cart', 'pallets', 'newsbox', 'tires', 'propane']
+          : ['cone', 'cone', 'barrier', 'pallets', 'hay', 'boom', 'propane', 'potty', 'crate', 'tires'];
     const pts = sc.pts, m = pts.length;
-    for (let k = 10; k < m - 10; k += rng.int(2, 4)) {
+    const step = sc.style === 'park' ? rng.int(3, 5) : rng.int(2, 4);
+    for (let k = 10; k < m - 10; k += step) {
       const a = pts[k], b = pts[Math.min(m - 1, k + 1)];
       const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
       const rx = -tz / tl, rz = tx / tl;
-      const lat = rng.range(-sc.width / 2 + 1.2, sc.width / 2 - 1.2);
+      // park detours: keep the driving lane clear, props on the shoulders
+      const lat = sc.style === 'park'
+        ? (rng.chance(0.5) ? 1 : -1) * (sc.width / 2 - rng.range(0.8, 1.6))
+        : rng.range(-sc.width / 2 + 1.2, sc.width / 2 - 1.2);
       const kind = rng.pick(kinds);
       // keep the jump ramp clear
       if (sc.def.jump) { const f = k / (m - 1); if (f > sc.def.jump.at - 0.06 && f < sc.def.jump.at + 0.25) continue; }
@@ -386,6 +565,11 @@ function placeShortcutProps(ctx) {
         const tx = b.x - a.x, tz = b.z - a.z, tl = Math.hypot(tx, tz) || 1;
         const rx = -tz / tl, rz = tx / tl;
         for (let l = -sc.width / 2 + 1.5; l <= sc.width / 2 - 1.5; l += 3) track.props.add('woodfence', a.x + rx * l, a.y, a.z + rz * l, Math.atan2(rx, rz));
+        // fence runs along the approach outside the gap
+        for (let l = -sc.width / 2 - 4; l <= sc.width / 2 + 4; l += 3) {
+          if (Math.abs(l) < sc.width / 2 - 0.5) continue;
+          track.props.add('woodfence', a.x + rx * l, a.y, a.z + rz * l, Math.atan2(rx, rz));
+        }
       }
     }
   }
@@ -474,7 +658,7 @@ function placeCornerClusters(ctx) {
       placed++;
     }
   }
-  // road works chicane on long straights: barriers + cones + crates in one lane
+  // road works chicane on long straights: barriers + cones + crates in one lane, fences on the verge
   let last = -999;
   for (let i = 0; i < n; i += 6) {
     if (i - last < 160) continue;
@@ -483,15 +667,21 @@ function placeCornerClusters(ctx) {
     if (!straight || i < 60 || i > n - 40) continue;
     last = i;
     const sg = rng.sign();
+    const fenceKind = ctx.theme === 'suburb' ? 'picket' : 'woodfence';
     for (let k = 0; k < 18; k += 2) {
       const j = (i + k) % n;
       const f = sideFrame(track, j, sg, hw - 2.2);
       propAt(track, k % 4 === 0 ? 'barrier' : 'cone', f.x, f.z, f.yaw + Math.PI / 2);
+      // fence / picket cluster on the sidewalk beside the works
+      const verge = sideFrame(track, j, sg, hw + track.sw - 0.5);
+      if (k % 2 === 0) propAt(track, fenceKind, verge.x, verge.z, verge.yaw);
+      if (k === 0 || k === 16) propAt(track, 'sign', verge.x + verge.fx * 0.4, verge.z + verge.fz * 0.4, verge.yaw);
     }
     const c = sideFrame(track, (i + 9) % n, sg, hw - 4.0);
     propAt(track, 'crate', c.x, c.z, rng.next());
     propAt(track, 'pallets', c.x + 1.3, c.z + 0.4, rng.next());
     propAt(track, 'boom', c.x - 1.0, c.z - 1.0, 0);
+    propAt(track, 'potty', c.x - 2.2, c.z + 1.4, rng.next());
   }
 }
 
@@ -733,7 +923,7 @@ function placeDocks(ctx) {
 
 function placeSuburbExtras(ctx) {
   const { track, rng } = ctx;
-  const P = track.path, S = P.samples, n = S.length, hw = track.hw, sw = track.sw;
+  const S = track.path.samples, n = S.length, hw = track.hw, sw = track.sw;
   // picket fences + mailboxes + gnomes in front of houses (between barrier zone and houses are hedges; lawns behind)
   for (const sg of [-1, 1]) {
     const side = sg < 0 ? 'L' : 'R';
@@ -742,21 +932,39 @@ function placeSuburbExtras(ctx) {
       if (extra < 5) continue;
       if (i % 4 === 0) { const f = sideFrame(track, i, sg, hw + sw + 0.3); propAt(track, 'picket', f.x, f.z, f.yaw); }
     }
-    for (let i = 7; i < n; i += 13) {
+    // mailbox every ~house lot, with a small curb cluster (trash / gnome) — not evenly sprinkled alone
+    for (let i = 7; i < n; i += 11) {
+      const extra = track.barrierOffset[side][i] - (hw + sw);
+      if (extra < 4) continue;
       const f = sideFrame(track, i, sg, hw + sw - 0.5);
       propAt(track, 'mailbox', f.x, f.z, f.yaw);
-      if (rng.chance(0.4)) { const g = sideFrame(track, (i + 2) % n, sg, hw + sw - 0.8); propAt(track, 'trash', g.x, g.z, rng.next() * 6); }
+      if (rng.chance(0.7)) {
+        const g = sideFrame(track, (i + 2) % n, sg, hw + sw - 0.8);
+        propAt(track, rng.chance(0.5) ? 'trash' : 'gnome', g.x, g.z, rng.next() * 6);
+      }
+      if (rng.chance(0.35)) {
+        const h = sideFrame(track, (i + 1) % n, sg, hw + sw + 1.2);
+        propAt(track, 'gnome', h.x, h.z, rng.next() * 6);
+      }
     }
   }
-  // lawn goodies inside widened verges
+  // lawn goodies inside widened verges — clustered bursts, not every sample
   for (const sg of [-1, 1]) {
     const side = sg < 0 ? 'L' : 'R';
-    for (let i = 3; i < n; i += 5) {
+    for (let i = 3; i < n; i += rng.int(9, 16)) {
       const extra = track.barrierOffset[side][i] - (hw + sw);
       if (extra < 6) continue;
-      const f = sideFrame(track, i, sg, hw + sw + rng.range(2, extra - 1.5));
-      const k = rng.pick(['gnome', 'gnome', 'ball', 'hay', 'cart', 'trash', 'tree', 'junkcar', 'potty', 'stand']);
-      propAt(track, k, f.x, f.z, rng.next() * 6);
+      const bunch = rng.pick([
+        ['gnome', 'gnome', 'ball'],
+        ['hay', 'cart', 'trash'],
+        ['tree', 'gnome', 'ball'],
+        ['junkcar', 'trash', 'potty'],
+        ['stand', 'cart', 'trash'],
+      ]);
+      for (let k = 0; k < bunch.length; k++) {
+        const f = sideFrame(track, (i + k * 2) % n, sg, hw + sw + rng.range(2, extra - 1.5));
+        propAt(track, bunch[k], f.x, f.z, rng.next() * 6);
+      }
     }
   }
 }
@@ -867,7 +1075,7 @@ function placeBoardwalk(ctx, W) {
   }
 }
 
-/** Landmarks: overpass, parking garage, gas station, strip mall, construction site (from layout.landmarks). */
+/** Landmarks: overpass, bridge, park, parking garage, gas station, strip mall, construction site (from layout.landmarks). */
 function placeLandmark(ctx, lm) {
   const { track, rng, occ } = ctx;
   const P = track.path, S = P.samples, n = S.length;
@@ -909,29 +1117,71 @@ function placeLandmark(ctx, lm) {
     bm.name = 'waterTowerLabel';
     track.group.add(bm);
     track._staticBox(x, gy + legH / 2, z, 4.3, legH / 2, 4.3, 0, 'metal');
-  } else if (lm.kind === 'overpass') {
+  } else if (lm.kind === 'overpass' || lm.kind === 'bridge') {
     const yaw = Math.atan2(r.x, r.z); // deck runs along the right vector (perpendicular to road)
-    const span = 150, y = p.y + 8.5;
+    const bridge = lm.kind === 'bridge';
+    const span = bridge ? 70 : 150, y = p.y + (bridge ? 7.2 : 8.5);
     const fy = Math.atan2(s.tangent.x, s.tangent.z);
-    fl.box(p.x, y, p.z, 14, 1.4, span, yaw, { color: col(0xd8d4cc), top: col(0x8a8a90) });
+    fl.box(p.x, y, p.z, bridge ? 12 : 14, bridge ? 1.1 : 1.4, span, yaw, { color: col(bridge ? 0xc8d0d8 : 0xd8d4cc), top: col(0x8a8a90) });
     const sp = track.sets.get('sponsors');
-    // deck side panels with sponsor strip (both faces)
+    // deck side panels with sponsor strip (both faces); bridges get painted railings instead
     for (const sg of [-1, 1]) {
-      const c = V(p.x + s.tangent.x * 7.05 * sg, y, p.z + s.tangent.z * 7.05 * sg);
+      const c = V(p.x + s.tangent.x * (bridge ? 6.1 : 7.05) * sg, y, p.z + s.tangent.z * (bridge ? 6.1 : 7.05) * sg);
       const a0 = V(c.x - r.x * span / 2, y - 0.7, c.z - r.z * span / 2), a1 = V(c.x + r.x * span / 2, y - 0.7, c.z + r.z * span / 2);
-      const q = [a0, a1, V(a1.x, y + 1.2, a1.z), V(a0.x, y + 1.2, a0.z)];
-      if (sg < 0) sp.quad(q[0], q[1], q[2], q[3], [0, 0, span / 16, 1], [1, 1, 1]); else sp.quad(q[1], q[0], q[3], q[2], [0, 0, span / 16, 1], [1, 1, 1]);
+      if (bridge) {
+        fl.box(c.x, y + 1.1, c.z, 0.25, 1.4, span, yaw, { color: col(0xffffff) });
+        fl.box(c.x, y + 1.7, c.z, 0.2, 0.18, span, yaw, { color: col(0xe0281e) });
+      } else {
+        const q = [a0, a1, V(a1.x, y + 1.2, a1.z), V(a0.x, y + 1.2, a0.z)];
+        if (sg < 0) sp.quad(q[0], q[1], q[2], q[3], [0, 0, span / 16, 1], [1, 1, 1]); else sp.quad(q[1], q[0], q[3], q[2], [0, 0, span / 16, 1], [1, 1, 1]);
+      }
     }
-    for (const d of [-1, 1]) for (const off of [track.barrierOffset.R[i] + 3, 40, 65]) {
+    const pierOffs = bridge ? [track.barrierOffset.R[i] + 2, 28] : [track.barrierOffset.R[i] + 3, 40, 65];
+    for (const d of [-1, 1]) for (const off of pierOffs) {
       const x = p.x + r.x * off * d, z = p.z + r.z * off * d;
       const gy = track.groundHeightAt(x, z);
-      fl.box(x, (gy + y) / 2, z, 2.2, y - gy, 2.2, fy, { color: col(0xc8c4bc) });
-      track._staticBox(x, (gy + y) / 2, z, 1.1, (y - gy) / 2, 1.1, fy);
+      fl.box(x, (gy + y) / 2, z, bridge ? 1.8 : 2.2, y - gy, bridge ? 1.8 : 2.2, fy, { color: col(0xc8c4bc) });
+      track._staticBox(x, (gy + y) / 2, z, bridge ? 0.9 : 1.1, (y - gy) / 2, bridge ? 0.9 : 1.1, fy);
     }
-    track._staticBox(p.x, y, p.z, 7, 0.7, span / 2, yaw);
-    // a bus driving forever on the overpass? keep it static: a parked truck silhouette
-    fl.box(p.x + r.x * 20, y + 2.2, p.z + r.z * 20, 2.6, 3, 9, yaw, { color: col(0xf0c020) });
-    occ.mark(footprint(p.x, p.z, yaw, 16, span));
+    track._staticBox(p.x, y, p.z, bridge ? 6 : 7, bridge ? 0.55 : 0.7, span / 2, yaw);
+    if (!bridge) fl.box(p.x + r.x * 20, y + 2.2, p.z + r.z * 20, 2.6, 3, 9, yaw, { color: col(0xf0c020) });
+    occ.mark(footprint(p.x, p.z, yaw, bridge ? 14 : 16, span));
+  } else if (lm.kind === 'park') {
+    // grassy plaza beside the track: trees, benches, planters, a central fountain plinth
+    const sg = lm.side === 'L' ? -1 : 1, side = lm.side || 'R';
+    const w = 36, d = 28;
+    const f = sideFrame(track, i, sg, track.barrierOffset[side][i] + 4 + d / 2);
+    const fp = footprint(f.x, f.z, f.yaw, w, d);
+    if (!occ.free(fp)) return;
+    occ.mark(fp);
+    const gy = groundRange(track, fp).lo;
+    const grass = track.sets.get('flat');
+    grass.box(f.x, gy + 0.08, f.z, w, 0.16, d, f.yaw, { color: col(0x5cc44a), top: col(0x6ad056) });
+    // path cross through the park
+    const cs = Math.cos(f.yaw), sn = Math.sin(f.yaw);
+    const T = (lx, lz) => ({ x: f.x + lx * cs + lz * sn, z: f.z - lx * sn + lz * cs });
+    const lot = track.sets.get('roadPlain');
+    {
+      const a = T(-2, -d / 2), b = T(2, -d / 2), c2 = T(2, d / 2), d2 = T(-2, d / 2);
+      lot.quad(V(a.x, gy + 0.12, a.z), V(d2.x, gy + 0.12, d2.z), V(c2.x, gy + 0.12, c2.z), V(b.x, gy + 0.12, b.z), [0, 0, d / 8, 0.5], col(0xe8e0d0), V(0, 1, 0));
+    }
+    // fountain / planter plinth in the middle
+    const mid = T(0, 0);
+    fl.cylinder(mid.x, gy + 0.2, mid.z, 3.2, 3.2, 0.4, 12, col(0xd8d4cc));
+    fl.cylinder(mid.x, gy + 0.6, mid.z, 1.4, 1.4, 0.9, 10, col(0x8ecbf0), { capColor: col(0x6ab8e8) });
+    track._staticBox(mid.x, gy + 0.8, mid.z, 3.0, 0.9, 3.0, f.yaw, 'concrete');
+    for (let k = 0; k < 14; k++) {
+      const lx = rng.range(-w / 2 + 3, w / 2 - 3), lz = rng.range(-d / 2 + 3, d / 2 - 3);
+      if (Math.hypot(lx, lz) < 5) continue;
+      const q = T(lx, lz);
+      const kind = rng.pick(['tree', 'tree', 'bench', 'planter', 'lamp', 'trash', 'gnome', 'ball']);
+      propAt(track, kind, q.x, q.z, f.yaw + rng.range(-0.5, 0.5));
+    }
+    // low picket / wood fence along the road edge of the park
+    for (let lx = -w / 2 + 2; lx < w / 2 - 2; lx += 3) {
+      const q = T(lx, -d / 2 + 1.2);
+      propAt(track, ctx.theme === 'suburb' ? 'picket' : 'woodfence', q.x, q.z, f.yaw);
+    }
   } else if (lm.kind === 'garage') {
     // multi-storey parking garage beside the track
     const sg = lm.side === 'L' ? -1 : 1, side = lm.side || 'R';

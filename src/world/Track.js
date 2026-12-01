@@ -912,10 +912,12 @@ class Track {
 
   _buildShortcuts() {
     for (const sc of this.shortcuts) {
-      const dirt = sc.surface === 'dirt';
+      const dirt = sc.surface === 'dirt' || sc.style === 'park';
+      const tunnel = sc.style === 'tunnel' || sc.style === 'warehouse';
+      const park = sc.style === 'park';
       const rb = this.sets.get(dirt ? 'dirt' : 'roadPlain');
       const fl = this.sets.get('flat');
-      const wallSet = this.sets.get(sc.style === 'alley' ? 'f_brick' : sc.style === 'warehouse' ? 'f_warehouse' : 'wood');
+      const wallSet = this.sets.get(sc.style === 'alley' ? 'f_brick' : sc.style === 'warehouse' ? 'f_warehouse' : sc.style === 'tunnel' ? 'f_concrete' : 'wood');
       const phys = new MeshBuilder();
       const pts = sc.pts, m = pts.length, hw = sc.width / 2;
       let sAcc = 0;
@@ -928,8 +930,8 @@ class Track {
         rights.push(new THREE.Vector3(pts[k].x + rx * hw, pts[k].y, pts[k].z + rz * hw));
       }
       const up = new THREE.Vector3(0, 1, 0);
-      const tint = dirt ? col(0xffffff) : col(0xd8d8dc);
-      const wallTint = sc.style === 'alley' ? col(0xc86048) : sc.style === 'warehouse' ? col(0x8ec0dc) : col(0xe8d0a0);
+      const tint = park ? col(0xb8d878) : dirt ? col(0xffffff) : col(0xd8d8dc);
+      const wallTint = sc.style === 'alley' ? col(0xc86048) : sc.style === 'warehouse' ? col(0x8ec0dc) : sc.style === 'tunnel' ? col(0x9aa4ae) : col(0xe8d0a0);
       for (let k = 0; k < m - 1; k++) {
         const ds = pts[k].distanceTo(pts[k + 1]);
         const v0 = sAcc / 8, v1 = (sAcc + ds) / 8; sAcc += ds;
@@ -938,40 +940,59 @@ class Track {
         const b = phys.pos.length / 3;
         for (const q of [lefts[k], rights[k], rights[k + 1], lefts[k + 1]]) phys.pos.push(q.x, q.y, q.z);
         phys.idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
-        fl.quad(new THREE.Vector3(lefts[k + 1].x, lefts[k + 1].y - 1.5, lefts[k + 1].z), new THREE.Vector3(lefts[k].x, lefts[k].y - 1.5, lefts[k].z), lefts[k], lefts[k + 1], null, col(0x8a7a66));
-        fl.quad(new THREE.Vector3(rights[k].x, rights[k].y - 1.5, rights[k].z), new THREE.Vector3(rights[k + 1].x, rights[k + 1].y - 1.5, rights[k + 1].z), rights[k + 1], rights[k], null, col(0x8a7a66));
+        fl.quad(new THREE.Vector3(lefts[k + 1].x, lefts[k + 1].y - 1.5, lefts[k + 1].z), new THREE.Vector3(lefts[k].x, lefts[k].y - 1.5, lefts[k].z), lefts[k], lefts[k + 1], null, col(park ? 0x5a8a40 : 0x8a7a66));
+        fl.quad(new THREE.Vector3(rights[k].x, rights[k].y - 1.5, rights[k].z), new THREE.Vector3(rights[k + 1].x, rights[k + 1].y - 1.5, rights[k + 1].z), rights[k + 1], rights[k], null, col(park ? 0x5a8a40 : 0x8a7a66));
       }
-      this._trimesh(phys, sc.surface, 'concrete', 1.0);
-      const wallH = sc.style === 'alley' ? 6 : sc.style === 'warehouse' ? 9 : 2.4;
-      const stepK = 3;
-      for (const side of [lefts, rights]) {
-        for (let k = 0; k < m - stepK; k += stepK) {
-          const a = side[k], b = side[k + stepK];
-          const mid = new THREE.Vector3((a.x + b.x) / 2, 0, (a.z + b.z) / 2);
-          const rc = this.roadCoords(mid.x, mid.z);
-          if (rc && rc.d < this.hw + this.sw + 1.5) continue;
-          const len = Math.hypot(b.x - a.x, b.z - a.z);
-          const yaw = Math.atan2(b.x - a.x, b.z - a.z);
-          const yb = Math.min(a.y, b.y) - 1.2;
-          const q = [new THREE.Vector3(a.x, yb, a.z), new THREE.Vector3(b.x, yb, b.z), new THREE.Vector3(b.x, b.y + wallH, b.z), new THREE.Vector3(a.x, a.y + wallH, a.z)];
-          const uvW = sc.style !== 'construction' ? [0, 0, len / 16, (wallH + 1.2) / 14] : [0, 0, len / 2, (wallH + 1.2) / 2];
-          wallSet.quad(q[0], q[1], q[2], q[3], uvW, wallTint);
-          wallSet.quad(q[1], q[0], q[3], q[2], uvW, shade(wallTint, 0.85));
-          this._staticBox(mid.x, (a.y + b.y) / 2 + 1.0, mid.z, 0.3, 2.6, len / 2 + 0.3, yaw, sc.style === 'alley' ? 'concrete' : 'wood');
+      this._trimesh(phys, park ? 'grass' : sc.surface, 'concrete', 1.0);
+      // open park detours: no walls (hedge posts only); tunnels/alleys/construction keep walls
+      if (!park) {
+        const wallH = sc.style === 'alley' ? 6 : tunnel ? (sc.style === 'tunnel' ? 7 : 9) : 2.4;
+        const stepK = 3;
+        for (const side of [lefts, rights]) {
+          for (let k = 0; k < m - stepK; k += stepK) {
+            const a = side[k], b = side[k + stepK];
+            const mid = new THREE.Vector3((a.x + b.x) / 2, 0, (a.z + b.z) / 2);
+            const rc = this.roadCoords(mid.x, mid.z);
+            if (rc && rc.d < this.hw + this.sw + 1.5) continue;
+            const len = Math.hypot(b.x - a.x, b.z - a.z);
+            const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+            const yb = Math.min(a.y, b.y) - 1.2;
+            const q = [new THREE.Vector3(a.x, yb, a.z), new THREE.Vector3(b.x, yb, b.z), new THREE.Vector3(b.x, b.y + wallH, b.z), new THREE.Vector3(a.x, a.y + wallH, a.z)];
+            const uvW = sc.style !== 'construction' ? [0, 0, len / 16, (wallH + 1.2) / 14] : [0, 0, len / 2, (wallH + 1.2) / 2];
+            wallSet.quad(q[0], q[1], q[2], q[3], uvW, wallTint);
+            wallSet.quad(q[1], q[0], q[3], q[2], uvW, shade(wallTint, 0.85));
+            this._staticBox(mid.x, (a.y + b.y) / 2 + 1.0, mid.z, 0.3, 2.6, len / 2 + 0.3, yaw, sc.style === 'alley' || tunnel ? 'concrete' : 'wood');
+          }
         }
-      }
-      if (sc.style === 'warehouse') {
-        const met = this.sets.get('metal');
-        for (let k = 8; k < m - 9; k++) {
-          const yl = lefts[k].y + wallH, yr = rights[k].y + wallH, yl2 = lefts[k + 1].y + wallH, yr2 = rights[k + 1].y + wallH;
-          const A = new THREE.Vector3(lefts[k].x, yl, lefts[k].z), B = new THREE.Vector3(rights[k].x, yr, rights[k].z), C2 = new THREE.Vector3(rights[k + 1].x, yr2, rights[k + 1].z), D = new THREE.Vector3(lefts[k + 1].x, yl2, lefts[k + 1].z);
-          met.quad(A, B, C2, D, null, col(k % 6 < 1 ? 0xfff6c0 : 0x9aa4ae));
-          this.sets.get('neon').quad(B, A, D, C2, null, col(k % 6 < 1 ? 0xfff4c8 : (k % 2 ? 0x9eb0c0 : 0x95a8b8)));
+        if (tunnel) {
+          const met = this.sets.get('metal');
+          const roofH = sc.style === 'tunnel' ? 7 : 9;
+          for (let k = 8; k < m - 9; k++) {
+            const yl = lefts[k].y + roofH, yr = rights[k].y + roofH, yl2 = lefts[k + 1].y + roofH, yr2 = rights[k + 1].y + roofH;
+            const A = new THREE.Vector3(lefts[k].x, yl, lefts[k].z), B = new THREE.Vector3(rights[k].x, yr, rights[k].z), C2 = new THREE.Vector3(rights[k + 1].x, yr2, rights[k + 1].z), D = new THREE.Vector3(lefts[k + 1].x, yl2, lefts[k + 1].z);
+            const roofCol = sc.style === 'tunnel' ? (k % 8 < 1 ? 0xfff0a0 : 0x6a7078) : (k % 6 < 1 ? 0xfff6c0 : 0x9aa4ae);
+            met.quad(A, B, C2, D, null, col(roofCol));
+            this.sets.get('neon').quad(B, A, D, C2, null, col(sc.style === 'tunnel' ? (k % 8 < 1 ? 0xffe8a0 : 0x788088) : (k % 6 < 1 ? 0xfff4c8 : (k % 2 ? 0x9eb0c0 : 0x95a8b8))));
+          }
+          // portal lips at both mouths
+          for (const k of [6, m - 8]) {
+            const a = pts[k], b = pts[Math.min(m - 1, k + 1)];
+            const ey = Math.atan2(b.x - a.x, b.z - a.z);
+            this.sets.get('hazard').box(a.x, a.y + roofH * 0.55, a.z, sc.width + 1.4, roofH * 0.9, 0.5, ey, { color: [1, 1, 1] });
+          }
+        }
+      } else {
+        // low hedge posts / planters mark the open park cut without boxing the car in
+        for (const side of [lefts, rights]) {
+          for (let k = 10; k < m - 10; k += 5) {
+            const a = side[k];
+            fl.box(a.x, a.y + 0.55, a.z, 0.45, 1.1, 0.45, 0, { color: col(0x3a9e34) });
+          }
         }
       }
       const e = pts[Math.min(m - 1, 6)], e2 = pts[Math.min(m - 1, 7)];
       const ey = Math.atan2(e2.x - e.x, e2.z - e.z);
-      this.sets.get('hazard').box(e.x, e.y + 5.2, e.z, sc.width + 1, 0.8, 0.3, ey, { color: [1, 1, 1] });
+      this.sets.get('hazard').box(e.x, e.y + (park ? 2.4 : 5.2), e.z, sc.width + 1, 0.8, 0.3, ey, { color: [1, 1, 1] });
     }
   }
 
