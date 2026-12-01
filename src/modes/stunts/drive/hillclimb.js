@@ -1,9 +1,10 @@
 // MOUNT MAYHEM (hill climb driving challenge; owned by MODES / FIX-DRIVESTUNTS). First an obstacle course — hay-bale
 // chicanes, three whoops (small jumps), a see-saw that tips under the car, a MUD BATH, a narrow plank bridge over the
-// gator pond — then THE HILL: 200 m of road getting steeper and steeper (3° -> 48°) up to a summit ~89 m high.
-// Score = 10 points per metre of height reached up the hill; reaching the summit = height + 400 + a time bonus.
-// Flipping over, rolling back down or stalling on the hill ends the attempt (the height you reached counts).
-// Drivable with the current handling + default FULL CCD (soft CCD can't climb > 25°, see FIX-DERBY.md).
+// gator pond — then THE HILL: 200 m of road getting gently steeper at first, then sharply steeper near the end
+// (3° -> ~65°) up to a summit ~98 m high. Score = 10 points per metre of height reached up the hill; reaching the
+// summit = height + 400 + a time bonus. Flipping over, rolling back down or stalling on the hill ends the attempt
+// (the height you reached counts). Drivable with the current handling + default FULL CCD (soft CCD can't climb > 25°,
+// see FIX-DERBY.md).
 //
 // Course frame = world: start at z=0 driving +Z, lane x in [-6, 6]. World +X is the driver's LEFT (car convention).
 import * as THREE from 'three';
@@ -28,8 +29,9 @@ const ARG = (k, d, lo, hi) => { try { const v = parseFloat(args()[k]); return v 
 const HZ = 388, CREST = 12, PLAT = 26;
 const HL = ARG('hillLen', 200, 60, 400);     // (test flags --hillLen/--hillMax/--hillExp tune the profile)
 const TH0 = 3;
-const TH1 = ARG('hillMax', 48, 5, 75);   // calibrated: AWD hauler summits, RWD/FWD reach ~90% on a near-perfect run
-const TH_EXP = ARG('hillExp', 1.5, 0.5, 4);
+// Steep finish: mild early grades, then a hard ramp near the summit. AWD may still summit on a perfect run; RWD/FWD struggle.
+const TH1 = ARG('hillMax', 65, 5, 80);
+const TH_EXP = ARG('hillExp', 2.6, 0.5, 4);
 const Z_SUMMIT = HZ + HL + CREST, Z_TOP_END = Z_SUMMIT + PLAT;
 const SECTIONS = [[0, 'START'], [42, 'CHICANES'], [150, 'WHOOPS'], [198, 'SEE-SAW'], [258, 'MUD BATH'], [294, 'NARROW BRIDGE'], [358, 'FINAL CLIMB AHEAD'], [HZ, 'THE HILL']];
 const DLOG = (() => { try { return !!(args().driveLog || args().stats); } catch { return false; } })();
@@ -132,23 +134,44 @@ export function createHillClimb(mode) {
       V.groundRect(-W, MUD1, W, POND0, 'asphalt', { mat: 'road', color: 0xd8d8dc, uvScale: 8 });
       V.groundRect(-W, POND0, W, POND1, 'sand', { visual: false });                 // GATOR POND: slow + splashy
       V.groundRect(-W, POND1, W, HZ, 'asphalt', { mat: 'road', color: 0xd8d8dc, uvScale: 8 });
-      V.groundRect(W, Zs - 400, 800, Z_TOP_END + 500, 'grass');
-      V.groundRect(-800, Zs - 400, -W, Z_TOP_END + 500, 'grass');
+      // Side grass stops at the hill base — climb flanks own the mountain sides (avoids flat grass showing through hull gaps)
+      V.groundRect(W, Zs - 400, 800, HZ, 'grass');
+      V.groundRect(-800, Zs - 400, -W, HZ, 'grass');
       V.groundRect(-W, Zs - 400, W, Zs, 'grass');
-      V.groundRect(-W, HZ, W, Z_TOP_END + 500, 'grass');
+      // Under the climb: collider only (no flat visual — that was the see-through grass when looking into flank gaps)
+      V.groundRect(-W, HZ, W, Z_TOP_END + 500, 'grass', { visual: false });
+      // Far past the summit plateau: flat grass again
+      V.groundRect(W, Z_TOP_END, 800, Z_TOP_END + 500, 'grass');
+      V.groundRect(-800, Z_TOP_END, -W, Z_TOP_END + 500, 'grass');
       // mud + pond visuals
       const mud = V.sets.get('mud'), water = V.sets.get('water');
       mud.quad(V3(W, 0.03, MUD0), V3(-W, 0.03, MUD0), V3(-W, 0.03, MUD1), V3(W, 0.03, MUD1), [0, MUD0 / 6, 2, MUD1 / 6], col(0xc08848), V3(0, 1, 0));
       water.quad(V3(W, 0.07, POND0), V3(-W, 0.07, POND0), V3(-W, 0.07, POND1), V3(W, 0.07, POND1), [W / 8, POND0 / 8, -W / 8, POND1 / 8], [1, 1, 1], V3(0, 1, 0));
       lines.quad(V3(W, 0.02, POND0 - 1.2), V3(-W, 0.02, POND0 - 1.2), V3(-W, 0.02, POND0), V3(W, 0.02, POND0), null, col(0xd8b878), V3(0, 1, 0));
       lines.quad(V3(W, 0.02, POND1), V3(-W, 0.02, POND1), V3(-W, 0.02, POND1 + 1.2), V3(W, 0.02, POND1 + 1.2), null, col(0xd8b878), V3(0, 1, 0));
-      // ---- lane walls (sponsor boards) from the start to the hill base; the hill has its own walls
+      // ---- lane walls (sponsor boards) from the start to the hill base; the hill has its own walls.
+      // Leave short gaps at arch z so the gantry posts seat in the barrier line instead of floating through a continuous wall.
+      const ARCH_ZS = [10, MUD0 - 2, 372];
+      const wallGap = 1.7;
+      const wallSpans = [];
+      {
+        let z = Zs;
+        const zEnd = HZ + 2;
+        const cuts = ARCH_ZS.filter((az) => az > z && az < zEnd).sort((a, b) => a - b);
+        for (const az of cuts) {
+          if (az - wallGap / 2 > z + 0.5) wallSpans.push([z, az - wallGap / 2]);
+          z = az + wallGap / 2;
+        }
+        if (zEnd > z + 0.5) wallSpans.push([z, zEnd]);
+      }
       for (const sg of [-1, 1]) {
-        const xw = sg * (W + 0.25), z0 = Zs, z1 = HZ + 2;
-        const q = sg < 0 ? [V3(sg * W, 0, z0), V3(sg * W, 0, z1), V3(sg * W, 1.1, z1), V3(sg * W, 1.1, z0)] : [V3(sg * W, 0, z1), V3(sg * W, 0, z0), V3(sg * W, 1.1, z0), V3(sg * W, 1.1, z1)];
-        sp.quad(q[0], q[1], q[2], q[3], [0, 0, (z1 - z0) / 16, 1], [1, 1, 1]);
-        fl.box(xw, 0.55, (z0 + z1) / 2, 0.5, 1.1, z1 - z0, 0, { color: col(0xf0ece4), faces: 4 | (sg < 0 ? 2 : 1) });
-        V.box(xw, 0.75, (z0 + z1) / 2, 0.25, 0.75, (z1 - z0) / 2, { friction: 0.3 });
+        const xw = sg * (W + 0.25);
+        for (const [z0, z1] of wallSpans) {
+          const q = sg < 0 ? [V3(sg * W, 0, z0), V3(sg * W, 0, z1), V3(sg * W, 1.1, z1), V3(sg * W, 1.1, z0)] : [V3(sg * W, 0, z1), V3(sg * W, 0, z0), V3(sg * W, 1.1, z0), V3(sg * W, 1.1, z1)];
+          sp.quad(q[0], q[1], q[2], q[3], [0, 0, (z1 - z0) / 16, 1], [1, 1, 1]);
+          fl.box(xw, 0.55, (z0 + z1) / 2, 0.5, 1.1, z1 - z0, 0, { color: col(0xf0ece4), faces: 4 | (sg < 0 ? 2 : 1) });
+          V.box(xw, 0.75, (z0 + z1) / 2, 0.25, 0.75, (z1 - z0) / 2, { friction: 0.3 });
+        }
       }
       V.box(0, 1, Zs - 0.5, W + 0.5, 1, 0.5); fl.box(0, 0.9, Zs - 0.5, W * 2 + 1, 1.8, 1, 0, { color: col(0x2a62d8) });
       // ---- chicanes: hay-bale walls alternating sides
@@ -247,42 +270,97 @@ export function createHillClimb(mode) {
           for (const tx of [-0.22, -0.07, 0.07, 0.22]) box(tx, 0.06, 1.42, 0.06, 0.1, 0.06, 0xffffff); // teeth
         }
       }
-      // ---- the hill: road + walls (trimesh), flanks (visual), height lines + boards
+      // ---- the hill: road + walls (trimesh), sealed flanks (visual), height lines + boards
       const hz = V.sets.get('hazard');
       const zsH = [];
-      for (let z = HZ; z < Z_TOP_END; z += (z > Z_SUMMIT - 14 && z < Z_SUMMIT + 2) ? 1 : 2) zsH.push(z);
+      for (let z = HZ; z < Z_TOP_END; ) {
+        zsH.push(z);
+        const steep = slopeDeg(z);
+        // denser rings on the steep finish so flank quads stay near-planar (no convex-hull gaps)
+        z += steep > 45 ? 0.35 : steep > 28 ? 0.7 : (z > Z_SUMMIT - 14 && z < Z_SUMMIT + 2) ? 0.8 : 1.5;
+      }
       zsH.push(Z_TOP_END);
       const WALL = 1.25, FL = Math.tan(38 * Math.PI / 180);
+      const FLANK_COLS = 6; // radial subdivisions wall-top -> ground (keeps quads near-planar)
       const physWall = new MeshBuilder();
+      // t=0 at outer wall top, t=1 at ground outboard — berm sealed to the wall lip
+      const flankPoint = (sg, z, yRoad, t) => {
+        const xo = sg * (W + 0.55);
+        const yTop = yRoad + WALL;
+        const outer = xo + sg * yTop / FL;
+        const x = xo * (1 - t) + outer * t;
+        // slight outward bias on Y so adjacent rings overlap and hide convex-hull seam gaps
+        const y = yTop * (1 - t) + 0.04 * (1 - t);
+        return V3(x, y, z);
+      };
+      const flankColor = (yMid) => {
+        const band = Math.floor(yMid / 9);
+        if (yMid > H_TOP - 20) return col(band % 2 ? 0xffffff : 0xe4eefa);
+        if (yMid > H_TOP - 34) return col(0xb8c4a8);
+        return col(band % 2 ? 0x7ed458 : 0x64be44);
+      };
       for (let k = 0; k < zsH.length - 1; k++) {
         const za = zsH[k], zb = zsH[k + 1], ya = hillY(za), yb = hillY(zb);
         const steep = slopeDeg((za + zb) / 2);
-        const rc = col(steep > 30 ? 0xc8c4bc : 0xd8d8dc);
+        const rc = col(steep > 35 ? 0xc8c4bc : 0xd8d8dc);
         road.quad(V3(W, ya + 0.015, za), V3(-W, ya + 0.015, za), V3(-W, yb + 0.015, zb), V3(W, yb + 0.015, zb), [0, za / 8, 1.5, zb / 8], rc);
+        // underside seal — hides the hollow when looking into any residual flank gap
+        terrain.quad(V3(-W, ya - 0.12, za), V3(W, ya - 0.12, za), V3(W, yb - 0.12, zb), V3(-W, yb - 0.12, zb), [0, za / 6, 1.5, zb / 6], col(0x2f4a22));
         const b = physRoad.pos.length / 3;
         physRoad.pos.push(W, ya, za, -W, ya, za, -W, yb, zb, W, yb, zb); physRoad.idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
         for (const sg of [-1, 1]) {
-          const x = sg * W, xo = sg * (W + 0.6);
+          const x = sg * W, xo = sg * (W + 0.55);
           // inner wall face (hazard stripes on the steep part, sponsor boards lower down)
           const tgt = steep > 18 ? hz : sp;
           const q = sg < 0 ? [V3(x, ya, za), V3(x, yb, zb), V3(x, yb + WALL, zb), V3(x, ya + WALL, za)] : [V3(x, yb, zb), V3(x, ya, za), V3(x, ya + WALL, za), V3(x, yb + WALL, zb)];
           tgt.quad(q[0], q[1], q[2], q[3], tgt === hz ? [za / 1.5, 0, zb / 1.5, 1] : [za / 16, 0, zb / 16, 1], [1, 1, 1]);
+          // outer wall face — closes the hollow between barrier and berm (the see-through hull gaps)
+          const qo = sg < 0
+            ? [V3(xo, ya, za), V3(xo, ya + WALL, za), V3(xo, yb + WALL, zb), V3(xo, yb, zb)]
+            : [V3(xo, yb, zb), V3(xo, yb + WALL, zb), V3(xo, ya + WALL, za), V3(xo, ya, za)];
+          fl.quad(qo[0], qo[1], qo[2], qo[3], null, col(0xd8d4cc));
+          // wall top
           fl.quad(sg < 0 ? V3(x, ya + WALL, za) : V3(xo, ya + WALL, za), sg < 0 ? V3(x, yb + WALL, zb) : V3(xo, yb + WALL, zb), sg < 0 ? V3(xo, yb + WALL, zb) : V3(x, yb + WALL, zb), sg < 0 ? V3(xo, ya + WALL, za) : V3(x, ya + WALL, za), null, col(0xf4f0e8));
+          // deck under the wall from road edge to outer face (no cliff into the hollow mountain)
+          if (sg < 0) terrain.quad(V3(x, ya, za), V3(x, yb, zb), V3(xo, yb, zb), V3(xo, ya, za), [za / 6, 0, zb / 6, 0.4], flankColor((ya + yb) / 2));
+          else terrain.quad(V3(x, yb, zb), V3(x, ya, za), V3(xo, ya, za), V3(xo, yb, zb), [zb / 6, 0, za / 6, 0.4], flankColor((ya + yb) / 2));
           // physics wall face
           const pb = physWall.pos.length / 3;
           physWall.pos.push(x, ya - 0.3, za, x, yb - 0.3, zb, x, yb + WALL, zb, x, ya + WALL, za); physWall.idx.push(pb, pb + 1, pb + 2, pb, pb + 2, pb + 3);
-          // flank down to the ground (grass, rocky where steep)
-          const wa = xo + sg * (ya + WALL) / FL, wb = xo + sg * (yb + WALL) / FL;
-          const band = Math.floor((ya + yb) / 2 / 9);
-          const fc = col(ya > H_TOP - 20 ? (band % 2 ? 0xffffff : 0xe4eefa) : ya > H_TOP - 34 ? 0xb8c4a8 : band % 2 ? 0x7ed458 : 0x64be44); // grass bands, rock, snow cap
-          if (sg < 0) terrain.quad(V3(xo, ya + WALL, za), V3(xo, yb + WALL, zb), V3(wb, 0, zb), V3(wa, 0, za), [za / 6, 0, zb / 6, (ya + WALL) / 3 + 1], fc);
-          else terrain.quad(V3(xo, yb + WALL, zb), V3(xo, ya + WALL, za), V3(wa, 0, za), V3(wb, 0, zb), [zb / 6, 0, za / 6, (ya + WALL) / 3 + 1], fc);
+          // multi-column berm from wall top down to ground (quadFan avoids convex-hull seam holes)
+          const fc = flankColor((ya + yb) / 2);
+          for (let c = 0; c < FLANK_COLS; c++) {
+            const t0 = c / FLANK_COLS, t1 = (c + 1) / FLANK_COLS;
+            const a0 = flankPoint(sg, za, ya, t0), a1 = flankPoint(sg, za, ya, t1);
+            const b0 = flankPoint(sg, zb, yb, t0), b1 = flankPoint(sg, zb, yb, t1);
+            const uv = [za / 6, t0 * ((ya + WALL) / 3 + 1), zb / 6, t1 * ((yb + WALL) / 3 + 1)];
+            if (sg < 0) terrain.quadFan(a0, b0, b1, a1, uv, fc);
+            else terrain.quadFan(b0, a0, a1, b1, uv, fc);
+          }
+        }
+      }
+      // grassy skirts beside the mountain (fill where side groundRect stops at HZ)
+      {
+        const z0 = HZ, z1 = Z_TOP_END;
+        const outer = (W + 0.55) + (H_TOP + WALL) / FL + 8;
+        for (const sg of [-1, 1]) {
+          const rows = 14;
+          for (let i = 0; i < rows; i++) {
+            const u0 = i / rows, u1 = (i + 1) / rows;
+            const za = z0 + (z1 - z0) * u0, zb = z0 + (z1 - z0) * u1;
+            const ya = hillY(za), yb = hillY(zb);
+            const xa0 = flankPoint(sg, za, ya, 1).x, xa1 = flankPoint(sg, zb, yb, 1).x;
+            const xFar = sg * Math.max(Math.abs(xa0), Math.abs(xa1), outer);
+            const fc = flankColor((ya + yb) / 2);
+            if (sg < 0) terrain.quad(V3(xa0, 0, za), V3(xa1, 0, zb), V3(xFar, 0, zb), V3(xFar, 0, za), [za / 6, 0, zb / 6, 2], fc);
+            else terrain.quad(V3(xa1, 0, zb), V3(xa0, 0, za), V3(xFar, 0, za), V3(xFar, 0, zb), [zb / 6, 0, za / 6, 2], fc);
+          }
         }
       }
       // summit back face + end wall
       {
         const z = Z_TOP_END, y = H_TOP, back = (y + WALL) / FL;
-        const xo = W + 0.6, wa = xo + (y + WALL) / FL;
+        const xo = W + 0.55, wa = xo + (y + WALL) / FL;
         terrain.quad(V3(-wa, 0, z + back), V3(wa, 0, z + back), V3(xo, y + WALL, z + 0.6), V3(-xo, y + WALL, z + 0.6), [0, 0, 8, 6], col(0x6cc04a));
         V.box(0, y + 1.5, z + 0.4, W + 0.8, 1.5 + 0.3, 0.5);
         fl.box(0, y + 1.3, z + 0.4, W * 2 + 1.6, 2.6, 1, 0, { color: col(0xff3b30) });
@@ -306,16 +384,22 @@ export function createHillClimb(mode) {
         lines.quad(V3(W, y0 + 0.03, z - 0.35), V3(-W, y0 + 0.03, z - 0.35), V3(-W, y1 + 0.03, z + 0.35), V3(W, y1 + 0.03, z + 0.35), null, col(hm % 50 ? 0xffffff : 0xffd21a));
         const i = Math.min(7, hm / 10 - 1), u0 = (i % 2) / 2, u1 = u0 + 0.5, v1 = 1 - Math.floor(i / 2) / 4, v0 = v1 - 0.25;
         for (const sg of [-1, 1]) {
-          const x = sg * (W + 0.3), yb = hillY(z) + WALL + 0.2;
-          hb.quad(V3(x + 1.4, yb, z), V3(x - 1.4, yb, z), V3(x - 1.4, yb + 1.4, z), V3(x + 1.4, yb + 1.4, z), [u0, v0, u1, v1], [1, 1, 1], V3(0, 0, -1));
-          met.box(x, yb - 0.3, z + 0.05, 0.14, 0.9, 0.14, 0, { color: col(0xf0f0f0) });
+          const x = sg * (W + 0.28);
+          const yRoad = hillY(z);
+          const yBoard = yRoad + WALL + 0.15;
+          hb.quad(V3(x + 1.4, yBoard, z), V3(x - 1.4, yBoard, z), V3(x - 1.4, yBoard + 1.4, z), V3(x + 1.4, yBoard + 1.4, z), [u0, v0, u1, v1], [1, 1, 1], V3(0, 0, -1));
+          // pole seated in the barrier: from just above the road through the wall into the board
+          const poleBot = yRoad + 0.05, poleTop = yBoard + 0.25, poleH = poleTop - poleBot;
+          met.box(x, (poleBot + poleTop) / 2, z + 0.05, 0.16, poleH, 0.16, 0, { color: col(0xf0f0f0) });
         }
       }
       // ---- arches, start box, summit flags, spectators, scenery
-      V.arch(10, W + 0.6, 'MOUNT MAYHEM', { bg: '#19a3ff', fg: '#ffd21a', sub: 'OBSTACLE COURSE  ·  THEN THE HILL' });
-      V.arch(MUD0 - 2, W + 0.6, 'MUD BATH', { bg: '#8a5a30', fg: '#ffffff', sub: 'KEEP IT STRAIGHT' });
-      V.arch(372, W + 0.6, 'FINAL CLIMB', { bg: '#ff2d3c', fg: '#ffd21a', sub: `${Math.round(H_TOP)} M TO THE TOP  ·  GO FLAT OUT` });
-      V.arch(Z_SUMMIT + 3, W + 0.6, 'SUMMIT!', { y: H_TOP, bg: '#16163a', fg: '#ffd21a', sub: 'KING OF THE HILL' });
+      // Posts sit on the barrier centreline (W+0.25) with seat plinths so they don't float beside the walls
+      const ARCH_W = W + 0.25;
+      V.arch(10, ARCH_W, 'MOUNT MAYHEM', { bg: '#19a3ff', fg: '#ffd21a', sub: 'OBSTACLE COURSE  ·  THEN THE HILL', seatH: 1.1 });
+      V.arch(MUD0 - 2, ARCH_W, 'MUD BATH', { bg: '#8a5a30', fg: '#ffffff', sub: 'KEEP IT STRAIGHT', seatH: 1.1 });
+      V.arch(372, ARCH_W, 'FINAL CLIMB', { bg: '#ff2d3c', fg: '#ffd21a', sub: `${Math.round(H_TOP)} M TO THE TOP  ·  GO FLAT OUT`, seatH: 1.1 });
+      V.arch(Z_SUMMIT + 3, ARCH_W, 'SUMMIT!', { y: H_TOP, bg: '#16163a', fg: '#ffd21a', sub: 'KING OF THE HILL', seatH: 1.1 });
       const chk = V.sets.get('checker');
       chk.quad(V3(W, H_TOP + 0.03, Z_SUMMIT - 1), V3(-W, H_TOP + 0.03, Z_SUMMIT - 1), V3(-W, H_TOP + 0.03, Z_SUMMIT + 1), V3(W, H_TOP + 0.03, Z_SUMMIT + 1), [0, 0, 4, 1], [1, 1, 1], V3(0, 1, 0));
       lines.quad(V3(1.6, 0.025, -1), V3(1.6, 0.025, 6), V3(1.3, 0.025, 6), V3(1.3, 0.025, -1), null, col(0xffd21a), V3(0, 1, 0));
@@ -323,10 +407,11 @@ export function createHillClimb(mode) {
       const drng = makeRng(seed * 13 + 3);
       for (const [z0, z1] of [[-12, 40], [60, 150], [196, 256], [300, 360]]) { V.grandstand(W + 6, z0, z1, 1, drng); V.grandstand(-W - 6, z0, z1, -1, drng); }
       V.flagRow(W + 2.4, 20, HZ - 4, 16, drng); V.flagRow(-W - 2.4, 20, HZ - 4, 16, drng);
-      V.flagRow(W + 1.4, HZ + 6, Z_TOP_END - 4, 12, drng, (z) => hillY(z) + 1.2); V.flagRow(-W - 1.4, HZ + 6, Z_TOP_END - 4, 12, drng, (z) => hillY(z) + 1.2);
+      // Hill flags sit in the barrier line (not on the berm at wall-top height — that left poles hanging in the air)
+      V.flagRow(W + 0.35, HZ + 6, Z_TOP_END - 4, 12, drng, (z) => hillY(z)); V.flagRow(-W - 0.35, HZ + 6, Z_TOP_END - 4, 12, drng, (z) => hillY(z));
       for (let k = 0; k < 4; k++) { const sg = k % 2 ? 1 : -1; V.billboard(sg * (W + 30), 60 + k * 90, sg < 0 ? Math.PI / 2 : -Math.PI / 2, k + 1, 16, 5); }
       V.billboard(-34, HZ + 20, Math.PI / 2, 6, 18, 6); V.billboard(34, HZ + 20, -Math.PI / 2, 2, 18, 6);
-      const hillHalf = (z) => (z >= HZ - 4 ? W + 0.6 + (hillY(z) + WALL) / FL + 4 : 0);
+      const hillHalf = (z) => (z >= HZ - 4 ? W + 0.55 + (hillY(z) + WALL) / FL + 4 : 0);
       V.trees(drng, 320, (tx, tz) => (Math.abs(tx) < W + 26 && tz > Zs - 20 && tz < HZ) || (tz >= HZ - 6 && tz < Z_TOP_END + (H_TOP + WALL) / FL + 6 && Math.abs(tx) < hillHalf(Math.min(tz, Z_TOP_END)) + 2), { x0: -330, x1: 330, z0: -220, z1: Z_TOP_END + 320 });
       buildRecordLine();
       V.finish({ shadowless: ['heights'] });

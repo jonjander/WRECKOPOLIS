@@ -34,6 +34,44 @@ export class MeshBuilder {
   }
 
   /**
+   * Ruled strip between two polylines of equal length (a[i] ↔ b[i]).
+   * uvRow: optional (i) => [u0, v0, u1, v1] per segment; otherwise 0..1 along the strip.
+   */
+  ruledStrip(a, b, c, uvRow = null) {
+    const n = Math.min(a.length, b.length);
+    if (n < 2) return;
+    for (let i = 0; i < n - 1; i++) {
+      const uv = uvRow ? uvRow(i) : [i / (n - 1), 0, (i + 1) / (n - 1), 1];
+      this.quadFan(a[i], a[i + 1], b[i + 1], b[i], uv, c);
+    }
+  }
+
+  /**
+   * Non-planar-safe quad: a centre vertex + 4 triangles so hillside berms don't leave
+   * convex-hull gaps when the four corners aren't coplanar.
+   */
+  quadFan(p0, p1, p2, p3, uv, c, normal = null) {
+    const mx = (p0.x + p1.x + p2.x + p3.x) * 0.25;
+    const my = (p0.y + p1.y + p2.y + p3.y) * 0.25;
+    const mz = (p0.z + p1.z + p2.z + p3.z) * 0.25;
+    const mid = { x: mx, y: my, z: mz };
+    let nx, ny, nz;
+    if (normal) { nx = normal.x; ny = normal.y; nz = normal.z; } else {
+      _v.subVectors(p2, p0); _w.subVectors(p3, p1); _v.cross(_w);
+      const l = _v.length();
+      if (l > 1e-9) { nx = _v.x / l; ny = _v.y / l; nz = _v.z / l; } else { nx = 0; ny = 1; nz = 0; }
+    }
+    const u0 = uv ? uv[0] : 0, v0 = uv ? uv[1] : 0, u1 = uv ? uv[2] : 1, v1 = uv ? uv[3] : 1;
+    const um = (u0 + u1) * 0.5, vm = (v0 + v1) * 0.5;
+    const i0 = this.v(p0.x, p0.y, p0.z, nx, ny, nz, u0, v0, c);
+    const i1 = this.v(p1.x, p1.y, p1.z, nx, ny, nz, u1, v0, c);
+    const i2 = this.v(p2.x, p2.y, p2.z, nx, ny, nz, u1, v1, c);
+    const i3 = this.v(p3.x, p3.y, p3.z, nx, ny, nz, u0, v1, c);
+    const im = this.v(mid.x, mid.y, mid.z, nx, ny, nz, um, vm, c);
+    this.idx.push(im, i0, i1, im, i1, i2, im, i2, i3, im, i3, i0);
+  }
+
+  /**
    * Oriented box. center (x,y,z) is the box CENTER, size (sx,sy,sz), yaw around Y.
    * opts: {color, top, bottom, uvScale (m per texture unit; null = 0..1 per face), faces: bitmask 1=+x 2=-x 4=+y 8=-y 16=+z 32=-z, colors:{px,nx,py,ny,pz,nz}}
    */
